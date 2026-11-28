@@ -168,10 +168,15 @@ export interface DuplicateGroup {
   files: ModFileRecord[];
 }
 
+export type ConflictKind = 'override' | 'identical_shared';
+
 export interface ConflictGroup {
   resourceKey: string;
   typeHex: string;
   typeName: string;
+  conflictKind: ConflictKind;
+  sameFolder: boolean;
+  hint?: string | null;
   files: Array<{
     fileId: number;
     relPath: string;

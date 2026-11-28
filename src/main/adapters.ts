@@ -431,6 +431,7 @@ async function checkCurseForgeApi(
       (latestFile?.displayName && extractVersionFromText(latestFile.displayName)) ??
       (latestFile?.fileName && extractVersionFromText(latestFile.fileName)) ??
       latestFile?.displayName ??
+      latestFile?.fileName ??
       cfMod.dateModified ??
       null;
     const remoteUpdatedAt = latestFile?.fileDate ?? cfMod.dateModified ?? null;

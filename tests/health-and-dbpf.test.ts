@@ -194,4 +194,67 @@ describe('DBPF Thumbnails, Categories, Health Tools, and Site Parsers', () => {
     expect(db.getModFile(toggledHair.id)?.category).toBe('cas');
     expect(db.getModFile(toggledHair.id)?.categoryOverridden).toBe(false);
   });
+
+  it('distinguishes harmless identical shared DBPF resources from real different-byte override conflicts', () => {
+    // 1. Two packages sharing the exact same OBJD bytes (e.g. shared art frame across recolor packs) -> identical_shared
+    fs.mkdirSync(path.join(modsDir, 'ArtPacks'), { recursive: true });
+    const sharedObjdPayload = Buffer.from('IDENTICAL_SHARED_FRAME_OBJD_BYTES');
+    fs.writeFileSync(
+      path.join(modsDir, 'ArtPacks', 'ArtPack_01.package'),
+      buildDbpfPackage([
+        { type: 0x319e4f1d, group: 0, instance: 0x00073174n, data: sharedObjdPayload },
+        { type: 0x00b2d882, group: 0, instance: 0x00000001n, data: Buffer.from('ART_IMG_1') },
+      ])
+    );
+    fs.writeFileSync(
+      path.join(modsDir, 'ArtPacks', 'ArtPack_02.package'),
+      buildDbpfPackage([
+        { type: 0x319e4f1d, group: 0, instance: 0x00073174n, data: sharedObjdPayload },
+        { type: 0x00b2d882, group: 0, instance: 0x00000002n, data: Buffer.from('ART_IMG_2') },
+      ])
+    );
+
+    // 2. Two Default Replacement CASP packages with DIFFERENT bytes targeting EA slot 0xC5C5 -> real override + Default hint
+    fs.mkdirSync(path.join(modsDir, 'Noir', 'Default'), { recursive: true });
+    fs.writeFileSync(
+      path.join(modsDir, 'Noir', 'Default', 'Werewolf-Small-Default-AF.package'),
+      buildDbpfPackage([
+        { type: 0x034aeecb, group: 0, instance: 0x0000c5c5n, data: Buffer.from('SMALL_DEFAULT_MESH') },
+      ])
+    );
+    fs.writeFileSync(
+      path.join(modsDir, 'Noir', 'Default', 'Werewolf-Big-Default-AF.package'),
+      buildDbpfPackage([
+        { type: 0x034aeecb, group: 0, instance: 0x0000c5c5n, data: Buffer.from('BIG_DEFAULT_MESH') },
+      ])
+    );
+
+    scanModsDirectory(db, modsDir);
+    const report = runHealthScan(db, modsDir);
+
+    const sharedGroup = report.conflictGroups.find(
+      (g) => g.resourceKey === '319E4F1D:00000000:0000000000073174'
+    );
+    expect(sharedGroup).toBeDefined();
+    expect(sharedGroup?.conflictKind).toBe('identical_shared');
+    expect(sharedGroup?.sameFolder).toBe(true);
+    expect(sharedGroup?.hint).toMatch(/identical/i);
+
+    const defaultGroup = report.conflictGroups.find(
+      (g) => g.resourceKey === '034AEECB:00000000:000000000000C5C5'
+    );
+    expect(defaultGroup).toBeDefined();
+    expect(defaultGroup?.conflictKind).toBe('override');
+    expect(defaultGroup?.hint).toMatch(/Default Replacement/i);
+    expect(defaultGroup?.hint).toMatch(/WickedWhims Body Selector/i);
+
+    // Real override conflicts sort ahead of identical_shared groups
+    const defaultIdx = report.conflictGroups.findIndex(
+      (g) => g.resourceKey === '034AEECB:00000000:000000000000C5C5'
+    );
+    const sharedIdx = report.conflictGroups.findIndex(
+      (g) => g.resourceKey === '319E4F1D:00000000:0000000000073174'
+    );
+    expect(defaultIdx).toBeLessThan(sharedIdx);
+  });
 });

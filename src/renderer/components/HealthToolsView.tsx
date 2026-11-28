@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   ShieldAlert,
   RefreshCw,
@@ -12,6 +12,8 @@ import {
   PowerOff,
   Sparkles,
   HardDrive,
+  Search,
+  Info,
 } from 'lucide-react';
 import type { GameCacheReport, HealthReport, ScanProgressEvent } from '../../shared/types';
 
@@ -52,6 +54,56 @@ export const HealthToolsView: React.FC<HealthToolsViewProps> = ({
   onCleanCache,
 }) => {
   const [includeExceptionLogs, setIncludeExceptionLogs] = useState(false);
+  const [conflictKindFilter, setConflictKindFilter] = useState<'override' | 'identical_shared' | 'all'>(
+    'override'
+  );
+  const [conflictScopeFilter, setConflictScopeFilter] = useState<'all' | 'cross' | 'same'>('all');
+  const [conflictTypeFilter, setConflictTypeFilter] = useState<string>('all');
+  const [conflictSearch, setConflictSearch] = useState('');
+  const [conflictVisibleCount, setConflictVisibleCount] = useState(50);
+
+  const conflictStats = useMemo(() => {
+    const groups = report?.conflictGroups ?? [];
+    let overrides = 0;
+    let shared = 0;
+    let crossFolderOverrides = 0;
+    const typeCounts = new Map<string, number>();
+
+    for (const g of groups) {
+      if (g.conflictKind === 'identical_shared') {
+        shared += 1;
+      } else {
+        overrides += 1;
+        if (!g.sameFolder) crossFolderOverrides += 1;
+      }
+      if (conflictKindFilter === 'all' || g.conflictKind === conflictKindFilter) {
+        typeCounts.set(g.typeName, (typeCounts.get(g.typeName) ?? 0) + 1);
+      }
+    }
+
+    const types = Array.from(typeCounts.entries()).sort((a, b) => b[1] - a[1]);
+    return { total: groups.length, overrides, shared, crossFolderOverrides, types };
+  }, [report, conflictKindFilter]);
+
+  const filteredConflicts = useMemo(() => {
+    const groups = report?.conflictGroups ?? [];
+    const q = conflictSearch.trim().toLowerCase();
+    return groups.filter((g) => {
+      if (conflictKindFilter !== 'all' && g.conflictKind !== conflictKindFilter) return false;
+      if (conflictScopeFilter === 'cross' && g.sameFolder) return false;
+      if (conflictScopeFilter === 'same' && !g.sameFolder) return false;
+      if (conflictTypeFilter !== 'all' && g.typeName !== conflictTypeFilter) return false;
+      if (q) {
+        const hitHeader =
+          g.typeName.toLowerCase().includes(q) ||
+          g.resourceKey.toLowerCase().includes(q) ||
+          (g.hint ?? '').toLowerCase().includes(q);
+        const hitFile = g.files.some((f) => f.relPath.toLowerCase().includes(q));
+        if (!hitHeader && !hitFile) return false;
+      }
+      return true;
+    });
+  }, [report, conflictKindFilter, conflictScopeFilter, conflictTypeFilter, conflictSearch]);
 
   const showProgress = scanning && scanProgress && scanProgress.job === 'health';
   const progressPct =
@@ -244,9 +296,14 @@ export const HealthToolsView: React.FC<HealthToolsViewProps> = ({
                 icon={<Copy className="w-4 h-4" />}
               />
               <StatCard
-                label="DBPF TGI Conflicts"
-                value={report.conflictGroups.length}
-                tone={report.conflictGroups.length > 0 ? 'rose' : 'emerald'}
+                label="Real DBPF Conflicts"
+                value={conflictStats.overrides}
+                sublabel={
+                  conflictStats.shared > 0
+                    ? `${conflictStats.shared.toLocaleString()} harmless shared`
+                    : undefined
+                }
+                tone={conflictStats.overrides > 0 ? 'rose' : 'emerald'}
                 icon={<Layers className="w-4 h-4" />}
               />
               <StatCard
@@ -380,59 +437,233 @@ export const HealthToolsView: React.FC<HealthToolsViewProps> = ({
 
             {/* 3. DBPF TGI Conflict Scanner */}
             <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 space-y-3">
-              <div>
-                <h2 className="text-sm font-semibold text-slate-100 flex items-center gap-2">
-                  <Layers className="w-4 h-4 text-rose-400" />
-                  DBPF Resource ID Conflict Scanner
-                </h2>
-                <p className="text-[11px] text-slate-400">
-                  Active <code>.package</code> files overriding the exact same Sims 4 tuning or
-                  catalog TGI key.
-                </p>
+              <div className="flex items-start justify-between gap-3 flex-wrap">
+                <div>
+                  <h2 className="text-sm font-semibold text-slate-100 flex items-center gap-2">
+                    <Layers className="w-4 h-4 text-rose-400" />
+                    DBPF Resource ID Conflict Scanner
+                  </h2>
+                  <p className="text-[11px] text-slate-400">
+                    Compares actual resource payload bytes inside active <code>.package</code>{' '}
+                    files to separate real overriding conflicts from harmless identical shared
+                    resources.
+                  </p>
+                </div>
+
+                {report.conflictGroups.length > 0 && (
+                  <div className="flex items-center gap-1 p-0.5 rounded-lg bg-slate-950 border border-slate-800 text-[11px]">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setConflictKindFilter('override');
+                        setConflictTypeFilter('all');
+                        setConflictVisibleCount(50);
+                      }}
+                      className={`px-2.5 py-1 rounded-md font-medium cursor-pointer transition-colors ${
+                        conflictKindFilter === 'override'
+                          ? 'bg-rose-500/20 text-rose-200 border border-rose-500/40'
+                          : 'text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      Real Overrides ({conflictStats.overrides.toLocaleString()})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setConflictKindFilter('identical_shared');
+                        setConflictTypeFilter('all');
+                        setConflictVisibleCount(50);
+                      }}
+                      className={`px-2.5 py-1 rounded-md font-medium cursor-pointer transition-colors ${
+                        conflictKindFilter === 'identical_shared'
+                          ? 'bg-sky-500/20 text-sky-200 border border-sky-500/40'
+                          : 'text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      Harmless Shared ({conflictStats.shared.toLocaleString()})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setConflictKindFilter('all');
+                        setConflictTypeFilter('all');
+                        setConflictVisibleCount(50);
+                      }}
+                      className={`px-2.5 py-1 rounded-md font-medium cursor-pointer transition-colors ${
+                        conflictKindFilter === 'all'
+                          ? 'bg-slate-800 text-slate-100 border border-slate-700'
+                          : 'text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      All ({conflictStats.total.toLocaleString()})
+                    </button>
+                  </div>
+                )}
               </div>
+
+              {report.conflictGroups.length > 0 && (
+                <div className="flex items-center gap-2 flex-wrap">
+                  <div className="relative flex-1 min-w-[200px]">
+                    <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={conflictSearch}
+                      onChange={(e) => {
+                        setConflictSearch(e.target.value);
+                        setConflictVisibleCount(50);
+                      }}
+                      placeholder="Filter conflicts by file, folder, creator, resource type, or TGI hex..."
+                      className="w-full pl-8 pr-3 py-1.5 rounded-lg bg-slate-950 border border-slate-800 focus:border-emerald-500/50 focus:outline-none text-xs text-slate-100 placeholder:text-slate-500"
+                    />
+                  </div>
+                  <select
+                    value={conflictTypeFilter}
+                    onChange={(e) => {
+                      setConflictTypeFilter(e.target.value);
+                      setConflictVisibleCount(50);
+                    }}
+                    className="px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-800 text-xs text-slate-300 focus:outline-none"
+                  >
+                    <option value="all">All Resource Types</option>
+                    {conflictStats.types.map(([name, count]) => (
+                      <option key={name} value={name}>
+                        {name} ({count})
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    value={conflictScopeFilter}
+                    onChange={(e) => {
+                      setConflictScopeFilter(e.target.value as 'all' | 'cross' | 'same');
+                      setConflictVisibleCount(50);
+                    }}
+                    className="px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-800 text-xs text-slate-300 focus:outline-none"
+                  >
+                    <option value="all">All Folders</option>
+                    <option value="cross">Cross-Mod Conflicts Only</option>
+                    <option value="same">Same-Folder Conflicts Only</option>
+                  </select>
+                </div>
+              )}
 
               {report.conflictGroups.length === 0 ? (
                 <AllClear label="No active DBPF resource ID conflicts found." />
+              ) : filteredConflicts.length === 0 ? (
+                <AllClear
+                  label={
+                    conflictKindFilter === 'override' &&
+                    !conflictSearch.trim() &&
+                    conflictTypeFilter === 'all' &&
+                    conflictScopeFilter === 'all'
+                      ? `No real overriding conflicts found! (${conflictStats.shared.toLocaleString()} harmless identical shared resources hidden.)`
+                      : 'No conflicts match the current filter.'
+                  }
+                />
               ) : (
                 <div className="space-y-2.5">
-                  {report.conflictGroups.slice(0, 100).map((conflict) => (
-                    <div
-                      key={conflict.resourceKey}
-                      className="rounded-lg border border-rose-500/25 bg-rose-950/15 p-3 space-y-2"
-                    >
-                      <div className="flex items-center justify-between text-xs">
-                        <span className="font-semibold text-rose-200">{conflict.typeName}</span>
-                        <span className="font-mono text-[11px] text-slate-400">
-                          {conflict.resourceKey}
-                        </span>
-                      </div>
-                      <div className="space-y-1.5">
-                        {conflict.files.map((f) => (
-                          <div
-                            key={f.fileId}
-                            className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded bg-slate-950/80 text-xs"
-                          >
-                            <span className="font-mono text-[11px] text-slate-200 truncate">
-                              {f.relPath}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => onDisableFile(f.fileId)}
-                              className="inline-flex items-center gap-1 px-2 py-1 rounded bg-violet-500/20 hover:bg-violet-500/30 border border-violet-500/40 text-violet-200 text-[11px] cursor-pointer shrink-0"
+                  {filteredConflicts.slice(0, conflictVisibleCount).map((conflict) => {
+                    const isShared = conflict.conflictKind === 'identical_shared';
+                    return (
+                      <div
+                        key={conflict.resourceKey}
+                        className={`rounded-lg border p-3 space-y-2 ${
+                          isShared
+                            ? 'border-sky-500/25 bg-sky-950/10'
+                            : 'border-rose-500/25 bg-rose-950/15'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2 text-xs flex-wrap">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span
+                              className={`font-semibold ${
+                                isShared ? 'text-sky-200' : 'text-rose-200'
+                              }`}
                             >
-                              <PowerOff className="w-3 h-3" />
-                              Disable (*OFF)
-                            </button>
+                              {conflict.typeName}
+                            </span>
+                            {isShared ? (
+                              <span className="text-[10px] px-2 py-0.5 rounded-full bg-sky-500/15 border border-sky-500/35 text-sky-300 font-medium">
+                                Identical Bytes (Harmless)
+                              </span>
+                            ) : (
+                              <span className="text-[10px] px-2 py-0.5 rounded-full bg-rose-500/15 border border-rose-500/35 text-rose-300 font-medium">
+                                Different Data (Override)
+                              </span>
+                            )}
+                            <span className="text-[10px] px-2 py-0.5 rounded-full bg-slate-800 border border-slate-700 text-slate-400">
+                              {conflict.sameFolder ? 'Same Top Folder' : 'Cross-Mod'} •{' '}
+                              {conflict.files.length} files
+                            </span>
                           </div>
-                        ))}
+                          <span className="font-mono text-[11px] text-slate-400">
+                            {conflict.resourceKey}
+                          </span>
+                        </div>
+
+                        {conflict.hint && (
+                          <div
+                            className={`flex items-start gap-1.5 px-2.5 py-1.5 rounded-md border text-[11px] ${
+                              isShared
+                                ? 'bg-sky-950/30 border-sky-500/25 text-sky-200/90'
+                                : 'bg-amber-950/30 border-amber-500/30 text-amber-200/95'
+                            }`}
+                          >
+                            <Info className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                            <span>{conflict.hint}</span>
+                          </div>
+                        )}
+
+                        <div className="space-y-1.5">
+                          {conflict.files.map((f) => (
+                            <div
+                              key={f.fileId}
+                              className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded bg-slate-950/80 text-xs"
+                            >
+                              <span
+                                className="font-mono text-[11px] text-slate-200 truncate"
+                                title={f.relPath}
+                              >
+                                {f.relPath}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => onDisableFile(f.fileId)}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded bg-violet-500/20 hover:bg-violet-500/30 border border-violet-500/40 text-violet-200 text-[11px] cursor-pointer shrink-0"
+                              >
+                                <PowerOff className="w-3 h-3" />
+                                Disable (*OFF)
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })}
+
+                  {filteredConflicts.length > conflictVisibleCount && (
+                    <div className="flex items-center justify-between gap-3 pt-1 flex-wrap">
+                      <p className="text-[11px] text-slate-400">
+                        Showing {conflictVisibleCount.toLocaleString()} of{' '}
+                        {filteredConflicts.length.toLocaleString()} matching conflict group
+                        {filteredConflicts.length === 1 ? '' : 's'}.
+                      </p>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setConflictVisibleCount((c) => c + 50)}
+                          className="px-3 py-1 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-medium cursor-pointer"
+                        >
+                          Show 50 More
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConflictVisibleCount(filteredConflicts.length)}
+                          className="px-3 py-1 rounded-md bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 text-xs cursor-pointer"
+                        >
+                          Show All ({filteredConflicts.length.toLocaleString()})
+                        </button>
                       </div>
                     </div>
-                  ))}
-                  {report.conflictGroups.length > 100 && (
-                    <p className="text-[11px] text-slate-400">
-                      Showing first 100 of {report.conflictGroups.length.toLocaleString()} conflict
-                      groups.
-                    </p>
                   )}
                 </div>
               )}
@@ -487,9 +718,10 @@ export const HealthToolsView: React.FC<HealthToolsViewProps> = ({
 const StatCard: React.FC<{
   label: string;
   value: number;
+  sublabel?: string;
   tone: 'emerald' | 'amber' | 'sky' | 'rose' | 'slate';
   icon: React.ReactNode;
-}> = ({ label, value, tone, icon }) => {
+}> = ({ label, value, sublabel, tone, icon }) => {
   const styles = {
     emerald: 'border-emerald-500/30 text-emerald-300 bg-emerald-500/5',
     amber: 'border-amber-500/40 text-amber-300 bg-amber-500/10',
@@ -503,6 +735,7 @@ const StatCard: React.FC<{
       <div>
         <div className="text-[11px] uppercase tracking-wider opacity-80">{label}</div>
         <div className="text-2xl font-bold tabular-nums mt-0.5">{value.toLocaleString()}</div>
+        {sublabel && <div className="text-[10px] opacity-75 mt-0.5">{sublabel}</div>}
       </div>
       <div className="opacity-80">{icon}</div>
     </div>

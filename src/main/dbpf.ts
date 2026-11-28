@@ -1,6 +1,8 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
+import path from 'node:path';
 import zlib from 'node:zlib';
-import type { ModCategory, ModFileType } from '../shared/types';
+import type { ConflictGroup, ModCategory, ModFileType } from '../shared/types';
 
 export interface DbpfIndexEntry {
   type: number;
@@ -311,6 +313,227 @@ export function extractDbpfFingerprint(filePath: string): string[] {
 
   keys.sort();
   return keys.slice(0, 16);
+}
+
+/**
+ * Read and SHA-1 hash multiple DBPF entries from a single .package file using one open FD.
+ */
+export function hashDbpfEntriesInFile(
+  filePath: string,
+  entries: DbpfIndexEntry[]
+): Map<string, string> {
+  const hashes = new Map<string, string>();
+  if (entries.length === 0) return hashes;
+
+  let fd: number | null = null;
+  try {
+    fd = fs.openSync(filePath, 'r');
+    for (const entry of entries) {
+      if (entry.compressedSize <= 0 || entry.compressedSize > 25 * 1024 * 1024) continue;
+      try {
+        const raw = Buffer.alloc(entry.compressedSize);
+        fs.readSync(fd, raw, 0, entry.compressedSize, entry.offset);
+        let payload: Buffer | null = null;
+        if (entry.compressionType === 0x0000) {
+          payload = raw;
+        } else if (entry.compressionType === 0x5a42) {
+          payload = zlib.inflateSync(raw);
+        } else if (entry.compressionType === 0xffff) {
+          payload = decompressRefPack(raw);
+        }
+        if (payload) {
+          hashes.set(entry.tgiKey, crypto.createHash('sha1').update(payload).digest('hex'));
+        }
+      } catch {
+        // skip unreadable/corrupt individual entry
+      }
+    }
+  } catch {
+    // ignore file open failure
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  return hashes;
+}
+
+const DEFAULT_REPLACEMENT_PATH_RE = /(?:^|[\s/\\_-])defaults?(?:$|[\s/\\_.-])/i;
+const ALL_IN_ONE_NAME_RE = /(?:all.?in.?one|merged|aio)(?:$|[\s_.-])/i;
+
+/**
+ * Payload-aware Sims 4 DBPF TGI conflict analyzer shared by health.ts and scan-worker.ts.
+ * Distinguishes true override conflicts (different decompressed payload bytes fighting over
+ * the exact same resource T:G:I) from harmless identical shared resources bundled across
+ * multiple packages from the same creator/series.
+ */
+export function analyzeDbpfConflicts(
+  modsDir: string,
+  activePackages: Array<{
+    id: number;
+    relPath: string;
+    fileName: string;
+    isDisabled: boolean;
+    sha256: string | null;
+  }>,
+  onProgress?: (current: number, total: number, detail: string) => void
+): ConflictGroup[] {
+  const tgiOwners = new Map<
+    string,
+    {
+      type: number;
+      instance: bigint;
+      owners: Array<{
+        fileId: number;
+        relPath: string;
+        absPath: string;
+        isDisabled: boolean;
+        sha256: string | null;
+        entry: DbpfIndexEntry;
+      }>;
+    }
+  >();
+
+  for (let i = 0; i < activePackages.length; i++) {
+    const f = activePackages[i];
+    const absPath = path.join(modsDir, f.relPath);
+    if (fs.existsSync(absPath)) {
+      const entries = readDbpfIndex(absPath);
+      const seenInFile = new Set<string>();
+      for (const entry of entries) {
+        if (!(entry.type in CONFLICT_RESOURCE_TYPE_NAMES)) continue;
+        if (seenInFile.has(entry.tgiKey)) continue;
+        seenInFile.add(entry.tgiKey);
+
+        let bucket = tgiOwners.get(entry.tgiKey);
+        if (!bucket) {
+          bucket = { type: entry.type, instance: entry.instance, owners: [] };
+          tgiOwners.set(entry.tgiKey, bucket);
+        }
+        bucket.owners.push({
+          fileId: f.id,
+          relPath: f.relPath,
+          absPath,
+          isDisabled: f.isDisabled,
+          sha256: f.sha256,
+          entry,
+        });
+      }
+    }
+
+    if (activePackages.length > 0 && (i % 50 === 0 || i === activePackages.length - 1)) {
+      onProgress?.(i + 1, activePackages.length, f.fileName);
+    }
+  }
+
+  // Gather candidate collisions (skipping pure byte-for-byte duplicate packages)
+  const collidingKeys: string[] = [];
+  const entriesByFile = new Map<string, DbpfIndexEntry[]>();
+
+  for (const [resourceKey, bucket] of tgiOwners.entries()) {
+    if (bucket.owners.length < 2) continue;
+    const uniqueFileHashes = new Set(bucket.owners.map((x) => x.sha256).filter(Boolean));
+    if (uniqueFileHashes.size === 1 && bucket.owners.every((x) => x.sha256)) continue;
+
+    collidingKeys.push(resourceKey);
+    for (const owner of bucket.owners) {
+      let list = entriesByFile.get(owner.absPath);
+      if (!list) {
+        list = [];
+        entriesByFile.set(owner.absPath, list);
+      }
+      list.push(owner.entry);
+    }
+  }
+
+  // Open each colliding .package file at most once to hash colliding resource payloads
+  const payloadHashesByFile = new Map<string, Map<string, string>>();
+  for (const [absPath, entries] of entriesByFile.entries()) {
+    payloadHashesByFile.set(absPath, hashDbpfEntriesInFile(absPath, entries));
+  }
+
+  const conflictGroups: ConflictGroup[] = [];
+  for (const resourceKey of collidingKeys) {
+    const bucket = tgiOwners.get(resourceKey)!;
+    const payloadHashes = new Set<string>();
+    let allHashed = true;
+
+    for (const owner of bucket.owners) {
+      const h = payloadHashesByFile.get(owner.absPath)?.get(resourceKey);
+      if (h) {
+        payloadHashes.add(h);
+      } else {
+        allHashed = false;
+      }
+    }
+
+    const conflictKind =
+      allHashed && payloadHashes.size === 1 ? 'identical_shared' : 'override';
+
+    const topFolders = new Set(
+      bucket.owners.map((o) => {
+        const parts = o.relPath.split('/');
+        return parts.length > 1 ? parts[0].toLowerCase() : '(root)';
+      })
+    );
+    const sameFolder = topFolders.size === 1;
+
+    // Generate helpful context hints for common Sims 4 situations
+    let hint: string | null = null;
+    if (conflictKind === 'identical_shared') {
+      const hasAllInOne = bucket.owners.some((o) =>
+        ALL_IN_ONE_NAME_RE.test(path.basename(o.relPath))
+      );
+      hint = hasAllInOne
+        ? 'Identical shared resource across an All-in-One package and individual packages — harmless in-game, though you can usually keep either the All-in-One OR the individual files.'
+        : 'All files contain byte-for-byte identical data for this resource (common shared base/template resource bundled across a creator pack) — harmless in-game.';
+    } else if (
+      bucket.type === 0x034aeecb &&
+      (bucket.owners.filter((o) => DEFAULT_REPLACEMENT_PATH_RE.test(o.relPath)).length >= 2 ||
+        bucket.instance < 0x10000000n)
+    ) {
+      hint =
+        'Default Replacement conflict: only 1 Default package per EA CAS slot can take effect in-game (the last alphabetically wins). Keep only 1 Default enabled — for WickedWhims Body Selector, use Non-Default / Addon packages instead.';
+    } else if (
+      bucket.owners.some((o) => ALL_IN_ONE_NAME_RE.test(path.basename(o.relPath))) &&
+      sameFolder
+    ) {
+      hint =
+        'All-in-One overlap: this folder contains both an All-in-One/Merged package and separate individual packages overriding the same resource.';
+    }
+
+    conflictGroups.push({
+      resourceKey,
+      typeHex: `0x${formatHex32(bucket.type)}`,
+      typeName: CONFLICT_RESOURCE_TYPE_NAMES[bucket.type] ?? 'Resource',
+      conflictKind,
+      sameFolder,
+      hint,
+      files: bucket.owners.map(({ fileId, relPath, isDisabled }) => ({
+        fileId,
+        relPath,
+        isDisabled,
+      })),
+    });
+  }
+
+  // Sort: real overrides first (cross-folder overrides first, then by file count), harmless shared last
+  conflictGroups.sort((a, b) => {
+    if (a.conflictKind !== b.conflictKind) {
+      return a.conflictKind === 'override' ? -1 : 1;
+    }
+    if (a.sameFolder !== b.sameFolder) {
+      return a.sameFolder ? 1 : -1;
+    }
+    return b.files.length - a.files.length;
+  });
+
+  return conflictGroups;
 }
 
 /**

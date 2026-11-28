@@ -658,10 +658,34 @@ export default function App() {
               );
               await refreshAll();
             }}
+            onMarkUpToDate={async (mods) => {
+              for (const m of mods) {
+                await window.api.updateTrackedModMeta(m.id, {
+                  installedVersion: m.remoteVersion ?? m.installedVersion,
+                  updateStatus: 'up_to_date',
+                  lastError: null,
+                });
+              }
+              pushToast(
+                `Marked ${mods.length} mod${mods.length === 1 ? '' : 's'} as Up to Date`,
+                'success'
+              );
+              await refreshAll();
+            }}
             onEditMod={(mod) => setTrackModalState({ open: true, editing: mod })}
             onDeleteMod={async (mod) => {
               await window.api.deleteTrackedMod(mod.id);
               pushToast(`Stopped tracking "${mod.name}" (files untouched)`, 'info');
+              await refreshAll();
+            }}
+            onBulkDeleteMods={async (ids) => {
+              for (const id of ids) {
+                await window.api.deleteTrackedMod(id);
+              }
+              pushToast(
+                `Removed ${ids.length} tracked match${ids.length === 1 ? '' : 'es'} (files on disk untouched)`,
+                'info'
+              );
               await refreshAll();
             }}
             onTrackNew={() => setTrackModalState({ open: true })}

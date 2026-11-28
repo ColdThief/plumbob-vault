@@ -19,10 +19,8 @@ import {
   toPosixRelPath,
 } from '../shared/normalize';
 import {
+  analyzeDbpfConflicts,
   classifyModFileCategory,
-  CONFLICT_RESOURCE_TYPE_NAMES,
-  formatHex32,
-  readDbpfIndex,
 } from './dbpf';
 import { calculateCurseForgeFingerprintFile } from './curseforge-hash';
 
@@ -399,70 +397,21 @@ export function executeHealthJob(
   }
   duplicateGroups.sort((a, b) => b.sizeBytes * b.files.length - a.sizeBytes * a.files.length);
 
-  // 3. DBPF TGI Resource Conflict Scanner
+  // 3. Payload-aware DBPF TGI Resource Conflict Scanner
   const activePackages = files.filter((f) => f.fileType === 'package' && !f.isDisabled);
-  const tgiOwners = new Map<
-    string,
-    {
-      type: number;
-      files: Array<{ fileId: number; relPath: string; isDisabled: boolean; sha256: string | null }>;
-    }
-  >();
-
-  for (let i = 0; i < activePackages.length; i++) {
-    const f = activePackages[i];
-    const abs = path.join(modsDir, f.relPath);
-    if (fs.existsSync(abs)) {
-      const entries = readDbpfIndex(abs);
-      const seenInFile = new Set<string>();
-      for (const entry of entries) {
-        if (!(entry.type in CONFLICT_RESOURCE_TYPE_NAMES)) continue;
-        if (seenInFile.has(entry.tgiKey)) continue;
-        seenInFile.add(entry.tgiKey);
-
-        let bucket = tgiOwners.get(entry.tgiKey);
-        if (!bucket) {
-          bucket = { type: entry.type, files: [] };
-          tgiOwners.set(entry.tgiKey, bucket);
-        }
-        bucket.files.push({
-          fileId: f.id,
-          relPath: f.relPath,
-          isDisabled: f.isDisabled,
-          sha256: f.sha256,
-        });
-      }
-    }
-
-    if (activePackages.length > 0 && (i % 50 === 0 || i === activePackages.length - 1)) {
+  const conflictGroups = analyzeDbpfConflicts(
+    modsDir,
+    activePackages,
+    (current, total, detail) => {
       onProgress?.({
         job: 'health',
-        phase: 'Scanning DBPF resource conflicts...',
-        current: i + 1,
-        total: activePackages.length,
-        detail: f.fileName,
+        phase: 'Scanning & comparing DBPF resource conflicts...',
+        current,
+        total,
+        detail,
       });
     }
-  }
-
-  const conflictGroups: ConflictGroup[] = [];
-  for (const [resourceKey, bucket] of tgiOwners.entries()) {
-    if (bucket.files.length < 2) continue;
-    const uniqueHashes = new Set(bucket.files.map((x) => x.sha256).filter(Boolean));
-    if (uniqueHashes.size === 1 && bucket.files.every((x) => x.sha256)) continue;
-
-    conflictGroups.push({
-      resourceKey,
-      typeHex: `0x${formatHex32(bucket.type)}`,
-      typeName: CONFLICT_RESOURCE_TYPE_NAMES[bucket.type] ?? 'Resource',
-      files: bucket.files.map(({ fileId, relPath, isDisabled }) => ({
-        fileId,
-        relPath,
-        isDisabled,
-      })),
-    });
-  }
-  conflictGroups.sort((a, b) => b.files.length - a.files.length);
+  );
 
   // 4. Empty folders
   onProgress?.({

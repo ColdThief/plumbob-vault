@@ -10,7 +10,7 @@ import type {
 } from '../shared/types';
 import { toPosixRelPath } from '../shared/normalize';
 import type { AppDatabase } from './db';
-import { CONFLICT_RESOURCE_TYPE_NAMES, formatHex32, readDbpfIndex } from './dbpf';
+import { analyzeDbpfConflicts } from './dbpf';
 import { parseResourceCfgDepth, scanModsDirectory } from './scanner';
 
 const IGNORED_DIRS = new Set(['.plumbob-vault-backup', '.s4mm-backup', '.git', '__MACOSX']);
@@ -154,59 +154,9 @@ export function runHealthScan(db: AppDatabase, modsDir: string): HealthReport {
   }
   duplicateGroups.sort((a, b) => b.sizeBytes * b.files.length - a.sizeBytes * a.files.length);
 
-  // 3. DBPF Resource Conflict Scanner (active .package files only, excluding identical SHA-256 duplicates)
-  const tgiOwners = new Map<
-    string,
-    {
-      type: number;
-      files: Array<{ fileId: number; relPath: string; isDisabled: boolean; sha256: string | null }>;
-    }
-  >();
-
-  for (const f of files) {
-    if (f.fileType !== 'package' || f.isDisabled) continue;
-    const abs = path.join(modsDir, f.relPath);
-    if (!fs.existsSync(abs)) continue;
-    const entries = readDbpfIndex(abs);
-    const seenInFile = new Set<string>();
-    for (const entry of entries) {
-      if (!(entry.type in CONFLICT_RESOURCE_TYPE_NAMES)) continue;
-      if (seenInFile.has(entry.tgiKey)) continue;
-      seenInFile.add(entry.tgiKey);
-
-      let bucket = tgiOwners.get(entry.tgiKey);
-      if (!bucket) {
-        bucket = { type: entry.type, files: [] };
-        tgiOwners.set(entry.tgiKey, bucket);
-      }
-      bucket.files.push({
-        fileId: f.id,
-        relPath: f.relPath,
-        isDisabled: f.isDisabled,
-        sha256: f.sha256,
-      });
-    }
-  }
-
-  const conflictGroups: ConflictGroup[] = [];
-  for (const [resourceKey, bucket] of tgiOwners.entries()) {
-    if (bucket.files.length < 2) continue;
-    // Skip pure byte-for-byte duplicates (already reported in Duplicate Finder)
-    const uniqueHashes = new Set(bucket.files.map((x) => x.sha256).filter(Boolean));
-    if (uniqueHashes.size === 1 && bucket.files.every((x) => x.sha256)) continue;
-
-    conflictGroups.push({
-      resourceKey,
-      typeHex: `0x${formatHex32(bucket.type)}`,
-      typeName: CONFLICT_RESOURCE_TYPE_NAMES[bucket.type] ?? 'Resource',
-      files: bucket.files.map(({ fileId, relPath, isDisabled }) => ({
-        fileId,
-        relPath,
-        isDisabled,
-      })),
-    });
-  }
-  conflictGroups.sort((a, b) => b.files.length - a.files.length);
+  // 3. Payload-aware DBPF Resource Conflict Scanner (active .package files only)
+  const activePackages = files.filter((f) => f.fileType === 'package' && !f.isDisabled);
+  const conflictGroups = analyzeDbpfConflicts(modsDir, activePackages);
 
   // 4. Empty Folders
   const emptyFolders = findEmptyFolders(modsDir);
