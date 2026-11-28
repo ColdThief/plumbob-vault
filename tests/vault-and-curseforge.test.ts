@@ -9,8 +9,11 @@ import {
 } from '../src/main/curseforge-hash';
 import {
   applyCurseForgeMatches,
+  buildCurseForgeWebDownloadUrl,
+  downloadCurseForgeByProtocolIds,
   downloadCurseForgeLatestUpdate,
   matchInstalledModsOnCurseForge,
+  parseCurseForgeInstallUrl,
   searchCurseForgeMods,
   testCurseForgeApiConnection,
 } from '../src/main/curseforge-matcher';
@@ -1089,6 +1092,168 @@ describe('Vault Isolation & CurseForge MurmurHash2 Auto-Matcher', () => {
       expect(migrated.sourceSite).toBe('patreon');
     } finally {
       db2.close();
+    }
+  });
+
+  it('intercepts curseforge://install protocol links via official API and respects creator opt-outs and gameId safety', async () => {
+    expect(
+      parseCurseForgeInstallUrl('curseforge://install?addonId=710001&fileId=5099')
+    ).toEqual({ addonId: 710001, fileId: 5099 });
+    expect(parseCurseForgeInstallUrl('curseforge://install/?addonId=710001')).toEqual({
+      addonId: 710001,
+      fileId: null,
+    });
+    expect(parseCurseForgeInstallUrl('cf://install?modId=888111')).toEqual({
+      addonId: 888111,
+      fileId: null,
+    });
+    expect(parseCurseForgeInstallUrl('https://www.curseforge.com/sims4/mods/foo')).toBeNull();
+
+    expect(
+      buildCurseForgeWebDownloadUrl('https://www.curseforge.com/sims4/mods/better-butler', 5099)
+    ).toBe('https://www.curseforge.com/sims4/mods/better-butler/download/5099');
+
+    const downloadsDir = path.join(tmpRoot, 'cf-proto-dl');
+    const db = await AppDatabase.open(path.join(tmpRoot, 'cf-proto.sqlite'));
+    try {
+      db.updateSettings({ modsDir: tmpRoot, sandboxMode: false, curseforgeApiKey: 'valid-key' });
+      const tracked = db.createTrackedMod({
+        name: 'Better Butler',
+        author: 'LittleMsSam',
+        installRelDir: 'LittleMsSam',
+        ownershipMode: 'manifest',
+        sourceSite: 'curseforge',
+        sourceUrl: 'https://www.curseforge.com/sims4/mods/better-butler',
+        sourceExternalId: '710001',
+      });
+
+      const payload = Buffer.from('CF_PROTOCOL_DIRECT_PAYLOAD');
+      const mockFetch = (async (input: string | URL | Request) => {
+        const url = String(input);
+        if (url === 'https://api.curseforge.com/v1/mods/710001') {
+          return new Response(
+            JSON.stringify({
+              data: {
+                id: 710001,
+                gameId: 78062,
+                name: 'Better Butler',
+                slug: 'better-butler',
+                allowModDistribution: true,
+                authors: [{ name: 'LittleMsSam' }],
+                links: { websiteUrl: 'https://www.curseforge.com/sims4/mods/better-butler' },
+                latestFiles: [
+                  {
+                    id: 5099,
+                    modId: 710001,
+                    displayName: 'Better Butler v2.7',
+                    fileName: 'LMS_BetterButler_v2.7.package',
+                    fileDate: '2026-11-28T00:00:00Z',
+                    downloadUrl: 'https://edge.forgecdn.net/files/5099/LMS_BetterButler_v2.7.package',
+                  },
+                ],
+              },
+            }),
+            { status: 200 }
+          );
+        }
+        if (url === 'https://edge.forgecdn.net/files/5099/LMS_BetterButler_v2.7.package') {
+          return new Response(payload, { status: 200 });
+        }
+        if (url === 'https://api.curseforge.com/v1/mods/720002') {
+          return new Response(
+            JSON.stringify({
+              data: {
+                id: 720002,
+                gameId: 78062,
+                name: 'Opted-Out Mod',
+                slug: 'opted-out-mod',
+                allowModDistribution: false,
+                authors: [{ name: 'CreatorX' }],
+                links: { websiteUrl: 'https://www.curseforge.com/sims4/mods/opted-out-mod' },
+                latestFiles: [],
+              },
+            }),
+            { status: 200 }
+          );
+        }
+        if (url === 'https://api.curseforge.com/v1/mods/999000') {
+          return new Response(
+            JSON.stringify({
+              data: {
+                id: 999000,
+                gameId: 432, // Minecraft — must be rejected!
+                name: 'JEI Minecraft',
+                slug: 'jei',
+                allowModDistribution: true,
+                latestFiles: [],
+              },
+            }),
+            { status: 200 }
+          );
+        }
+        return new Response('Not found', { status: 404 });
+      }) as typeof fetch;
+
+      // 1. Direct API download when creator allows distribution
+      const direct = await downloadCurseForgeByProtocolIds(
+        db,
+        downloadsDir,
+        'valid-key',
+        710001,
+        5099,
+        'https://www.curseforge.com/sims4/mods/better-butler',
+        mockFetch
+      );
+      expect(direct.status).toBe('downloaded');
+      expect(direct.matchedTrackedModId).toBe(tracked.id);
+      expect(direct.fileName).toBe('LMS_BetterButler_v2.7.package');
+      expect(direct.version).toBe('v2.7');
+      expect(fs.readFileSync(direct.savePath!)).toEqual(payload);
+
+      // 2. Creator opt-out -> cleanly opens official web download URL instead of bypassing
+      const optOut = await downloadCurseForgeByProtocolIds(
+        db,
+        downloadsDir,
+        'valid-key',
+        720002,
+        8844,
+        'https://www.curseforge.com/sims4/mods/opted-out-mod',
+        mockFetch
+      );
+      expect(optOut.status).toBe('open_web_download');
+      expect(optOut.webDownloadUrl).toBe(
+        'https://www.curseforge.com/sims4/mods/opted-out-mod/download/8844'
+      );
+
+      // 3. Wrong game (non-Sims 4) -> safely rejected
+      const wrongGame = await downloadCurseForgeByProtocolIds(
+        db,
+        downloadsDir,
+        'valid-key',
+        999000,
+        null,
+        '',
+        mockFetch
+      );
+      expect(wrongGame.status).toBe('error');
+      expect(wrongGame.message).toMatch(/not a Sims 4 mod/i);
+
+      // 4. Missing API key -> falls back cleanly to official web download URL
+      const noKey = await downloadCurseForgeByProtocolIds(
+        db,
+        downloadsDir,
+        '',
+        710001,
+        5099,
+        'https://www.curseforge.com/sims4/mods/better-butler',
+        mockFetch
+      );
+      expect(noKey.status).toBe('open_web_download');
+      expect(noKey.webDownloadUrl).toBe(
+        'https://www.curseforge.com/sims4/mods/better-butler/download/5099'
+      );
+    } finally {
+      db.close();
     }
   });
 });

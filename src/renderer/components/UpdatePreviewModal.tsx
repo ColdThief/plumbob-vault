@@ -375,6 +375,7 @@ export const UpdatePreviewModal: React.FC<UpdatePreviewModalProps> = ({
         author,
         sourceUrl,
         sourceSite: site,
+        sourceExternalId: pageMeta?.sourceExternalId ?? null,
         newVersion: version.trim() || null,
         ownershipMode: effectiveOwnershipMode,
         disabledOverrides,

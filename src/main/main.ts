@@ -15,6 +15,7 @@ import type {
   AdBlockerStatus,
   ApplyUpdateInput,
   AppSettings,
+  BrowserNoticeEvent,
   BrowserPageMetadata,
   CurseForgeMatchCandidate,
   DownloadEvent,
@@ -52,8 +53,10 @@ import {
 import { cleanGameCache, inspectGameCache, resolveGameDataDir } from './cache-cleaner';
 import {
   applyCurseForgeMatches,
+  downloadCurseForgeByProtocolIds,
   downloadCurseForgeLatestUpdate,
   matchInstalledModsOnCurseForge,
+  parseCurseForgeInstallUrl,
   searchCurseForgeMods,
   testCurseForgeApiConnection,
 } from './curseforge-matcher';
@@ -92,6 +95,12 @@ function requireModsDir(): string {
 function sendDownloadEvent(evt: DownloadEvent): void {
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send('download:event', evt);
+  }
+}
+
+function sendBrowserNotice(message: string, tone: BrowserNoticeEvent['tone'] = 'info'): void {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('browser:notice', { message, tone } satisfies BrowserNoticeEvent);
   }
 }
 
@@ -244,8 +253,105 @@ function setupBrowserSession(): void {
     });
   });
 
+  // Intercept CurseForge "Install" (curseforge://install?addonId=...&fileId=...) buttons
+  // inside the In-App Browser — uses official CurseForge Core API when creator allows it,
+  // or opens the official CurseForge web download page when creator opted out.
+  const recentCfProtocolHits = new Map<string, number>();
+  const handleCurseForgeProtocolUrl = (
+    rawUrl: string,
+    wc?: Electron.WebContents | null
+  ): boolean => {
+    const parsed = parseCurseForgeInstallUrl(rawUrl);
+    if (!parsed) return false;
+
+    const dedupeKey = `${parsed.addonId}:${parsed.fileId ?? 'latest'}`;
+    const nowMs = Date.now();
+    if (nowMs - (recentCfProtocolHits.get(dedupeKey) ?? 0) < 2500) {
+      return true;
+    }
+    recentCfProtocolHits.set(dedupeKey, nowMs);
+
+    const sourcePageUrl = wc && !wc.isDestroyed() ? wc.getURL() : '';
+    const apiKey = db.getSettings().curseforgeApiKey.trim();
+
+    sendBrowserNotice(
+      apiKey
+        ? `Intercepted CurseForge "Install" (mod #${parsed.addonId}) — fetching via CurseForge API...`
+        : 'Intercepted CurseForge "Install" — opening official CurseForge web download...',
+      'info'
+    );
+
+    void (async () => {
+      try {
+        const res = await downloadCurseForgeByProtocolIds(
+          db,
+          downloadsRoot,
+          apiKey,
+          parsed.addonId,
+          parsed.fileId,
+          sourcePageUrl
+        );
+
+        if (res.status === 'downloaded' && res.savePath && res.fileName) {
+          const dlId = crypto.randomUUID();
+          const sizeBytes = fs.existsSync(res.savePath) ? fs.statSync(res.savePath).size : 0;
+          sendDownloadEvent({
+            id: dlId,
+            fileName: res.fileName,
+            url: rawUrl,
+            downloadOriginUrl: '',
+            sourcePageUrl: res.websiteUrl || sourcePageUrl,
+            receivedBytes: sizeBytes,
+            totalBytes: sizeBytes,
+            state: 'completed',
+            savePath: res.savePath,
+            linkedTrackedModId: res.matchedTrackedModId,
+            pageMeta: {
+              url: res.websiteUrl || sourcePageUrl,
+              site: 'curseforge',
+              title: res.modName ?? null,
+              author: res.author ?? null,
+              version: res.version ?? null,
+              updatedAt: res.updatedAt ?? null,
+              sourceExternalId: String(res.addonId),
+              isAuthOrChallengePage: false,
+            },
+          });
+          return;
+        }
+
+        if (res.status === 'open_web_download') {
+          sendBrowserNotice(res.message, 'info');
+          if (res.webDownloadUrl && wc && !wc.isDestroyed()) {
+            void wc.loadURL(res.webDownloadUrl).catch(() => {});
+          }
+          return;
+        }
+
+        sendBrowserNotice(res.message, 'error');
+      } catch (err) {
+        sendBrowserNotice(
+          `Could not process CurseForge "Install": ${err instanceof Error ? err.message : String(err)}`,
+          'error'
+        );
+      }
+    })();
+
+    return true;
+  };
+
   // Network-level Ad & Popunder Blocker (built-in adult-ad rules + Ghostery EasyList/Tracking)
   modSession.webRequest.onBeforeRequest((details, callback) => {
+    if (/^(?:curseforge|cf):\/\//i.test(details.url)) {
+      const wc =
+        typeof details.webContentsId === 'number'
+          ? webContents.fromId(details.webContentsId)
+          : null;
+      if (handleCurseForgeProtocolUrl(details.url, wc)) {
+        callback({ cancel: true });
+        return;
+      }
+    }
     let sourceUrl = details.referrer || '';
     if (!sourceUrl && typeof details.webContentsId === 'number') {
       const wc = webContents.fromId(details.webContentsId);
@@ -276,6 +382,9 @@ function setupBrowserSession(): void {
   app.on('web-contents-created', (_event, contents) => {
     if (contents.getType() === 'webview') {
       contents.setWindowOpenHandler(({ url }) => {
+        if (handleCurseForgeProtocolUrl(url, contents)) {
+          return { action: 'deny' };
+        }
         const currentUrl = contents.getURL();
         const decision = adBlocker.evaluatePopup(url, currentUrl);
         if (decision.action === 'allow') {
@@ -285,6 +394,10 @@ function setupBrowserSession(): void {
       });
 
       contents.on('will-navigate', (navEvent, url) => {
+        if (handleCurseForgeProtocolUrl(url, contents)) {
+          navEvent.preventDefault();
+          return;
+        }
         const decision = adBlocker.shouldBlockNavigation(url, contents.getURL());
         if (decision.block) {
           navEvent.preventDefault();
@@ -292,6 +405,10 @@ function setupBrowserSession(): void {
       });
 
       contents.on('will-redirect', (navEvent, url) => {
+        if (handleCurseForgeProtocolUrl(url, contents)) {
+          navEvent.preventDefault();
+          return;
+        }
         const decision = adBlocker.shouldBlockNavigation(url, contents.getURL());
         if (decision.block) {
           navEvent.preventDefault();

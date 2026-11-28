@@ -76,13 +76,13 @@ describe('DBPF Thumbnails, Categories, Health Tools, and Site Parsers', () => {
     // 4. Empty folder cleaner detects OldDeletedCC/EmptySubfolder
     expect(report.emptyFolders).toContain('OldDeletedCC/EmptySubfolder');
 
-    // Fix depth issue -> moves both .ts4script AND paired .package up to TooDeepMod/ (depth 1)
+    // Fix depth issue -> moves both .ts4script AND paired .package up into their existing top-level folder Gameplay/ (depth 1)
+    expect(report.depthIssues[0].suggestedRelPath).toBe('Gameplay/DeepUtility.ts4script');
     fixDepthIssueOnDisk(db, modsDir, report.depthIssues[0].fileId);
-    expect(fs.existsSync(path.join(modsDir, 'TooDeepMod/DeepUtility.ts4script'))).toBe(true);
-    expect(fs.existsSync(path.join(modsDir, 'TooDeepMod/DeepUtility.package'))).toBe(true);
-    expect(fs.existsSync(path.join(modsDir, 'Gameplay/TooDeepMod/DeepUtility.ts4script'))).toBe(
-      false
-    );
+    expect(fs.existsSync(path.join(modsDir, 'Gameplay/DeepUtility.ts4script'))).toBe(true);
+    expect(fs.existsSync(path.join(modsDir, 'Gameplay/DeepUtility.package'))).toBe(true);
+    expect(fs.existsSync(path.join(modsDir, 'Gameplay/TooDeepMod'))).toBe(false);
+    expect(fs.existsSync(path.join(modsDir, 'TooDeepMod'))).toBe(false);
 
     // Clean empty folders
     const removed = cleanEmptyFoldersOnDisk(modsDir);

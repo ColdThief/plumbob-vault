@@ -130,6 +130,7 @@ export interface ApplyUpdateInput {
   author?: string;
   sourceUrl?: string;
   sourceSite?: SourceSite;
+  sourceExternalId?: string | null;
   newVersion?: string | null;
   ownershipMode?: OwnershipMode;
   /** Map of UpdateDiffItem.id -> willBeDisabled override */
@@ -443,7 +444,13 @@ export interface BrowserPageMetadata {
   author: string | null;
   version: string | null;
   updatedAt: string | null;
+  sourceExternalId?: string | null;
   isAuthOrChallengePage: boolean;
+}
+
+export interface BrowserNoticeEvent {
+  message: string;
+  tone: 'info' | 'success' | 'error';
 }
 
 export interface DownloadEvent {
@@ -562,6 +569,7 @@ export interface ElectronAPI {
   inspectBrowserPage: (webContentsId: number) => Promise<BrowserPageMetadata>;
   clearBrowserSession: () => Promise<void>;
   onDownloadEvent: (callback: (evt: DownloadEvent) => void) => () => void;
+  onBrowserNotice: (callback: (notice: BrowserNoticeEvent) => void) => () => void;
   getAdBlockerStatus: () => Promise<AdBlockerStatus>;
   setAdBlockerEnabled: (enabled: boolean) => Promise<AdBlockerStatus>;
   allowPopupHostOnce: (url: string) => Promise<void>;

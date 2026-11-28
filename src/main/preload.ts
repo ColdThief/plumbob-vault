@@ -3,6 +3,7 @@ import type {
   AdBlockerStatus,
   ApplyUpdateInput,
   AppSettings,
+  BrowserNoticeEvent,
   BrowserPageMetadata,
   CurseForgeMatchCandidate,
   DownloadEvent,
@@ -97,6 +98,15 @@ const api: ElectronAPI = {
     ipcRenderer.on('download:event', listener);
     return () => {
       ipcRenderer.removeListener('download:event', listener);
+    };
+  },
+  onBrowserNotice: (callback: (notice: BrowserNoticeEvent) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, payload: BrowserNoticeEvent) => {
+      callback(payload);
+    };
+    ipcRenderer.on('browser:notice', listener);
+    return () => {
+      ipcRenderer.removeListener('browser:notice', listener);
     };
   },
   getAdBlockerStatus: () => ipcRenderer.invoke('browser:adblock-status'),

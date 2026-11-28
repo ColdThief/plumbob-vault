@@ -8,6 +8,20 @@ Versioning convention:
 
 ---
 
+## [0.6.1] - 2026-11-28
+
+### Added
+- **CurseForge "Install" (`curseforge://`) Interception in In-App Browser:**
+  - Intercepts CurseForge's orange **Install** (`curseforge://install?addonId=...&fileId=...`) buttons inside the In-App Browser (cancelling the Windows external app dialog).
+  - When a CurseForge API key is configured and the creator allows 3rd-party API distribution, downloads the mod/file directly via the official CurseForge Core API (verifying it is a *The Sims 4* mod) and opens Plumbob Vault's **Update Preview Modal** with metadata and `sourceExternalId` pre-filled.
+  - When a creator has opted out of 3rd-party API downloads (or no API key is configured), respects the opt-out and automatically navigates to the official CurseForge web download page (`/download/<fileId>`) so the normal browser download starts immediately.
+
+### Fixed
+- **Script Depth Guard 1-Click Fix (`health.ts` & `scan-worker.ts`):**
+  - Moving deeply nested `.ts4script` (and paired `.package`) files now moves them straight up into their **existing top-level folder** (`Mods/<TopFolder>/...`) instead of creating a brand-new root folder named after the deepest subfolder, while keeping `tracked_mods` paths synced and pruning empty subfolders.
+
+---
+
 ## [0.6.0] - 2026-11-28 — Phase 6: Power Workflows & Troubleshooting
 
 ### Added

@@ -173,6 +173,14 @@ export default function App() {
     return unsub;
   }, []);
 
+  // Subscribe to browser notices (e.g. intercepted curseforge:// Install links)
+  useEffect(() => {
+    const unsub = window.api.onBrowserNotice((notice) => {
+      pushToast(notice.message, notice.tone);
+    });
+    return unsub;
+  }, [pushToast]);
+
   // Subscribe to intercepted downloads from the persistent in-app browser
   useEffect(() => {
     const unsub = window.api.onDownloadEvent((evt) => {

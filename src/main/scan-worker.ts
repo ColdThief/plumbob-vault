@@ -312,10 +312,7 @@ export function executeHealthJob(
     if (f.depth <= maxAllowed) continue;
 
     const parts = f.folderRelPath.split('/').filter(Boolean);
-    const targetTopFolder =
-      f.fileType === 'ts4script'
-        ? parts[parts.length - 1] ?? ''
-        : parts.slice(0, maxAllowed).join('/');
+    const targetTopFolder = parts.slice(0, maxAllowed).join('/');
     const suggestedRelPath = toPosixRelPath(
       targetTopFolder ? `${targetTopFolder}/${f.fileName}` : f.fileName
     );

@@ -56,6 +56,7 @@ interface CfFingerprintResponse {
 
 interface CfModDetailsDto {
   id: number;
+  gameId?: number;
   name: string;
   slug: string;
   summary?: string;
@@ -1086,4 +1087,313 @@ export async function searchCurseForgeMods(
   }
   const json = (await resp.json()) as { data?: CfModDetailsDto[] };
   return (json.data ?? []).map(mapModDtoToSearchItem);
+}
+
+/**
+ * Parse CurseForge's "Install with App" custom protocol URI:
+ *   curseforge://install?addonId=710001&fileId=5099
+ *   curseforge://install/?addonId=710001
+ *   cf://install?addonId=710001&fileId=5099
+ */
+export function parseCurseForgeInstallUrl(
+  rawUrl: string
+): { addonId: number; fileId: number | null } | null {
+  const trimmed = rawUrl.trim();
+  if (!/^(?:curseforge|cf):\/\//i.test(trimmed)) return null;
+  try {
+    const parsed = new URL(trimmed);
+    const addonStr =
+      parsed.searchParams.get('addonId') ??
+      parsed.searchParams.get('modId') ??
+      parsed.searchParams.get('projectId');
+    if (!addonStr || !/^\d+$/.test(addonStr)) return null;
+    const addonId = Number(addonStr);
+    if (!Number.isSafeInteger(addonId) || addonId <= 0) return null;
+
+    const fileStr = parsed.searchParams.get('fileId');
+    const fileId =
+      fileStr && /^\d+$/.test(fileStr) && Number(fileStr) > 0 ? Number(fileStr) : null;
+
+    return { addonId, fileId };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Build the official CurseForge web download URL for a mod/file when a creator opted out
+ * of 3rd-party API downloads or when the user hasn't configured an API key.
+ */
+export function buildCurseForgeWebDownloadUrl(
+  websiteUrl: string | null | undefined,
+  fileId: number | null,
+  fallbackPageUrl?: string
+): string | null {
+  let base = (websiteUrl || '').trim();
+  if (!base && fallbackPageUrl && /curseforge\.com\/sims4\//i.test(fallbackPageUrl)) {
+    try {
+      const u = new URL(fallbackPageUrl);
+      const parts = u.pathname.split('/').filter(Boolean);
+      const simsIdx = parts.findIndex((p) => p.toLowerCase() === 'sims4');
+      if (simsIdx !== -1 && parts[simsIdx + 1] && parts[simsIdx + 2]) {
+        base = `${u.origin}/sims4/${parts[simsIdx + 1]}/${parts[simsIdx + 2]}`;
+      }
+    } catch {
+      // ignore
+    }
+  }
+  if (!base) return null;
+  const cleanBase = base.replace(/\/+$/, '');
+  return fileId ? `${cleanBase}/download/${fileId}` : `${cleanBase}/download`;
+}
+
+export interface CurseForgeProtocolInstallResult {
+  status: 'downloaded' | 'open_web_download' | 'error';
+  addonId: number;
+  fileId: number | null;
+  matchedTrackedModId: number | null;
+  modName?: string;
+  author?: string;
+  version?: string | null;
+  updatedAt?: string | null;
+  websiteUrl?: string;
+  webDownloadUrl?: string | null;
+  fileName?: string;
+  savePath?: string;
+  message: string;
+}
+
+/**
+ * Handle an intercepted `curseforge://install?addonId=...&fileId=...` click from the In-App
+ * Browser using the official CurseForge Core API. Respects creator opt-outs 100% by falling
+ * back cleanly to the official CurseForge web download page when `allowModDistribution === false`
+ * or `downloadUrl` is unavailable.
+ */
+export async function downloadCurseForgeByProtocolIds(
+  db: AppDatabase,
+  downloadsRoot: string,
+  apiKey: string,
+  addonId: number,
+  fileId: number | null,
+  sourcePageUrl?: string,
+  fetchImpl: typeof fetch = globalThis.fetch
+): Promise<CurseForgeProtocolInstallResult> {
+  const existingTracked = db.listTrackedMods().find((m) => {
+    if (m.sourceSite !== 'curseforge') return false;
+    if (m.sourceExternalId === String(addonId)) return true;
+    if (
+      sourcePageUrl &&
+      m.sourceUrl &&
+      canonicalSourceUrlKey(m.sourceUrl) === canonicalSourceUrlKey(sourcePageUrl)
+    ) {
+      return true;
+    }
+    return false;
+  });
+  const matchedTrackedModId = existingTracked?.id ?? null;
+
+  const cleanKey = apiKey.trim();
+  if (!cleanKey) {
+    const webDownloadUrl = buildCurseForgeWebDownloadUrl(
+      existingTracked?.sourceUrl,
+      fileId,
+      sourcePageUrl
+    );
+    return {
+      status: 'open_web_download',
+      addonId,
+      fileId,
+      matchedTrackedModId,
+      webDownloadUrl,
+      message:
+        'Intercepted CurseForge "Install" — add a free CurseForge API key in Settings for 1-click direct installs (opening CurseForge web download page instead).',
+    };
+  }
+
+  const headers = {
+    Accept: 'application/json',
+    'x-api-key': cleanKey,
+  };
+
+  const modResp = await fetchImpl(`https://api.curseforge.com/v1/mods/${addonId}`, { headers });
+  if (modResp.status === 401 || modResp.status === 403) {
+    return {
+      status: 'error',
+      addonId,
+      fileId,
+      matchedTrackedModId,
+      message: `CurseForge API rejected your API key (HTTP ${modResp.status}). Check Settings → CurseForge API Key.`,
+    };
+  }
+  if (!modResp.ok) {
+    const webDownloadUrl = buildCurseForgeWebDownloadUrl(
+      existingTracked?.sourceUrl,
+      fileId,
+      sourcePageUrl
+    );
+    return {
+      status: 'open_web_download',
+      addonId,
+      fileId,
+      matchedTrackedModId,
+      webDownloadUrl,
+      message: `Could not fetch mod #${addonId} via CurseForge API (HTTP ${modResp.status}) — opening web download instead.`,
+    };
+  }
+
+  const modJson = (await modResp.json()) as { data?: CfModDetailsDto };
+  const cfMod = modJson.data;
+  if (!cfMod) {
+    return {
+      status: 'error',
+      addonId,
+      fileId,
+      matchedTrackedModId,
+      message: `CurseForge mod #${addonId} was not found.`,
+    };
+  }
+
+  if (cfMod.gameId && cfMod.gameId !== SIMS4_CURSEFORGE_GAME_ID) {
+    return {
+      status: 'error',
+      addonId,
+      fileId,
+      matchedTrackedModId,
+      modName: cfMod.name,
+      message: `"${cfMod.name}" is not a Sims 4 mod (CurseForge gameId ${cfMod.gameId}) — skipped to protect your Mods folder.`,
+    };
+  }
+
+  const websiteUrl =
+    cfMod.links?.websiteUrl ||
+    existingTracked?.sourceUrl ||
+    (cfMod.slug ? `https://www.curseforge.com/sims4/mods/${cfMod.slug}` : '');
+  const author = cfMod.authors?.[0]?.name ?? '';
+
+  if (cfMod.allowModDistribution === false) {
+    if (matchedTrackedModId != null) {
+      db.updateTrackedMod(matchedTrackedModId, { directDownloadStatus: 'opt_out' });
+    }
+    return {
+      status: 'open_web_download',
+      addonId,
+      fileId,
+      matchedTrackedModId,
+      modName: cfMod.name,
+      author,
+      websiteUrl,
+      webDownloadUrl: buildCurseForgeWebDownloadUrl(websiteUrl, fileId, sourcePageUrl),
+      message: `"${cfMod.name}" has 3rd-party API downloads disabled by its creator — opening the official CurseForge web download page instead.`,
+    };
+  }
+
+  let targetFile: CfFileDto | null = null;
+  if (fileId) {
+    targetFile = (cfMod.latestFiles ?? []).find((f) => f.id === fileId) ?? null;
+    if (!targetFile) {
+      const fr = await fetchImpl(
+        `https://api.curseforge.com/v1/mods/${addonId}/files/${fileId}`,
+        { headers }
+      );
+      if (fr.ok) {
+        const fJson = (await fr.json()) as { data?: CfFileDto };
+        targetFile = fJson.data ?? null;
+      }
+    }
+  } else {
+    targetFile = pickNewestFile(cfMod.latestFiles) ?? null;
+    if (!targetFile) {
+      const fr = await fetchImpl(
+        `https://api.curseforge.com/v1/mods/${addonId}/files?pageSize=10`,
+        { headers }
+      );
+      if (fr.ok) {
+        const fJson = (await fr.json()) as { data?: CfFileDto[] };
+        targetFile = pickNewestFile(fJson.data) ?? null;
+      }
+    }
+  }
+
+  if (!targetFile) {
+    return {
+      status: 'open_web_download',
+      addonId,
+      fileId,
+      matchedTrackedModId,
+      modName: cfMod.name,
+      author,
+      websiteUrl,
+      webDownloadUrl: buildCurseForgeWebDownloadUrl(websiteUrl, fileId, sourcePageUrl),
+      message: `No downloadable file found via CurseForge API for "${cfMod.name}" — opening web download instead.`,
+    };
+  }
+
+  let downloadUrl = targetFile.downloadUrl ?? null;
+  if (!downloadUrl) {
+    const dr = await fetchImpl(
+      `https://api.curseforge.com/v1/mods/${addonId}/files/${targetFile.id}/download-url`,
+      { headers }
+    );
+    if (dr.ok) {
+      const dJson = (await dr.json()) as { data?: string | null };
+      downloadUrl = dJson.data ?? null;
+    }
+  }
+
+  if (!downloadUrl) {
+    if (matchedTrackedModId != null) {
+      db.updateTrackedMod(matchedTrackedModId, { directDownloadStatus: 'opt_out' });
+    }
+    return {
+      status: 'open_web_download',
+      addonId,
+      fileId: targetFile.id,
+      matchedTrackedModId,
+      modName: cfMod.name,
+      author,
+      websiteUrl,
+      webDownloadUrl: buildCurseForgeWebDownloadUrl(websiteUrl, targetFile.id, sourcePageUrl),
+      message: `"${cfMod.name}" opted out of 3rd-party API downloads — opening the official CurseForge web download page instead.`,
+    };
+  }
+
+  if (matchedTrackedModId != null) {
+    db.updateTrackedMod(matchedTrackedModId, { directDownloadStatus: 'allowed' });
+  }
+
+  const rawName = targetFile.fileName || `curseforge-${addonId}-${targetFile.id}.zip`;
+  const safeName = rawName.replace(/[<>:"/\\|?*]+/g, '_');
+  const itemDir = path.join(downloadsRoot, crypto.randomUUID());
+  fs.mkdirSync(itemDir, { recursive: true });
+  const savePath = path.join(itemDir, safeName);
+
+  const fileResp = await fetchImpl(downloadUrl, { redirect: 'follow' });
+  if (!fileResp.ok) {
+    return {
+      status: 'error',
+      addonId,
+      fileId: targetFile.id,
+      matchedTrackedModId,
+      modName: cfMod.name,
+      message: `Failed to download "${rawName}" from CurseForge CDN (HTTP ${fileResp.status}).`,
+    };
+  }
+
+  const arrBuf = await fileResp.arrayBuffer();
+  fs.writeFileSync(savePath, Buffer.from(arrBuf));
+
+  return {
+    status: 'downloaded',
+    addonId,
+    fileId: targetFile.id,
+    matchedTrackedModId,
+    modName: cfMod.name,
+    author,
+    version: pickVersionLabel(targetFile),
+    updatedAt: targetFile.fileDate ?? cfMod.dateModified ?? null,
+    websiteUrl,
+    fileName: rawName,
+    savePath,
+    message: `Intercepted CurseForge "Install" for "${cfMod.name}" — review changes to apply!`,
+  };
 }

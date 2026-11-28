@@ -332,7 +332,10 @@ export class UpdateEngine {
         ownershipMode: input.ownershipMode ?? preview.ownershipMode,
         sourceSite: input.sourceSite ?? 'generic',
         sourceUrl: input.sourceUrl ?? '',
+        sourceExternalId: input.sourceExternalId ?? null,
         installedVersion: input.newVersion ?? preview.detectedVersion ?? null,
+        directDownloadStatus:
+          input.sourceSite === 'curseforge' && input.sourceExternalId ? 'allowed' : 'unknown',
       });
     }
 

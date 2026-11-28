@@ -11,6 +11,7 @@ import type {
 import { toPosixRelPath } from '../shared/normalize';
 import type { AppDatabase } from './db';
 import { analyzeDbpfConflicts } from './dbpf';
+import { moveFilesToFolderOnDisk } from './phase6';
 import { parseResourceCfgDepth, scanModsDirectory } from './scanner';
 
 const IGNORED_DIRS = new Set(['.plumbob-vault-backup', '.s4mm-backup', '.git', '__MACOSX']);
@@ -80,13 +81,10 @@ export function runHealthScan(db: AppDatabase, modsDir: string): HealthReport {
     const maxAllowed = f.fileType === 'ts4script' ? rules.maxScriptDepth : rules.maxPackageDepth;
     if (f.depth <= maxAllowed) continue;
 
-    // Suggest moving the file (and any paired files in its same subfolder for script mods)
-    // up to a depth-1 folder named after its immediate parent folder (e.g. "TooDeepMod/DeepUtility.ts4script")
+    // Keep files inside their existing top-level folder (depth 1 for .ts4script, maxAllowed for .package)
+    // instead of creating a brand-new root folder named after the deepest subfolder
     const parts = f.folderRelPath.split('/').filter(Boolean);
-    const targetTopFolder =
-      f.fileType === 'ts4script'
-        ? parts[parts.length - 1] ?? ''
-        : parts.slice(0, maxAllowed).join('/');
+    const targetTopFolder = parts.slice(0, maxAllowed).join('/');
     const suggestedRelPath = toPosixRelPath(
       targetTopFolder ? `${targetTopFolder}/${f.fileName}` : f.fileName
     );
@@ -173,8 +171,9 @@ export function runHealthScan(db: AppDatabase, modsDir: string): HealthReport {
 }
 
 /**
- * 1-Click Fix for a Script Depth Issue: moves the offending .ts4script AND all paired
- * .package files in its same deep subfolder up to a depth-1 folder in Mods/.
+ * 1-Click Fix for a Script/Package Depth Issue: moves the offending .ts4script (and any paired
+ * files in its same deep subfolder) straight up into its existing top-level folder at safe depth,
+ * keeping tracked_mods synced and pruning now-empty subfolders.
  */
 export function fixDepthIssueOnDisk(db: AppDatabase, modsDir: string, fileId: number): void {
   const file = db.getModFile(fileId);
@@ -185,10 +184,7 @@ export function fixDepthIssueOnDisk(db: AppDatabase, modsDir: string, fileId: nu
   if (file.depth <= maxAllowed) return;
 
   const parts = file.folderRelPath.split('/').filter(Boolean);
-  const targetFolder =
-    file.fileType === 'ts4script'
-      ? parts[parts.length - 1] ?? ''
-      : parts.slice(0, maxAllowed).join('/');
+  const targetFolder = parts.slice(0, maxAllowed).join('/');
 
   // Move the script file AND any sibling files in its exact deep subfolder so paired .package files stay together
   const toMove =
@@ -198,34 +194,13 @@ export function fixDepthIssueOnDisk(db: AppDatabase, modsDir: string, fileId: nu
           .filter((f) => f.folderRelPath.toLowerCase() === file.folderRelPath.toLowerCase())
       : [file];
 
-  const targetAbsDir = targetFolder ? path.join(modsDir, targetFolder) : modsDir;
-  fs.mkdirSync(targetAbsDir, { recursive: true });
-
-  for (const item of toMove) {
-    const srcAbs = path.join(modsDir, item.relPath);
-    const dstAbs = path.join(targetAbsDir, item.fileName);
-    if (!fs.existsSync(srcAbs)) continue;
-    if (fs.existsSync(dstAbs) && path.resolve(srcAbs) !== path.resolve(dstAbs)) {
-      throw new Error(`Destination already exists: ${path.relative(modsDir, dstAbs)}`);
-    }
-    fs.renameSync(srcAbs, dstAbs);
-  }
-
-  // Clean up now-empty old folder chain if empty
-  let curDir = path.join(modsDir, file.folderRelPath);
-  const rootResolved = path.resolve(modsDir);
-  while (path.resolve(curDir) !== rootResolved && path.resolve(curDir).startsWith(rootResolved)) {
-    try {
-      if (fs.readdirSync(curDir).length === 0) {
-        fs.rmdirSync(curDir);
-        curDir = path.dirname(curDir);
-      } else {
-        break;
-      }
-    } catch {
-      break;
-    }
-  }
+  moveFilesToFolderOnDisk(
+    db,
+    modsDir,
+    toMove.map((item) => item.id),
+    targetFolder,
+    true
+  );
 
   scanModsDirectory(db, modsDir);
 }
