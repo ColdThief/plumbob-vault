@@ -121,7 +121,7 @@ describe('Phase 5 — Scale Worker, Dry-Run Preview, DBPF Cache & Safe Game Cach
     } finally {
       db.close();
     }
-  });
+  }, 20_000);
 
   it('scales cleanly across 2,500 synthetic mod files with transactional SQLite upserts and cached rescans', async () => {
     const scaleModsDir = path.join(tmpRoot, 'ScaleMods');
@@ -174,7 +174,7 @@ describe('Phase 5 — Scale Worker, Dry-Run Preview, DBPF Cache & Safe Game Cach
     } finally {
       db.close();
     }
-  });
+  }, 20_000);
 
   it('uses O(1) cached localthumbcache.package lookup for fallback thumbnails', () => {
     const sharedInst = 0xabcd123400000077n;

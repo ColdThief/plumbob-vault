@@ -59,6 +59,8 @@ interface CfModDetailsDto {
   name: string;
   slug: string;
   summary?: string;
+  status?: number; // CurseForge ModStatus: 4 = Approved, 5 = Rejected, 9 = Deleted
+  isAvailable?: boolean;
   allowModDistribution?: boolean | null;
   classId?: number;
   categories?: Array<{ id?: number; name?: string; slug?: string }>;
@@ -67,6 +69,23 @@ interface CfModDetailsDto {
   logo?: { thumbnailUrl?: string; url?: string };
   dateModified?: string;
   latestFiles?: CfFileDto[];
+}
+
+const CF_MOD_STATUS_APPROVED = 4;
+
+/**
+ * Returns true if a CurseForge project is deleted, rejected, unavailable, or has no live files
+ * left (CurseForge's Fingerprint API still returns hashes from taken-down / deleted re-uploads!).
+ */
+export function isUnavailableCurseForgeProject(
+  details: CfModDetailsDto | undefined,
+  remoteFiles: CfFileDto[]
+): boolean {
+  if (!details) return true;
+  if (details.isAvailable === false) return true;
+  if (details.status !== undefined && details.status !== CF_MOD_STATUS_APPROVED) return true;
+  if (remoteFiles.length === 0 || remoteFiles.every((f) => f.isAvailable === false)) return true;
+  return false;
 }
 
 const TRAY_EXT_RE = /\.(trayitem|blueprint|bpi|householdbinary|hhi|sgi|room|rmi)$/i;
@@ -450,9 +469,10 @@ export async function matchInstalledModsOnCurseForge(
     const details = modDetailsById.get(cfModId);
     const allRemoteFiles = details?.latestFiles ?? hit.latestFiles;
 
-    // Filter out Sims/Lots/Rooms/Pets Tray projects (which bundle unrelated 3rd-party CC)
-    // and weak low-coverage partial collisions inside multi-creator CC packs
+    // Filter out deleted/taken-down CurseForge projects (e.g. removed 3rd-party re-uploads),
+    // Sims/Lots/Rooms/Pets Tray projects, and weak low-coverage CC-bundle partial collisions
     if (
+      isUnavailableCurseForgeProject(details, allRemoteFiles) ||
       isTrayCurseForgeProject(details, hit.matchedFileDto, allRemoteFiles) ||
       isWeakBundlePartialMatch(hit.matchType, hit.matchedFileDto, localFiles, details)
     ) {
@@ -896,6 +916,7 @@ export async function testCurseForgeApiConnection(
   let trackedChecked = 0;
   let directAllowedCount = 0;
   let optOutCount = 0;
+  let unavailableCount = 0;
   const sampleDirectAllowedNames: string[] = [];
 
   for (let i = 0; i < ids.length; i += MODS_BATCH_SIZE) {
@@ -907,10 +928,27 @@ export async function testCurseForgeApiConnection(
     });
     if (!resp.ok) continue;
     const json = (await resp.json()) as { data?: CfModDetailsDto[] };
+    const returnedIds = new Set<number>();
+
     for (const dto of json.data ?? []) {
+      returnedIds.add(dto.id);
+      const mods = byExternalId.get(dto.id) ?? [];
+      if (isUnavailableCurseForgeProject(dto, dto.latestFiles ?? [])) {
+        for (const localMod of mods) {
+          db.updateTrackedMod(localMod.id, {
+            updateStatus: 'error',
+            directDownloadStatus: 'opt_out',
+            lastError:
+              'Removed / unavailable on CurseForge (404 — may have been a deleted re-upload). Click Fix Match to link the real creator page or Unmatch.',
+          });
+          trackedChecked += 1;
+          unavailableCount += 1;
+        }
+        continue;
+      }
+
       const latestFile = pickNewestFile(dto.latestFiles);
       const status = resolveDirectDownloadStatus(dto, latestFile);
-      const mods = byExternalId.get(dto.id) ?? [];
       for (const localMod of mods) {
         db.updateTrackedMod(localMod.id, { directDownloadStatus: status });
         trackedChecked += 1;
@@ -924,11 +962,29 @@ export async function testCurseForgeApiConnection(
         }
       }
     }
+
+    // Any ID omitted from POST /v1/mods was permanently deleted from CurseForge
+    for (const requestedId of batch) {
+      if (returnedIds.has(requestedId)) continue;
+      const mods = byExternalId.get(requestedId) ?? [];
+      for (const localMod of mods) {
+        db.updateTrackedMod(localMod.id, {
+          updateStatus: 'error',
+          directDownloadStatus: 'opt_out',
+          lastError:
+            'Project no longer exists on CurseForge (404 — may have been a deleted re-upload). Click Fix Match to link the real creator page or Unmatch.',
+        });
+        trackedChecked += 1;
+        unavailableCount += 1;
+      }
+    }
   }
 
+  const removedNote =
+    unavailableCount > 0 ? `, ${unavailableCount} removed/404 on CurseForge` : '';
   const summaryPart =
     trackedChecked > 0
-      ? ` Checked ${trackedChecked} tracked CurseForge mod(s): ${directAllowedCount} allow Direct API downloads, ${optOutCount} are Browser-Only (creator opted out).`
+      ? ` Checked ${trackedChecked} tracked CurseForge mod(s): ${directAllowedCount} allow Direct API downloads, ${optOutCount} are Browser-Only (creator opted out)${removedNote}.`
       : ' Your key is ready — run Match CurseForge in Tracked Updates to scan your Mods folder.';
 
   return {

@@ -883,4 +883,104 @@ describe('Vault Isolation & CurseForge MurmurHash2 Auto-Matcher', () => {
       db.close();
     }
   });
+
+  it('filters out deleted/taken-down CurseForge re-uploads and flags existing 404 matches on API test', async () => {
+    const modsDir = path.join(tmpRoot, 'ModsDeletedCf');
+    fs.mkdirSync(path.join(modsDir, 'SpinningPlumbobs'), { recursive: true });
+    const fvwBytes = Buffer.from('SPINNING_PLUMBOBS_FAIRIES_VS_WITCHES');
+    const fvwFp = calculateCurseForgeFingerprintBuffer(fvwBytes);
+    fs.writeFileSync(
+      path.join(modsDir, 'SpinningPlumbobs', 'FairiesVsWitches.package'),
+      fvwBytes
+    );
+
+    const db = await AppDatabase.open(path.join(tmpRoot, 'deleted-cf.sqlite'));
+    try {
+      db.updateSettings({ modsDir, sandboxMode: false, curseforgeApiKey: 'valid-key' });
+      scanModsDirectory(db, modsDir);
+
+      const mockFetch = (async (input: string | URL | Request) => {
+        const url = String(input);
+        if (url.includes('/v1/fingerprints/78062')) {
+          return new Response(
+            JSON.stringify({
+              data: {
+                exactMatches: [
+                  {
+                    id: 777001,
+                    file: {
+                      id: 4001,
+                      modId: 777001,
+                      displayName: 'Fairies Vs Witches 08_17_2024',
+                      fileName: 'FvW_08_17_2024.zip',
+                      fileDate: '2024-08-17T00:00:00Z',
+                      fileFingerprint: fvwFp,
+                    },
+                    latestFiles: [],
+                  },
+                ],
+              },
+            }),
+            { status: 200 }
+          );
+        }
+        if (url === 'https://api.curseforge.com/v1/games/78062') {
+          return new Response(JSON.stringify({ data: { id: 78062, name: 'The Sims 4' } }), {
+            status: 200,
+          });
+        }
+        if (url === 'https://api.curseforge.com/v1/mods') {
+          // CurseForge returns status 9 (Deleted) / isAvailable: false / empty latestFiles
+          return new Response(
+            JSON.stringify({
+              data: [
+                {
+                  id: 777001,
+                  name: 'Fairies Vs Witches(English Version)',
+                  slug: 'fairies-vs-witches-english-version',
+                  status: 9,
+                  isAvailable: false,
+                  authors: [{ name: 'princzabellegacha' }],
+                  dateModified: '2024-08-29T23:42:02.097Z',
+                  latestFiles: [],
+                },
+              ],
+            }),
+            { status: 200 }
+          );
+        }
+        return new Response('Not found', { status: 404 });
+      }) as typeof fetch;
+
+      // 1. Fresh Match CurseForge scan ignores the deleted/taken-down re-upload!
+      const scanRes = await matchInstalledModsOnCurseForge(
+        db,
+        modsDir,
+        'valid-key',
+        undefined,
+        mockFetch
+      );
+      expect(scanRes.matches.length).toBe(0);
+      expect(scanRes.filteredFalseMatches).toBe(1);
+
+      // 2. If it was already tracked from an earlier scan, testCurseForgeApiConnection flags it as removed/404!
+      const existing = db.createTrackedMod({
+        name: 'Fairies Vs Witches(English Version)',
+        author: 'princzabellegacha',
+        installRelDir: 'SpinningPlumbobs',
+        ownershipMode: 'manifest',
+        sourceSite: 'curseforge',
+        sourceUrl: 'https://www.curseforge.com/sims4/mods/fairies-vs-witches-english-version',
+        sourceExternalId: '777001',
+      });
+      const apiTest = await testCurseForgeApiConnection(db, 'valid-key', mockFetch);
+      expect(apiTest.ok).toBe(true);
+      expect(apiTest.message).toContain('1 removed/404');
+      const updated = db.getTrackedMod(existing.id)!;
+      expect(updated.updateStatus).toBe('error');
+      expect(updated.lastError).toMatch(/404|deleted re-upload/i);
+    } finally {
+      db.close();
+    }
+  });
 });

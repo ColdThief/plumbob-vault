@@ -331,6 +331,8 @@ export async function checkTrackedModUpdate(
 interface CurseForgeModDto {
   id: number;
   name: string;
+  status?: number; // 4 = Approved, 5 = Rejected, 9 = Deleted
+  isAvailable?: boolean;
   allowModDistribution?: boolean | null;
   dateModified?: string;
   latestFiles?: Array<{
@@ -414,6 +416,28 @@ async function checkCurseForgeApi(
     }
 
     const availableFiles = (cfMod.latestFiles ?? []).filter((f) => f.isAvailable !== false);
+    if (
+      cfMod.isAvailable === false ||
+      (cfMod.status !== undefined && cfMod.status !== 4) ||
+      availableFiles.length === 0
+    ) {
+      const msg =
+        'Removed / unavailable on CurseForge (404 — may have been a deleted re-upload). Click Fix Match to link the real creator page or Unmatch.';
+      db.updateTrackedMod(mod.id, {
+        lastCheckedAt: now,
+        updateStatus: 'error',
+        directDownloadStatus: 'opt_out',
+        lastError: msg,
+      });
+      return {
+        trackedModId: mod.id,
+        status: 'error',
+        remoteVersion: mod.remoteVersion,
+        remoteUpdatedAt: mod.remoteUpdatedAt,
+        message: msg,
+      };
+    }
+
     const nonTrayFiles = availableFiles.filter((f) => !isTrayOnlyCfFile(f));
     const pool =
       nonTrayFiles.length > 0
