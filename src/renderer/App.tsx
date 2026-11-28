@@ -24,7 +24,7 @@ import { UpdatesView } from './components/UpdatesView';
 import { BrowserPane, type BrowserNavRequest } from './components/BrowserPane';
 import { HealthToolsView } from './components/HealthToolsView';
 import { UpdatePreviewModal } from './components/UpdatePreviewModal';
-import { TrackModModal } from './components/TrackModModal';
+import { TrackModModal, type SaveTrackedModOptions } from './components/TrackModModal';
 import { SettingsModal } from './components/SettingsModal';
 import { CurseForgeMatchModal } from './components/CurseForgeMatchModal';
 
@@ -86,6 +86,7 @@ export default function App() {
     editing?: TrackedModRecord | null;
     prefillFolder?: string;
     prefillFiles?: ModFileRecord[];
+    prefillFromBrowser?: BrowserPageMetadata | null;
   }>({ open: false });
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [cfMatchOpen, setCfMatchOpen] = useState(false);
@@ -402,6 +403,18 @@ export default function App() {
     }
   };
 
+  const handleLinkBrowserPageToMod = async (webContentsId: number) => {
+    try {
+      const meta = await window.api.inspectBrowserPage(webContentsId);
+      setTrackModalState({
+        open: true,
+        prefillFromBrowser: meta,
+      });
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : String(err), 'error');
+    }
+  };
+
   const handleRefreshCache = useCallback(async () => {
     try {
       const rep = await window.api.inspectGameCache();
@@ -445,24 +458,74 @@ export default function App() {
     }
   };
 
-  const handleSaveTrackedMod = async (input: TrackModInput, editingId?: number) => {
+  const handleSaveTrackedMod = async (
+    input: TrackModInput,
+    editingId?: number,
+    options?: SaveTrackedModOptions
+  ) => {
+    let savedId: number;
     if (editingId != null) {
-      await window.api.updateTrackedModMeta(editingId, {
+      const patch: Partial<Omit<TrackedModRecord, 'id' | 'filesCount' | 'disabledFilesCount'>> = {
         name: input.name,
         author: input.author,
         installRelDir: input.installRelDir,
         ownershipMode: input.ownershipMode,
         sourceSite: input.sourceSite,
         sourceUrl: input.sourceUrl,
+        sourceExternalId: input.sourceExternalId ?? null,
         installedVersion: input.installedVersion ?? null,
+        directDownloadStatus: input.directDownloadStatus ?? 'unknown',
         notes: input.notes ?? '',
-      });
-      pushToast(`Updated tracking settings for "${input.name}"`, 'success');
+      };
+      if (options?.sourceChanged) {
+        patch.remoteVersion = input.remoteVersion ?? null;
+        patch.remoteUpdatedAt = input.remoteUpdatedAt ?? null;
+        patch.updateStatus = 'unknown';
+        patch.lastError = null;
+      }
+      await window.api.updateTrackedModMeta(editingId, patch);
+      if (options?.unlinkFileIds && options.unlinkFileIds.length > 0) {
+        await window.api.unassignFilesFromTrackedMod(options.unlinkFileIds);
+      }
+      if (options?.attachFileIds && options.attachFileIds.length > 0) {
+        await window.api.attachFilesToTrackedMod(editingId, options.attachFileIds);
+      }
+      savedId = editingId;
+      pushToast(`Updated match for "${input.name}"`, 'success');
     } else {
-      await window.api.createTrackedMod(input);
-      pushToast(`Now tracking "${input.name}"`, 'success');
+      const created = await window.api.createTrackedMod(input);
+      savedId = created.id;
+      pushToast(`Assigned match "${input.name}"`, 'success');
+    }
+
+    if (options?.checkImmediately && input.sourceUrl.trim()) {
+      try {
+        const res = await window.api.checkModUpdate(savedId);
+        pushToast(res.message, res.status === 'update_available' ? 'success' : 'info');
+      } catch {
+        // non-fatal; card will show status
+      }
     }
     await refreshAll();
+  };
+
+  const handleAttachFilesToTrackedMod = async (trackedModId: number, fileIds: number[]) => {
+    const updated = await window.api.attachFilesToTrackedMod(trackedModId, fileIds);
+    pushToast(`Attached ${fileIds.length} file(s) to "${updated.name}"`, 'success');
+    await refreshAll();
+  };
+
+  const handleUnmatchFiles = async (fileIds: number[]) => {
+    try {
+      const count = await window.api.unassignFilesFromTrackedMod(fileIds);
+      pushToast(
+        `Unmatched ${count} file(s) (files in Mods/ were untouched)`,
+        'info'
+      );
+      await refreshAll();
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : String(err), 'error');
+    }
   };
 
   const handleRollback = async (historyId: number) => {
@@ -564,6 +627,8 @@ export default function App() {
             onTrackSelectedFiles={(files) =>
               setTrackModalState({ open: true, prefillFiles: files })
             }
+            onUnmatchFiles={(ids) => void handleUnmatchFiles(ids)}
+            onEditTrackedMod={(mod) => setTrackModalState({ open: true, editing: mod })}
             onInstallArchive={(id) => void handleInstallFromArchive(id)}
             onOpenInExplorer={(relPath) => void window.api.openInExplorer(relPath)}
             onJumpToModUpdate={() => setActiveTab('updates')}
@@ -615,6 +680,7 @@ export default function App() {
           adBlockerStatus={adBlockerStatus}
           onSelectActiveMod={(id) => void handleSelectActiveBrowserMod(id)}
           onInspectResult={handleInspectBrowserPage}
+          onLinkPageToMod={handleLinkBrowserPageToMod}
           onOpenCompletedDownload={async (dl) => {
             if (!dl.savePath) return;
             try {
@@ -715,7 +781,26 @@ export default function App() {
           editing={trackModalState.editing}
           prefillFolder={trackModalState.prefillFolder}
           prefillFiles={trackModalState.prefillFiles}
+          prefillFromBrowser={trackModalState.prefillFromBrowser}
+          allFiles={scan?.files ?? []}
+          existingFolders={flattenFolderPaths(scan?.folders ?? [])}
+          trackedMods={scan?.trackedMods ?? []}
+          hasCurseForgeApiKey={Boolean(settings.curseforgeApiKey.trim())}
           onSave={handleSaveTrackedMod}
+          onAttachToExisting={handleAttachFilesToTrackedMod}
+          onDeleteMatch={async (id) => {
+            const target = scan?.trackedMods.find((m) => m.id === id);
+            await window.api.deleteTrackedMod(id);
+            pushToast(
+              `Removed match "${target?.name ?? 'mod'}" (files on disk untouched)`,
+              'info'
+            );
+            await refreshAll();
+          }}
+          onOpenInBrowserUrl={(url) => {
+            setBrowserNavRequest((prev) => ({ url, nonce: prev.nonce + 1 }));
+            setActiveTab('browser');
+          }}
           onClose={() => setTrackModalState({ open: false })}
         />
       )}

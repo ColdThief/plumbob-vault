@@ -56,11 +56,17 @@ const api: ElectronAPI = {
     patch: Partial<Omit<TrackedModRecord, 'id' | 'filesCount' | 'disabledFilesCount'>>
   ) => ipcRenderer.invoke('tracked:update-meta', id, patch),
   deleteTrackedMod: (id: number) => ipcRenderer.invoke('tracked:delete', id),
+  attachFilesToTrackedMod: (trackedModId: number, fileIds: number[]) =>
+    ipcRenderer.invoke('tracked:attach-files', trackedModId, fileIds),
+  unassignFilesFromTrackedMod: (fileIds: number[]) =>
+    ipcRenderer.invoke('tracked:unassign-files', fileIds),
   checkModUpdate: (trackedModId: number) => ipcRenderer.invoke('updates:check-one', trackedModId),
   checkAllModUpdates: () => ipcRenderer.invoke('updates:check-all'),
+  probeModUrl: (url: string) => ipcRenderer.invoke('updates:probe-url', url),
   matchCurseForgeInstalled: () => ipcRenderer.invoke('curseforge:match-installed'),
   applyCurseForgeMatches: (matches: CurseForgeMatchCandidate[]) =>
     ipcRenderer.invoke('curseforge:apply-matches', matches),
+  searchCurseForgeMods: (query: string) => ipcRenderer.invoke('curseforge:search', query),
   downloadCurseForgeUpdate: (trackedModId: number) =>
     ipcRenderer.invoke('curseforge:download-update', trackedModId),
   testCurseForgeApiKey: (apiKeyOverride?: string) =>

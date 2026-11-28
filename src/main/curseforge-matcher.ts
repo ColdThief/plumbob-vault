@@ -6,6 +6,7 @@ import type {
   CurseForgeDirectDownloadResult,
   CurseForgeMatchCandidate,
   CurseForgeScanResult,
+  CurseForgeSearchItem,
   DirectDownloadStatus,
   ModFileRecord,
   OwnershipMode,
@@ -792,4 +793,93 @@ export async function testCurseForgeApiConnection(
     sampleDirectAllowedNames,
     message: `Connected to CurseForge API (${gameName})!${summaryPart}`,
   };
+}
+
+function mapModDtoToSearchItem(dto: CfModDetailsDto): CurseForgeSearchItem {
+  const latestFile = pickNewestFile(dto.latestFiles);
+  return {
+    cfModId: dto.id,
+    name: dto.name,
+    author: dto.authors?.[0]?.name || 'Unknown',
+    slug: dto.slug || '',
+    websiteUrl:
+      dto.links?.websiteUrl ||
+      (dto.slug ? `https://www.curseforge.com/sims4/mods/${dto.slug}` : ''),
+    summary: dto.summary || '',
+    logoUrl: dto.logo?.thumbnailUrl || dto.logo?.url || null,
+    latestVersion: pickVersionLabel(latestFile),
+    latestUpdatedAt: latestFile?.fileDate ?? dto.dateModified ?? null,
+    directDownloadStatus: resolveDirectDownloadStatus(dto, latestFile),
+  };
+}
+
+/**
+ * Search CurseForge's Sims 4 catalog by keyword, CurseForge URL, or numeric project ID
+ * so users can fix wrong auto-matches or manually assign CurseForge mods.
+ */
+export async function searchCurseForgeMods(
+  query: string,
+  apiKey: string,
+  fetchImpl: typeof fetch = globalThis.fetch
+): Promise<CurseForgeSearchItem[]> {
+  const cleanKey = apiKey.trim();
+  if (!cleanKey) {
+    throw new Error(
+      'Configure your CurseForge Core API key in Settings to search CurseForge directly.'
+    );
+  }
+
+  const q = query.trim();
+  if (!q) return [];
+
+  const headers = {
+    Accept: 'application/json',
+    'x-api-key': cleanKey,
+  };
+
+  // 1. Direct numeric mod ID lookup (e.g. "710001")
+  if (/^\d{4,10}$/.test(q)) {
+    const r = await fetchImpl(`https://api.curseforge.com/v1/mods/${q}`, { headers });
+    if (r.status === 401 || r.status === 403) {
+      throw new Error(`CurseForge API rejected your API key (HTTP ${r.status}).`);
+    }
+    if (r.ok) {
+      const json = (await r.json()) as { data?: CfModDetailsDto };
+      if (json.data) return [mapModDtoToSearchItem(json.data)];
+    }
+  }
+
+  // 2. Direct CurseForge URL lookup by slug
+  if (/^https?:\/\/[^/]*curseforge\.com\//i.test(q)) {
+    const slug = extractCurseForgeSlug(q);
+    if (slug) {
+      const r = await fetchImpl(
+        `https://api.curseforge.com/v1/mods/search?gameId=${SIMS4_CURSEFORGE_GAME_ID}&slug=${encodeURIComponent(slug)}`,
+        { headers }
+      );
+      if (r.status === 401 || r.status === 403) {
+        throw new Error(`CurseForge API rejected your API key (HTTP ${r.status}).`);
+      }
+      if (r.ok) {
+        const json = (await r.json()) as { data?: CfModDetailsDto[] };
+        if (json.data && json.data.length > 0) {
+          return json.data.map(mapModDtoToSearchItem);
+        }
+      }
+    }
+  }
+
+  // 3. Keyword search sorted by popularity (sortField=2)
+  const resp = await fetchImpl(
+    `https://api.curseforge.com/v1/mods/search?gameId=${SIMS4_CURSEFORGE_GAME_ID}&searchFilter=${encodeURIComponent(q)}&sortField=2&sortOrder=desc&pageSize=12`,
+    { headers }
+  );
+  if (resp.status === 401 || resp.status === 403) {
+    throw new Error(`CurseForge API rejected your API key (HTTP ${resp.status}).`);
+  }
+  if (!resp.ok) {
+    throw new Error(`CurseForge search failed (HTTP ${resp.status} ${resp.statusText}).`);
+  }
+  const json = (await resp.json()) as { data?: CfModDetailsDto[] };
+  return (json.data ?? []).map(mapModDtoToSearchItem);
 }

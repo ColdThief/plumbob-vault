@@ -1,5 +1,16 @@
-import type { BrowserPageMetadata, SiteCheckResult, TrackedModRecord } from '../shared/types';
-import { detectSourceSite, extractVersionFromText, isVersionDifferent } from '../shared/normalize';
+import type {
+  BrowserPageMetadata,
+  DirectDownloadStatus,
+  SiteCheckResult,
+  TrackedModRecord,
+  UrlProbeResult,
+} from '../shared/types';
+import {
+  detectSourceSite,
+  extractVersionFromText,
+  isVersionDifferent,
+  normalizeModSourceUrl,
+} from '../shared/normalize';
 import type { AppDatabase } from './db';
 
 const SIMS4_CURSEFORGE_GAME_ID = 78062;
@@ -129,11 +140,30 @@ export function extractCurseForgeSlug(url: string): string | null {
 }
 
 /**
+ * Extract GitHub owner/repo from URLs like https://github.com/Owner/Repo(/releases/...)
+ */
+export function extractGitHubRepo(url: string): { owner: string; repo: string } | null {
+  try {
+    const parsed = new URL(url);
+    const host = parsed.hostname.toLowerCase();
+    if (host !== 'github.com' && host !== 'www.github.com') return null;
+    const parts = parsed.pathname.split('/').filter(Boolean);
+    if (parts.length >= 2) {
+      return { owner: parts[0], repo: parts[1].replace(/\.git$/i, '') };
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+/**
  * Passive background update check for a tracked mod:
  * - CurseForge (when user configured a personal x-api-key): queries CurseForge Core API cleanly
- * - LoversLab / wicked.cc / Generic: tries a polite HTTP GET first; if blocked by auth, age gate,
- *   or Cloudflare verification, marks status as `needs_browser_check` so the user can check it
- *   in 1 click using the authenticated In-App Browser (no anti-bot bypassing!).
+ * - GitHub repo/release URLs: queries public GitHub Releases API cleanly
+ * - LoversLab / wicked.cc / Patreon / Itch.io / Generic: tries a polite HTTP GET first; if blocked
+ *   by auth, age gate, or Cloudflare verification, marks status as `needs_browser_check` so the
+ *   user can check it in 1 click using the authenticated In-App Browser (no anti-bot bypassing!).
  */
 export async function checkTrackedModUpdate(
   db: AppDatabase,
@@ -160,6 +190,50 @@ export async function checkTrackedModUpdate(
   // 1. CurseForge Core API (optional personal x-api-key — zero ads required)
   if (site === 'curseforge' && settings.curseforgeApiKey.trim()) {
     return checkCurseForgeApi(db, mod, settings.curseforgeApiKey.trim(), now);
+  }
+
+  // 2. GitHub Releases public API for GitHub-hosted Sims 4 mods
+  const ghRepo = extractGitHubRepo(mod.sourceUrl);
+  if (ghRepo) {
+    try {
+      const r = await fetch(
+        `https://api.github.com/repos/${encodeURIComponent(ghRepo.owner)}/${encodeURIComponent(ghRepo.repo)}/releases/latest`,
+        {
+          headers: {
+            Accept: 'application/vnd.github+json',
+            'User-Agent': 'PlumbobVault/0.1',
+          },
+        }
+      );
+      if (r.ok) {
+        const rel = (await r.json()) as {
+          tag_name?: string;
+          name?: string;
+          published_at?: string;
+        };
+        const version =
+          (rel.tag_name && (extractVersionFromText(rel.tag_name) ?? rel.tag_name.trim())) ||
+          (rel.name && extractVersionFromText(rel.name)) ||
+          rel.tag_name ||
+          null;
+        return applyMetadataToMod(
+          db,
+          mod,
+          {
+            url: mod.sourceUrl,
+            site: 'generic',
+            title: rel.name || ghRepo.repo,
+            author: ghRepo.owner,
+            version,
+            updatedAt: rel.published_at ?? null,
+            isAuthOrChallengePage: false,
+          },
+          now
+        );
+      }
+    } catch {
+      // Fall through to generic HTML fetch
+    }
   }
 
   // 2. Polite HTTP metadata fetch for LoversLab / wicked.cc / CurseForge (no key) / Generic
@@ -448,22 +522,287 @@ export function applyMetadataToMod(
 }
 
 function parseGenericHtml(html: string, url: string): BrowserPageMetadata {
+  const lower = html.toLowerCase();
+  const isAuthOrChallengePage =
+    lower.includes('cf-browser-verification') ||
+    lower.includes('just a moment...') ||
+    lower.includes('challenges.cloudflare.com');
+
   const titleMatch =
     /<meta[^>]+property="og:title"[^>]+content="([^"]+)"/i.exec(html) ??
+    /<meta[^>]+name="twitter:title"[^>]+content="([^"]+)"/i.exec(html) ??
     /<title>([\s\S]*?)<\/title>/i.exec(html);
-  const title = titleMatch ? stripHtml(titleMatch[1]).trim() : null;
-  const version = title ? extractVersionFromText(title) : null;
-  const updatedMatch = /<time[^>]+datetime="([^"]+)"/i.exec(html);
+  const title = titleMatch
+    ? stripHtml(titleMatch[1])
+        .replace(/\s*[|\-–]\s*(Patreon|itch\.io|Tumblr|GitHub|CurseForge).*$/i, '')
+        .trim()
+    : null;
+  const authorMatch =
+    /<meta[^>]+name="author"[^>]+content="([^"]+)"/i.exec(html) ??
+    /<meta[^>]+property="og:site_name"[^>]+content="([^"]+)"/i.exec(html);
+  const rawAuthor = authorMatch ? stripHtml(authorMatch[1]).trim() : null;
+  const author =
+    rawAuthor && !/^(patreon|itch\.io|tumblr|github|curseforge)$/i.test(rawAuthor)
+      ? rawAuthor
+      : null;
+
+  const versionMatch =
+    /(?:Latest\s+Version|Version)\s*[:#]?\s*(?:<[^>]+>\s*)*(v?\d+(?:\.\d+)*[a-z]?)/i.exec(html);
+  const version =
+    (title && extractVersionFromText(title)) ??
+    (versionMatch ? stripHtml(versionMatch[1]).trim() : null);
+
+  const updatedMatch =
+    /<meta[^>]+property="article:modified_time"[^>]+content="([^"]+)"/i.exec(html) ??
+    /<time[^>]+datetime="([^"]+)"/i.exec(html);
 
   return {
     url,
     site: detectSourceSite(url),
     title,
-    author: null,
+    author,
     version,
     updatedAt: updatedMatch ? updatedMatch[1] : null,
-    isAuthOrChallengePage: false,
+    isAuthOrChallengePage,
   };
+}
+
+/**
+ * Probe any mod source URL (CurseForge, LoversLab, wicked.cc, GitHub, Patreon, Itch.io, etc.)
+ * to auto-fill Name, Author, Platform, Version, and external ID when manually assigning or fixing a match.
+ */
+export async function probeModSourceUrl(
+  rawUrl: string,
+  curseforgeApiKey: string,
+  fetchImpl: typeof fetch = globalThis.fetch
+): Promise<UrlProbeResult> {
+  const trimmed = rawUrl.trim();
+  const normalized = normalizeModSourceUrl(
+    /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`
+  );
+  const site = detectSourceSite(normalized);
+
+  // 1. CurseForge API lookup by slug when key is configured
+  if (site === 'curseforge' && curseforgeApiKey.trim()) {
+    const slug = extractCurseForgeSlug(normalized);
+    if (slug) {
+      const r = await fetchImpl(
+        `https://api.curseforge.com/v1/mods/search?gameId=${SIMS4_CURSEFORGE_GAME_ID}&slug=${encodeURIComponent(slug)}`,
+        {
+          headers: {
+            Accept: 'application/json',
+            'x-api-key': curseforgeApiKey.trim(),
+          },
+        }
+      );
+      if (r.status === 401 || r.status === 403) {
+        return {
+          ok: false,
+          canonicalUrl: normalized,
+          sourceSite: 'curseforge',
+          sourceExternalId: null,
+          title: null,
+          author: null,
+          version: null,
+          updatedAt: null,
+          directDownloadStatus: 'unknown',
+          requiresBrowser: false,
+          message: `CurseForge API rejected your API key (HTTP ${r.status}).`,
+        };
+      }
+      if (r.ok) {
+        const json = (await r.json()) as {
+          data?: Array<
+            CurseForgeModDto & {
+              authors?: Array<{ name?: string }>;
+              links?: { websiteUrl?: string };
+            }
+          >;
+        };
+        const cfMod = json.data?.[0];
+        if (cfMod) {
+          const availableFiles = (cfMod.latestFiles ?? []).filter((f) => f.isAvailable !== false);
+          const pool = availableFiles.length > 0 ? availableFiles : (cfMod.latestFiles ?? []);
+          const latestFile = [...pool].sort((a, b) => {
+            const ta = a.fileDate ? Date.parse(a.fileDate) : 0;
+            const tb = b.fileDate ? Date.parse(b.fileDate) : 0;
+            return tb - ta;
+          })[0];
+          const version =
+            (latestFile?.displayName && extractVersionFromText(latestFile.displayName)) ??
+            (latestFile?.fileName && extractVersionFromText(latestFile.fileName)) ??
+            latestFile?.displayName ??
+            null;
+          const directDownloadStatus: DirectDownloadStatus =
+            cfMod.allowModDistribution === false
+              ? 'opt_out'
+              : latestFile?.downloadUrl
+                ? 'allowed'
+                : latestFile && latestFile.downloadUrl === null
+                  ? 'opt_out'
+                  : 'unknown';
+          return {
+            ok: true,
+            canonicalUrl: cfMod.links?.websiteUrl || normalized,
+            sourceSite: 'curseforge',
+            sourceExternalId: String(cfMod.id),
+            title: cfMod.name,
+            author: cfMod.authors?.[0]?.name || null,
+            version,
+            updatedAt: latestFile?.fileDate ?? cfMod.dateModified ?? null,
+            directDownloadStatus,
+            requiresBrowser: false,
+            message: `Fetched "${cfMod.name}" from CurseForge API.`,
+          };
+        }
+      }
+    }
+  }
+
+  // 2. GitHub Releases public API
+  const gh = extractGitHubRepo(normalized);
+  if (gh) {
+    try {
+      const r = await fetchImpl(
+        `https://api.github.com/repos/${encodeURIComponent(gh.owner)}/${encodeURIComponent(gh.repo)}/releases/latest`,
+        {
+          headers: {
+            Accept: 'application/vnd.github+json',
+            'User-Agent': 'PlumbobVault/0.1',
+          },
+        }
+      );
+      if (r.ok) {
+        const rel = (await r.json()) as {
+          tag_name?: string;
+          name?: string;
+          published_at?: string;
+        };
+        const version =
+          (rel.tag_name && (extractVersionFromText(rel.tag_name) ?? rel.tag_name.trim())) ||
+          (rel.name && extractVersionFromText(rel.name)) ||
+          rel.tag_name ||
+          null;
+        return {
+          ok: true,
+          canonicalUrl: normalized,
+          sourceSite: 'generic',
+          sourceExternalId: null,
+          title: gh.repo,
+          author: gh.owner,
+          version,
+          updatedAt: rel.published_at ?? null,
+          directDownloadStatus: 'unknown',
+          requiresBrowser: false,
+          message: `Fetched latest GitHub release (${version ?? 'unversioned'}) for ${gh.owner}/${gh.repo}.`,
+        };
+      }
+    } catch {
+      // fall through to HTML fetch
+    }
+  }
+
+  // 3. Polite HTTP GET for LoversLab, wicked.cc, Patreon, Itch.io, Tumblr, creator blogs
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 10_000);
+    const resp = await fetchImpl(normalized, {
+      method: 'GET',
+      redirect: 'follow',
+      signal: controller.signal,
+      headers: {
+        Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+      },
+    });
+    clearTimeout(timer);
+
+    if (resp.status === 401 || resp.status === 403 || resp.status === 429 || resp.status === 503) {
+      return {
+        ok: false,
+        canonicalUrl: normalized,
+        sourceSite: site,
+        sourceExternalId: null,
+        title: null,
+        author: null,
+        version: null,
+        updatedAt: null,
+        directDownloadStatus: 'unknown',
+        requiresBrowser: true,
+        message: `Page requires sign-in or browser verification (HTTP ${resp.status}). Open it in the In-App Browser and click "Link Page to Local Mod" instead.`,
+      };
+    }
+
+    if (!resp.ok) {
+      return {
+        ok: false,
+        canonicalUrl: normalized,
+        sourceSite: site,
+        sourceExternalId: null,
+        title: null,
+        author: null,
+        version: null,
+        updatedAt: null,
+        directDownloadStatus: 'unknown',
+        requiresBrowser: false,
+        message: `Could not fetch URL (HTTP ${resp.status} ${resp.statusText}).`,
+      };
+    }
+
+    const html = await resp.text();
+    const meta =
+      site === 'loverslab'
+        ? parseLoversLabHtml(html, normalized)
+        : site === 'wickedcc'
+          ? parseWickedCcHtml(html, normalized)
+          : parseGenericHtml(html, normalized);
+
+    if (meta.isAuthOrChallengePage) {
+      return {
+        ok: false,
+        canonicalUrl: normalized,
+        sourceSite: site,
+        sourceExternalId: null,
+        title: meta.title,
+        author: meta.author,
+        version: null,
+        updatedAt: null,
+        directDownloadStatus: 'unknown',
+        requiresBrowser: true,
+        message:
+          'Page is behind a login or age gate. Open it in the In-App Browser and click "Link Page to Local Mod" to read details from your signed-in session.',
+      };
+    }
+
+    return {
+      ok: true,
+      canonicalUrl: normalized,
+      sourceSite: site,
+      sourceExternalId: null,
+      title: meta.title,
+      author: meta.author,
+      version: meta.version,
+      updatedAt: meta.updatedAt,
+      directDownloadStatus: 'unknown',
+      requiresBrowser: false,
+      message: meta.title
+        ? `Fetched metadata for "${meta.title}"${meta.version ? ` (${meta.version})` : ''}.`
+        : 'Page reached cleanly — fill in any missing fields below.',
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      canonicalUrl: normalized,
+      sourceSite: site,
+      sourceExternalId: null,
+      title: null,
+      author: null,
+      version: null,
+      updatedAt: null,
+      directDownloadStatus: 'unknown',
+      requiresBrowser: true,
+      message: `Could not reach URL in background (${err instanceof Error ? err.message : String(err)}). You can still save the URL or link it from the In-App Browser.`,
+    };
+  }
 }
 
 function stripHtml(raw: string): string {

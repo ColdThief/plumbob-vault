@@ -262,6 +262,33 @@ export interface CurseForgeApiTestResult {
   message: string;
 }
 
+export interface CurseForgeSearchItem {
+  cfModId: number;
+  name: string;
+  author: string;
+  slug: string;
+  websiteUrl: string;
+  summary: string;
+  logoUrl: string | null;
+  latestVersion: string | null;
+  latestUpdatedAt: string | null;
+  directDownloadStatus: DirectDownloadStatus;
+}
+
+export interface UrlProbeResult {
+  ok: boolean;
+  canonicalUrl: string;
+  sourceSite: SourceSite;
+  sourceExternalId: string | null;
+  title: string | null;
+  author: string | null;
+  version: string | null;
+  updatedAt: string | null;
+  directDownloadStatus: DirectDownloadStatus;
+  requiresBrowser: boolean;
+  message: string;
+}
+
 export interface ModsFolderPreview {
   modsDir: string;
   gameDataDir: string | null;
@@ -355,7 +382,11 @@ export interface TrackModInput {
   ownershipMode: OwnershipMode;
   sourceSite: SourceSite;
   sourceUrl: string;
+  sourceExternalId?: string | null;
   installedVersion?: string | null;
+  remoteVersion?: string | null;
+  remoteUpdatedAt?: string | null;
+  directDownloadStatus?: DirectDownloadStatus;
   notes?: string;
   /** File IDs to associate when ownershipMode === 'manifest' */
   fileIds?: number[];
@@ -414,10 +445,14 @@ export interface ElectronAPI {
     patch: Partial<Omit<TrackedModRecord, 'id' | 'filesCount' | 'disabledFilesCount'>>
   ) => Promise<TrackedModRecord>;
   deleteTrackedMod: (id: number) => Promise<void>;
+  attachFilesToTrackedMod: (trackedModId: number, fileIds: number[]) => Promise<TrackedModRecord>;
+  unassignFilesFromTrackedMod: (fileIds: number[]) => Promise<number>;
   checkModUpdate: (trackedModId: number) => Promise<SiteCheckResult>;
   checkAllModUpdates: () => Promise<SiteCheckResult[]>;
+  probeModUrl: (url: string) => Promise<UrlProbeResult>;
   matchCurseForgeInstalled: () => Promise<CurseForgeScanResult>;
   applyCurseForgeMatches: (matches: CurseForgeMatchCandidate[]) => Promise<TrackedModRecord[]>;
+  searchCurseForgeMods: (query: string) => Promise<CurseForgeSearchItem[]>;
   downloadCurseForgeUpdate: (trackedModId: number) => Promise<CurseForgeDirectDownloadResult>;
   testCurseForgeApiKey: (apiKeyOverride?: string) => Promise<CurseForgeApiTestResult>;
   applyBrowserPageCheck: (

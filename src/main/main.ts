@@ -43,12 +43,14 @@ import {
   applyCurseForgeMatches,
   downloadCurseForgeLatestUpdate,
   matchInstalledModsOnCurseForge,
+  searchCurseForgeMods,
   testCurseForgeApiConnection,
 } from './curseforge-matcher';
 import {
   applyMetadataToMod,
   BROWSER_PAGE_INSPECT_SCRIPT,
   checkTrackedModUpdate,
+  probeModSourceUrl,
 } from './adapters';
 import {
   canonicalSourceUrlKey,
@@ -431,6 +433,14 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle('tracked:delete', (_e, id: number) => db.deleteTrackedMod(id));
 
+  ipcMain.handle('tracked:attach-files', (_e, trackedModId: number, fileIds: number[]) =>
+    db.attachFilesToTrackedMod(trackedModId, fileIds)
+  );
+
+  ipcMain.handle('tracked:unassign-files', (_e, fileIds: number[]) =>
+    db.unassignFilesFromTrackedMod(fileIds)
+  );
+
   ipcMain.handle('updates:check-one', (_e, trackedModId: number) =>
     checkTrackedModUpdate(db, trackedModId)
   );
@@ -443,6 +453,10 @@ function registerIpcHandlers(): void {
     }
     return results;
   });
+
+  ipcMain.handle('updates:probe-url', (_e, url: string) =>
+    probeModSourceUrl(url, db.getSettings().curseforgeApiKey)
+  );
 
   ipcMain.handle('curseforge:match-installed', async () => {
     const settings = db.getSettings();
@@ -457,6 +471,10 @@ function registerIpcHandlers(): void {
   ipcMain.handle(
     'curseforge:apply-matches',
     (_e, matches: CurseForgeMatchCandidate[]) => applyCurseForgeMatches(db, matches)
+  );
+
+  ipcMain.handle('curseforge:search', (_e, query: string) =>
+    searchCurseForgeMods(query, db.getSettings().curseforgeApiKey)
   );
 
   ipcMain.handle('curseforge:download-update', async (_e, trackedModId: number) => {

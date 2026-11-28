@@ -5,6 +5,7 @@ import {
   RotateCw,
   X,
   ScanSearch,
+  Link2,
   Download,
   Lock,
   Trash2,
@@ -31,6 +32,7 @@ interface BrowserPaneProps {
   adBlockerStatus: AdBlockerStatus | null;
   onSelectActiveMod: (id: number | null) => void;
   onInspectResult: (trackedModId: number, webContentsId: number) => Promise<void>;
+  onLinkPageToMod: (webContentsId: number) => Promise<void>;
   onOpenCompletedDownload: (dl: DownloadEvent) => void;
   onClearSession: () => void;
   onToggleAdBlocker: (enabled: boolean) => Promise<void>;
@@ -61,6 +63,7 @@ export const BrowserPane: React.FC<BrowserPaneProps> = ({
   adBlockerStatus,
   onSelectActiveMod,
   onInspectResult,
+  onLinkPageToMod,
   onOpenCompletedDownload,
   onClearSession,
   onToggleAdBlocker,
@@ -167,6 +170,17 @@ export const BrowserPane: React.FC<BrowserPaneProps> = ({
     try {
       const wcId = webviewRef.current.getWebContentsId();
       await onInspectResult(activeModId, wcId);
+    } finally {
+      setInspecting(false);
+    }
+  };
+
+  const handleLinkPageToMod = async () => {
+    if (!webviewRef.current || !ready) return;
+    setInspecting(true);
+    try {
+      const wcId = webviewRef.current.getWebContentsId();
+      await onLinkPageToMod(wcId);
     } finally {
       setInspecting(false);
     }
@@ -332,6 +346,17 @@ export const BrowserPane: React.FC<BrowserPaneProps> = ({
             >
               <ScanSearch className="w-3.5 h-3.5" />
               {inspecting ? 'Reading...' : 'Read Version from Page'}
+            </button>
+
+            <button
+              type="button"
+              disabled={!ready || inspecting}
+              onClick={handleLinkPageToMod}
+              title="Assign this open page (wicked.cc, LoversLab, Patreon, CurseForge, etc.) to a local mod or fix an existing match"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-sky-500/20 hover:bg-sky-500/30 disabled:opacity-40 border border-sky-500/40 text-sky-200 text-xs font-medium cursor-pointer"
+            >
+              <Link2 className="w-3.5 h-3.5" />
+              Link Page to Local Mod
             </button>
           </div>
         </div>

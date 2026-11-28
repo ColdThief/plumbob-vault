@@ -453,8 +453,9 @@ export class AppDatabase {
       `
       INSERT INTO tracked_mods (
         vault_dir, name, author, install_rel_dir, ownership_mode, source_site, source_url,
-        installed_version, notes
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        source_external_id, installed_version, remote_version, remote_updated_at,
+        direct_download_status, notes
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `,
       [
         vault,
@@ -464,7 +465,11 @@ export class AppDatabase {
         input.ownershipMode,
         input.sourceSite,
         (input.sourceUrl ?? '').trim(),
+        input.sourceExternalId ?? null,
         input.installedVersion ?? null,
+        input.remoteVersion ?? null,
+        input.remoteUpdatedAt ?? null,
+        input.directDownloadStatus ?? 'unknown',
         input.notes ?? '',
       ]
     );
@@ -473,7 +478,7 @@ export class AppDatabase {
       if (cleanDir === '') {
         // Explicit fileIds required for root folder to avoid grabbing entire Mods/
         if (input.fileIds && input.fileIds.length > 0) {
-          this.assignFilesToTrackedMod(id, input.fileIds);
+          this.attachFilesToTrackedMod(id, input.fileIds);
         }
       } else {
         this.execute(
@@ -486,9 +491,12 @@ export class AppDatabase {
         `,
           [id, vault, cleanDir, `${cleanDir}/%`]
         );
+        if (input.fileIds && input.fileIds.length > 0) {
+          this.attachFilesToTrackedMod(id, input.fileIds);
+        }
       }
     } else if (input.fileIds && input.fileIds.length > 0) {
-      this.assignFilesToTrackedMod(id, input.fileIds);
+      this.attachFilesToTrackedMod(id, input.fileIds);
     }
 
     this.syncTrackedModDisabledFlag(id);
@@ -500,6 +508,68 @@ export class AppDatabase {
     for (const fileId of fileIds) {
       this.execute('UPDATE mod_files SET tracked_mod_id = ? WHERE id = ?', [trackedModId, fileId]);
     }
+  }
+
+  /**
+   * Attach (or reassign) files to a tracked mod, safely converting any previous folder-owned mod
+   * to manifest mode if one of its files was moved elsewhere, and syncing disabled flags.
+   */
+  attachFilesToTrackedMod(trackedModId: number, fileIds: number[]): TrackedModRecord {
+    const target = this.getTrackedMod(trackedModId);
+    if (!target) throw new Error(`Tracked mod ${trackedModId} not found`);
+
+    const prevModIds = new Set<number>();
+    for (const fileId of fileIds) {
+      const f = this.getModFile(fileId);
+      if (!f) continue;
+      if (f.trackedModId !== null && f.trackedModId !== trackedModId) {
+        prevModIds.add(f.trackedModId);
+      }
+      this.execute('UPDATE mod_files SET tracked_mod_id = ? WHERE id = ?', [trackedModId, fileId]);
+    }
+
+    for (const prevId of prevModIds) {
+      const prevMod = this.getTrackedMod(prevId);
+      if (prevMod && prevMod.ownershipMode === 'folder' && prevMod.filesCount > 0) {
+        this.execute("UPDATE tracked_mods SET ownership_mode = 'manifest' WHERE id = ?", [prevId]);
+      }
+      this.syncTrackedModDisabledFlag(prevId);
+    }
+
+    this.syncTrackedModDisabledFlag(trackedModId);
+    this.save();
+    return this.getTrackedMod(trackedModId)!;
+  }
+
+  /**
+   * Unlink individual files from whatever tracked mod they were matched to (without deleting
+   * anything on disk). If an affected mod was folder-owned and still owns sibling files, switches
+   * it to manifest mode so the next Mods/ scan does not silently re-attach the unlinked files.
+   */
+  unassignFilesFromTrackedMod(fileIds: number[]): number {
+    const affectedMods = new Set<number>();
+    let count = 0;
+
+    for (const fileId of fileIds) {
+      const f = this.getModFile(fileId);
+      if (!f || f.trackedModId === null) continue;
+      affectedMods.add(f.trackedModId);
+      this.execute('UPDATE mod_files SET tracked_mod_id = NULL WHERE id = ?', [fileId]);
+      count += 1;
+    }
+
+    for (const modId of affectedMods) {
+      const mod = this.getTrackedMod(modId);
+      if (mod && mod.ownershipMode === 'folder' && mod.filesCount > 0) {
+        this.execute("UPDATE tracked_mods SET ownership_mode = 'manifest' WHERE id = ?", [modId]);
+      }
+      this.syncTrackedModDisabledFlag(modId);
+    }
+
+    if (count > 0) {
+      this.save();
+    }
+    return count;
   }
 
   updateTrackedMod(

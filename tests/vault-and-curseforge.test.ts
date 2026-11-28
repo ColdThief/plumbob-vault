@@ -11,9 +11,10 @@ import {
   applyCurseForgeMatches,
   downloadCurseForgeLatestUpdate,
   matchInstalledModsOnCurseForge,
+  searchCurseForgeMods,
   testCurseForgeApiConnection,
 } from '../src/main/curseforge-matcher';
-import { extractCurseForgeSlug } from '../src/main/adapters';
+import { extractCurseForgeSlug, probeModSourceUrl } from '../src/main/adapters';
 import { generateSandboxEnvironment } from '../src/main/sandbox';
 import { scanModsDirectory } from '../src/main/scanner';
 import { UpdateEngine } from '../src/main/updater';
@@ -534,5 +535,161 @@ describe('Vault Isolation & CurseForge MurmurHash2 Auto-Matcher', () => {
     } finally {
       db.close();
     }
+  });
+
+  it('unlinks wrong matches safely without rescan re-attaching and reassigns files across mods', async () => {
+    const modsDir = path.join(tmpRoot, 'ModsFixMatch');
+    fs.mkdirSync(path.join(modsDir, 'SharedCreator'), { recursive: true });
+    fs.writeFileSync(
+      path.join(modsDir, 'SharedCreator', 'ModA_Core.package'),
+      Buffer.from('MOD_A_CORE')
+    );
+    fs.writeFileSync(
+      path.join(modsDir, 'SharedCreator', 'ModB_WronglyGrouped.packageOFF'),
+      Buffer.from('MOD_B_FILE')
+    );
+
+    const db = await AppDatabase.open(path.join(tmpRoot, 'fix-match.sqlite'));
+    try {
+      db.updateSettings({ modsDir, sandboxMode: false });
+      scanModsDirectory(db, modsDir);
+
+      // Initially matched as a folder-owned mod that accidentally grabbed both files
+      const modA = db.createTrackedMod({
+        name: 'Mod A',
+        author: 'SharedCreator',
+        installRelDir: 'SharedCreator',
+        ownershipMode: 'folder',
+        sourceSite: 'curseforge',
+        sourceUrl: 'https://www.curseforge.com/sims4/mods/mod-a',
+      });
+      expect(modA.filesCount).toBe(2);
+
+      const wrongFile = db.getModFileByRelPath('SharedCreator/ModB_WronglyGrouped.packageOFF')!;
+      expect(wrongFile.trackedModId).toBe(modA.id);
+
+      // 1. Unlink the wrongly matched file -> modA automatically switches to manifest mode!
+      const unlinkedCount = db.unassignFilesFromTrackedMod([wrongFile.id]);
+      expect(unlinkedCount).toBe(1);
+      expect(db.getModFile(wrongFile.id)?.trackedModId).toBeNull();
+      expect(db.getTrackedMod(modA.id)?.ownershipMode).toBe('manifest');
+      expect(db.getTrackedMod(modA.id)?.filesCount).toBe(1);
+
+      // 2. Rescan Mods/ -> unlinked file MUST remain untracked (not re-grabbed!)
+      scanModsDirectory(db, modsDir);
+      expect(db.getModFile(wrongFile.id)?.trackedModId).toBeNull();
+      expect(db.getTrackedMod(modA.id)?.filesCount).toBe(1);
+
+      // 3. Assign the unlinked file to a LoversLab / wicked.cc match instead
+      const modB = db.createTrackedMod({
+        name: 'Mod B (LoversLab)',
+        author: 'OtherAuthor',
+        installRelDir: 'SharedCreator',
+        ownershipMode: 'manifest',
+        sourceSite: 'loverslab',
+        sourceUrl: 'https://www.loverslab.com/files/file/99999-mod-b/',
+        fileIds: [wrongFile.id],
+      });
+      expect(modB.filesCount).toBe(1);
+      expect(modB.disabledFilesCount).toBe(1);
+      expect(modB.isDisabled).toBe(true);
+
+      // 4. Reassign Mod A's core file directly to Mod B via attachFilesToTrackedMod
+      const modACore = db.getModFileByRelPath('SharedCreator/ModA_Core.package')!;
+      const updatedB = db.attachFilesToTrackedMod(modB.id, [modACore.id]);
+      expect(updatedB.filesCount).toBe(2);
+      expect(updatedB.isDisabled).toBe(false); // 1 enabled, 1 disabled
+      expect(db.getTrackedMod(modA.id)?.filesCount).toBe(0);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('searches CurseForge mods and probes multi-site URLs (CurseForge, GitHub, wicked.cc, LoversLab)', async () => {
+    const mockFetch = (async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.includes('/v1/mods/search?gameId=78062&searchFilter=butler')) {
+        return new Response(
+          JSON.stringify({
+            data: [
+              {
+                id: 710001,
+                name: 'Better Butler',
+                slug: 'better-butler',
+                summary: 'Improves butler AI',
+                allowModDistribution: true,
+                authors: [{ name: 'LittleMsSam' }],
+                links: { websiteUrl: 'https://www.curseforge.com/sims4/mods/better-butler' },
+                latestFiles: [
+                  {
+                    id: 9001,
+                    modId: 710001,
+                    displayName: 'Better Butler v2.6',
+                    fileName: 'LMS_BetterButler_v2.6.zip',
+                    fileDate: '2026-11-22T00:00:00Z',
+                    downloadUrl: 'https://edge.forgecdn.net/files/9001/LMS_BetterButler_v2.6.zip',
+                  },
+                ],
+              },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+      if (url === 'https://api.github.com/repos/CreatorX/Sims4Tool/releases/latest') {
+        return new Response(
+          JSON.stringify({
+            tag_name: 'v3.2.1',
+            name: 'Sims4Tool v3.2.1',
+            published_at: '2026-11-25T10:00:00Z',
+          }),
+          { status: 200 }
+        );
+      }
+      if (url === 'https://wicked.cc/mod/sample-anim') {
+        return new Response(
+          `<html><head><meta property="og:title" content="Sample Anim Pack | Wicked.cc"><meta name="author" content="CreatorW"></head><body><h1>Sample Anim Pack</h1><p>Version: v1.8</p><time datetime="2026-11-24T00:00:00Z">Nov 24</time><a href="/download">Download</a></body></html>`,
+          { status: 200 }
+        );
+      }
+      if (url === 'https://www.loverslab.com/files/file/12345-gated/') {
+        return new Response('Forbidden', { status: 403 });
+      }
+      return new Response('Not found', { status: 404 });
+    }) as typeof fetch;
+
+    const results = await searchCurseForgeMods('butler', 'valid-key', mockFetch);
+    expect(results.length).toBe(1);
+    expect(results[0].cfModId).toBe(710001);
+    expect(results[0].directDownloadStatus).toBe('allowed');
+    expect(results[0].latestVersion).toBe('v2.6');
+
+    const ghProbe = await probeModSourceUrl(
+      'https://github.com/CreatorX/Sims4Tool/releases',
+      'valid-key',
+      mockFetch
+    );
+    expect(ghProbe.ok).toBe(true);
+    expect(ghProbe.version).toBe('v3.2.1');
+    expect(ghProbe.author).toBe('CreatorX');
+
+    const wccProbe = await probeModSourceUrl(
+      'https://wicked.cc/mod/sample-anim',
+      'valid-key',
+      mockFetch
+    );
+    expect(wccProbe.ok).toBe(true);
+    expect(wccProbe.sourceSite).toBe('wickedcc');
+    expect(wccProbe.title).toBe('Sample Anim Pack');
+    expect(wccProbe.version).toBe('v1.8');
+
+    const llProbe = await probeModSourceUrl(
+      'https://www.loverslab.com/files/file/12345-gated/?do=download&csrfKey=abc',
+      'valid-key',
+      mockFetch
+    );
+    expect(llProbe.ok).toBe(false);
+    expect(llProbe.requiresBrowser).toBe(true);
+    expect(llProbe.canonicalUrl).toBe('https://www.loverslab.com/files/file/12345-gated/');
   });
 });

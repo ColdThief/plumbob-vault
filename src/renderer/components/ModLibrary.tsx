@@ -8,6 +8,8 @@ import {
   PowerOff,
   Trash2,
   Link2,
+  Unlink,
+  Pencil,
   AlertTriangle,
   FileCode2,
   Package,
@@ -40,6 +42,8 @@ interface ModLibraryProps {
   onBulkTrash: (fileIds: number[]) => void;
   onSetFilesCategory: (fileIds: number[], category: ModCategory | null) => void;
   onTrackSelectedFiles: (files: ModFileRecord[]) => void;
+  onUnmatchFiles: (fileIds: number[]) => void;
+  onEditTrackedMod: (mod: TrackedModRecord) => void;
   onInstallArchive: (trackedModId: number | null) => void;
   onOpenInExplorer: (relPath: string) => void;
   onJumpToModUpdate: (trackedModId: number) => void;
@@ -219,6 +223,8 @@ export const ModLibrary: React.FC<ModLibraryProps> = ({
   onBulkTrash,
   onSetFilesCategory,
   onTrackSelectedFiles,
+  onUnmatchFiles,
+  onEditTrackedMod,
   onInstallArchive,
   onOpenInExplorer,
   onJumpToModUpdate,
@@ -631,9 +637,25 @@ export const ModLibrary: React.FC<ModLibraryProps> = ({
                   setSelectedIds(new Set());
                 }}
                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-sky-500/20 hover:bg-sky-500/30 text-sky-200 cursor-pointer"
+                title="Match selected files to CurseForge, wicked.cc, LoversLab, Patreon, or an existing tracked mod"
               >
-                <Link2 className="w-3 h-3" /> Track as Mod
+                <Link2 className="w-3 h-3" /> Assign Match
               </button>
+              {selectedFiles.some((f) => f.trackedModId !== null) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onUnmatchFiles(
+                      selectedFiles.filter((f) => f.trackedModId !== null).map((f) => f.id)
+                    );
+                    setSelectedIds(new Set());
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 cursor-pointer"
+                  title="Unlink selected files from their matched mod (does not delete files)"
+                >
+                  <Unlink className="w-3 h-3" /> Unmatch
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => {
@@ -840,19 +862,45 @@ export const ModLibrary: React.FC<ModLibraryProps> = ({
 
                       <div className="px-2 min-w-0">
                         {mod ? (
+                          <div className="group/match flex items-center gap-1 min-w-0">
+                            <button
+                              type="button"
+                              onClick={() => onJumpToModUpdate(mod.id)}
+                              title={`Matched to "${mod.name}" (${mod.sourceSite}) — click to view in Tracked Updates`}
+                              className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] text-slate-200 cursor-pointer min-w-0 max-w-full"
+                            >
+                              <SiteDot site={mod.sourceSite} />
+                              <span className="truncate">{mod.name}</span>
+                              {mod.updateStatus === 'update_available' && (
+                                <span className="text-emerald-400 font-semibold shrink-0">•</span>
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onEditTrackedMod(mod)}
+                              title="Fix or change this mod match"
+                              className="p-0.5 rounded text-slate-500 hover:text-amber-300 opacity-0 group-hover/match:opacity-100 transition-opacity cursor-pointer shrink-0"
+                            >
+                              <Pencil className="w-3 h-3" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onUnmatchFiles([file.id])}
+                              title="Unmatch this file (does not delete file)"
+                              className="p-0.5 rounded text-slate-500 hover:text-rose-300 opacity-0 group-hover/match:opacity-100 transition-opacity cursor-pointer shrink-0"
+                            >
+                              <Unlink className="w-3 h-3" />
+                            </button>
+                          </div>
+                        ) : (
                           <button
                             type="button"
-                            onClick={() => onJumpToModUpdate(mod.id)}
-                            className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] text-slate-200 cursor-pointer max-w-full"
+                            onClick={() => onTrackSelectedFiles([file])}
+                            title="Assign an update source (CurseForge, wicked.cc, LoversLab, Patreon, etc.)"
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-dashed border-slate-700 hover:border-sky-500/50 text-[11px] text-slate-500 hover:text-sky-300 hover:bg-sky-500/10 transition-colors cursor-pointer"
                           >
-                            <SiteDot site={mod.sourceSite} />
-                            <span className="truncate">{mod.name}</span>
-                            {mod.updateStatus === 'update_available' && (
-                              <span className="text-emerald-400 font-semibold shrink-0">•</span>
-                            )}
+                            <Link2 className="w-2.5 h-2.5" /> Assign Match
                           </button>
-                        ) : (
-                          <span className="text-[11px] text-slate-600">Untracked</span>
                         )}
                       </div>
 
@@ -962,11 +1010,24 @@ export const ModLibrary: React.FC<ModLibraryProps> = ({
                         <div className="text-[11px] text-slate-500 truncate">
                           {file.folderRelPath || '(Mods root)'}
                         </div>
-                        {mod && (
-                          <div className="inline-flex items-center gap-1 text-[10px] text-slate-400 pt-0.5 max-w-full">
+                        {mod ? (
+                          <button
+                            type="button"
+                            onClick={() => onEditTrackedMod(mod)}
+                            title={`Matched to "${mod.name}" — click to fix or change match`}
+                            className="inline-flex items-center gap-1 text-[10px] text-slate-400 hover:text-emerald-300 pt-0.5 max-w-full cursor-pointer"
+                          >
                             <SiteDot site={mod.sourceSite} />
                             <span className="truncate">{mod.name}</span>
-                          </div>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => onTrackSelectedFiles([file])}
+                            className="inline-flex items-center gap-1 text-[10px] text-slate-500 hover:text-sky-300 pt-0.5 cursor-pointer"
+                          >
+                            <Link2 className="w-2.5 h-2.5" /> Assign Match
+                          </button>
                         )}
                       </div>
 

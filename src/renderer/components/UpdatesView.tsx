@@ -6,7 +6,7 @@ import {
   Plus,
   Power,
   PowerOff,
-  Trash2,
+  Unlink,
   Pencil,
   History,
   RotateCcw,
@@ -672,19 +672,20 @@ export const UpdatesView: React.FC<UpdatesViewProps> = ({
                       <button
                         type="button"
                         onClick={() => onEditMod(mod)}
-                        className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 cursor-pointer"
-                        title="Edit tracked mod metadata"
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-medium cursor-pointer"
+                        title="Fix wrong match, search CurseForge, change source URL, or manage linked files"
                       >
-                        <Pencil className="w-3.5 h-3.5" />
+                        <Pencil className="w-3 h-3" />
+                        Fix Match
                       </button>
 
                       <button
                         type="button"
                         onClick={() => onDeleteMod(mod)}
                         className="p-1.5 rounded-lg bg-slate-800 hover:bg-rose-950 border border-slate-700 hover:border-rose-500/40 text-slate-400 hover:text-rose-300 cursor-pointer"
-                        title="Stop tracking (does not delete files)"
+                        title="Remove match & stop tracking (files on disk stay untouched)"
                       >
-                        <Trash2 className="w-3.5 h-3.5" />
+                        <Unlink className="w-3.5 h-3.5" />
                       </button>
                     </div>
                   </div>
