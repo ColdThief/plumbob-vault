@@ -1,4 +1,4 @@
-export type SourceSite = 'loverslab' | 'wickedcc' | 'curseforge' | 'generic';
+export type SourceSite = 'loverslab' | 'wickedcc' | 'curseforge' | 'patreon' | 'generic';
 
 export type ModFileType = 'package' | 'ts4script';
 

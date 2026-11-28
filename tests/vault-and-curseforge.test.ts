@@ -14,7 +14,12 @@ import {
   searchCurseForgeMods,
   testCurseForgeApiConnection,
 } from '../src/main/curseforge-matcher';
-import { extractCurseForgeSlug, probeModSourceUrl } from '../src/main/adapters';
+import {
+  BROWSER_PAGE_INSPECT_SCRIPT,
+  extractCurseForgeSlug,
+  parsePatreonHtml,
+  probeModSourceUrl,
+} from '../src/main/adapters';
 import { generateSandboxEnvironment } from '../src/main/sandbox';
 import { scanModsDirectory } from '../src/main/scanner';
 import { UpdateEngine } from '../src/main/updater';
@@ -981,6 +986,109 @@ describe('Vault Isolation & CurseForge MurmurHash2 Auto-Matcher', () => {
       expect(updated.lastError).toMatch(/404|deleted re-upload/i);
     } finally {
       db.close();
+    }
+  });
+
+  it('extracts newest Patreon attachment/changelog date instead of stale publish time and migrates legacy generic Patreon links', async () => {
+    const patreonUrl = 'https://www.patreon.com/posts/sims-4-fairies-52330299';
+    const html = `
+      <html>
+        <head>
+          <meta property="og:title" content="Fairies vs. Witches Mod | SpinningPlumbobs on Patreon" />
+        </head>
+        <body>
+          <time datetime="2025-07-31T11:50:19.601Z">Jul 31, 2025</time>
+          <p>This mod updates the occult system for fairies and witches in The Sims 4.</p>
+          <h3>UPDATES:</h3>
+          <p>*03/21/2026</p>
+          <ul><li>Made some minor adjustments for the public release of the Divine Ascension Mod.</li></ul>
+          <p>11/08/2025</p>
+          <ul><li>Fixed spellbook UI bug.</li></ul>
+          <div>Attachments</div>
+          <a href="/file?h=1">SpinningPlumbobs_FairiesVSWitches_03_21_2026.zip</a>
+          <script id="__NEXT_DATA__" type="application/json">
+            {"published_at":"2025-07-31T11:50:19.601Z","file_name":"SpinningPlumbobs_FairiesVSWitches_03_21_2026.zip"}
+          </script>
+        </body>
+      </html>
+    `;
+
+    const parsed = parsePatreonHtml(html, patreonUrl);
+    expect(parsed.site).toBe('patreon');
+    expect(parsed.title).toBe('Fairies vs. Witches Mod');
+    expect(parsed.author).toBe('SpinningPlumbobs');
+    expect(parsed.version).toBe('2026-03-21');
+    expect(parsed.updatedAt).toBe('2026-03-21');
+
+    // Also validate and execute the live In-App Browser inspect script against a simulated Patreon DOM
+    // (including a newer commenter <time> that MUST NOT override the creator's 03/21/2026 release)
+    const introPadding = 'This mod updates fairies and witches. '.repeat(400); // > 14k chars to verify >12k cutoff
+    const fullBodyText = `${introPadding}\nUPDATES:\n*03/21/2026\n- Divine Ascension adjustments\n11/08/2025\n- Bug fix\nAttachments\nSpinningPlumbobs_FairiesVSWitches_03_21_2026.zip`;
+    const mockTimeEls = [
+      { getAttribute: () => '2025-07-31T11:50:19.601Z', closest: () => null },
+      { getAttribute: () => '2026-11-28T10:00:00.000Z', closest: () => ({}) }, // inside comment container -> ignored!
+    ];
+    const mockAttachmentEls = [
+      { innerText: 'SpinningPlumbobs_FairiesVSWitches_03_21_2026.zip', textContent: 'SpinningPlumbobs_FairiesVSWitches_03_21_2026.zip' },
+    ];
+    const mockDoc = {
+      title: 'Fairies vs. Witches Mod | SpinningPlumbobs on Patreon',
+      body: { innerText: fullBodyText },
+      querySelector: (sel: string) => {
+        if (sel === 'h1') return { innerText: 'Fairies vs. Witches Mod' };
+        if (sel === 'meta[property="og:title"]') {
+          return { getAttribute: () => 'Fairies vs. Witches Mod | SpinningPlumbobs on Patreon' };
+        }
+        return null;
+      },
+      querySelectorAll: (sel: string) => {
+        if (sel.includes('attachment')) return mockAttachmentEls;
+        if (sel === 'time[datetime]') return mockTimeEls;
+        return [];
+      },
+    };
+    const mockWin = {
+      location: { href: patreonUrl, hostname: 'www.patreon.com' },
+    };
+    const inspectResult = new Function(
+      'window',
+      'document',
+      `return ${BROWSER_PAGE_INSPECT_SCRIPT};`
+    )(mockWin, mockDoc) as {
+      site: string;
+      title: string;
+      author: string;
+      version: string;
+      updatedAt: string;
+    };
+    expect(inspectResult.site).toBe('patreon');
+    expect(inspectResult.title).toBe('Fairies vs. Witches Mod');
+    expect(inspectResult.author).toBe('SpinningPlumbobs');
+    expect(inspectResult.version).toBe('2026-03-21');
+    expect(inspectResult.updatedAt).toBe('2026-03-21');
+
+    // Verify startup DB migration upgrades previously saved 'generic' Patreon links to 'patreon'
+    const dbPath = path.join(tmpRoot, 'patreon-migrate.sqlite');
+    const db1 = await AppDatabase.open(dbPath);
+    db1.updateSettings({ modsDir: tmpRoot, sandboxMode: false });
+    const legacy = db1.createTrackedMod({
+      name: 'Fairies vs. Witches Mod',
+      author: 'SpinningPlumbobs',
+      installRelDir: 'SpinningPlumbobs',
+      ownershipMode: 'manifest',
+      sourceSite: 'generic',
+      sourceUrl: patreonUrl,
+      installedVersion: '08_17_2024',
+    });
+    expect(legacy.sourceSite).toBe('generic');
+    db1.close();
+
+    const db2 = await AppDatabase.open(dbPath);
+    try {
+      const migrated = db2.getTrackedMod(legacy.id)!;
+      expect(migrated.sourceSite).toBe('patreon');
+    } finally {
+      db2.close();
     }
   });
 });

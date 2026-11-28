@@ -131,12 +131,12 @@ export function extractVersionFromText(text: string): string | null {
     return semverMatch[1];
   }
 
-  const dateMatch = /(20\d{2}[-_.]?(?:0[1-9]|1[0-2])[-_.]?(?:0[1-9]|[12]\d|3[01]))/.exec(cleaned);
+  const dateMatch = /(20\d{2}[-_./]?(?:0[1-9]|1[0-2])[-_./]?(?:0[1-9]|[12]\d|3[01]))/.exec(cleaned);
   if (dateMatch) {
     return dateMatch[1];
   }
 
-  const mdyDateMatch = /((?:0?[1-9]|1[0-2])[-_.](?:0?[1-9]|[12]\d|3[01])[-_.](?:20\d{2}))/.exec(
+  const mdyDateMatch = /((?:0?[1-9]|1[0-2])[-_./](?:0?[1-9]|[12]\d|3[01])[-_./](?:20\d{2}))/.exec(
     cleaned
   );
   if (mdyDateMatch) {
@@ -144,6 +144,124 @@ export function extractVersionFromText(text: string): string | null {
   }
 
   return null;
+}
+
+const MONTH_NAME_MAP: Record<string, number> = {
+  jan: 1,
+  january: 1,
+  feb: 2,
+  february: 2,
+  mar: 3,
+  march: 3,
+  apr: 4,
+  april: 4,
+  may: 5,
+  jun: 6,
+  june: 6,
+  jul: 7,
+  july: 7,
+  aug: 8,
+  august: 8,
+  sep: 9,
+  sept: 9,
+  september: 9,
+  oct: 10,
+  october: 10,
+  nov: 11,
+  november: 11,
+  dec: 12,
+  december: 12,
+};
+
+function formatIsoDate(year: number, month: number, day: number): string | null {
+  if (year < 2014 || year > 2038 || month < 1 || month > 12 || day < 1 || day > 31) return null;
+  const mm = String(month).padStart(2, '0');
+  const dd = String(day).padStart(2, '0');
+  return `${year}-${mm}-${dd}`;
+}
+
+/**
+ * Normalize date-formatted version strings ("03/21/2026", "03_21_2026", "08_17_2024",
+ * "2026-03-21", "2026-03-21T11:50:19Z", "March 21, 2026") to canonical "YYYY-MM-DD".
+ * Returns null if the string is not a date-based version (e.g. "v185k" or "2.6").
+ */
+export function parseDateVersionToIso(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const s = raw.trim();
+  if (!s) return null;
+
+  // ISO / YYYY-MM-DD / YYYY_MM_DD / YYYY/MM/DD / YYYYMMDD
+  const ymd = /^(20\d{2})[-_./]?(0[1-9]|1[0-2])[-_./]?(0[1-9]|[12]\d|3[01])(?:T.*)?$/.exec(s);
+  if (ymd) {
+    return formatIsoDate(Number(ymd[1]), Number(ymd[2]), Number(ymd[3]));
+  }
+
+  // MM/DD/YYYY, MM_DD_YYYY, MM-DD-YYYY, MM.DD.YYYY (or DD/MM/YYYY when first part > 12)
+  const mdy = /^(0?[1-9]|[12]\d|3[01])[-_./](0?[1-9]|[12]\d|3[01])[-_./](20\d{2})$/.exec(s);
+  if (mdy) {
+    const a = Number(mdy[1]);
+    const b = Number(mdy[2]);
+    const y = Number(mdy[3]);
+    if (a <= 12 && b <= 31) return formatIsoDate(y, a, b);
+    if (b <= 12 && a <= 31) return formatIsoDate(y, b, a);
+  }
+
+  // "March 21, 2026" or "Mar 21 2026"
+  const monthFirst =
+    /^(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+(0?[1-9]|[12]\d|3[01])(?:st|nd|rd|th)?,?\s+(20\d{2})$/i.exec(
+      s
+    );
+  if (monthFirst) {
+    const m = MONTH_NAME_MAP[monthFirst[1].toLowerCase()];
+    if (m) return formatIsoDate(Number(monthFirst[3]), m, Number(monthFirst[2]));
+  }
+
+  // "21 March 2026"
+  const dayFirst =
+    /^(0?[1-9]|[12]\d|3[01])(?:st|nd|rd|th)?\s+(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?,?\s+(20\d{2})$/i.exec(
+      s
+    );
+  if (dayFirst) {
+    const m = MONTH_NAME_MAP[dayFirst[2].toLowerCase()];
+    if (m) return formatIsoDate(Number(dayFirst[3]), m, Number(dayFirst[1]));
+  }
+
+  return null;
+}
+
+/**
+ * Scan arbitrary text (such as a Patreon post's UPDATES/changelog section or attachment list)
+ * and return the newest valid date formatted as YYYY-MM-DD.
+ */
+export function extractNewestDateFromText(text: string): string | null {
+  if (!text) return null;
+  let newest: string | null = null;
+  const consider = (iso: string | null) => {
+    if (iso && (!newest || iso > newest)) newest = iso;
+  };
+
+  for (const m of text.matchAll(/\b(20\d{2})[-_./](0[1-9]|1[0-2])[-_./](0[1-9]|[12]\d|3[01])\b/g)) {
+    consider(formatIsoDate(Number(m[1]), Number(m[2]), Number(m[3])));
+  }
+  for (const m of text.matchAll(
+    /(?:^|[^\d])(0?[1-9]|1[0-2])[-_./](0?[1-9]|[12]\d|3[01])[-_./](20\d{2})(?=$|[^\d])/g
+  )) {
+    consider(formatIsoDate(Number(m[3]), Number(m[1]), Number(m[2])));
+  }
+  for (const m of text.matchAll(
+    /\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+(0?[1-9]|[12]\d|3[01])(?:st|nd|rd|th)?,?\s+(20\d{2})\b/gi
+  )) {
+    const mon = MONTH_NAME_MAP[m[1].toLowerCase()];
+    if (mon) consider(formatIsoDate(Number(m[3]), mon, Number(m[2])));
+  }
+  for (const m of text.matchAll(
+    /\b(0?[1-9]|[12]\d|3[01])(?:st|nd|rd|th)?\s+(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?,?\s+(20\d{2})\b/gi
+  )) {
+    const mon = MONTH_NAME_MAP[m[2].toLowerCase()];
+    if (mon) consider(formatIsoDate(Number(m[3]), mon, Number(m[1])));
+  }
+
+  return newest;
 }
 
 /**
@@ -155,6 +273,7 @@ export function detectSourceSite(url: string): SourceSite {
     if (host === 'loverslab.com' || host.endsWith('.loverslab.com')) return 'loverslab';
     if (host === 'wicked.cc' || host.endsWith('.wicked.cc')) return 'wickedcc';
     if (host === 'curseforge.com' || host.endsWith('.curseforge.com')) return 'curseforge';
+    if (host === 'patreon.com' || host.endsWith('.patreon.com')) return 'patreon';
   } catch {
     // ignore invalid URL
   }
@@ -444,6 +563,9 @@ export function canonicalSourceUrlKey(rawUrl: string): string {
 
 /**
  * Simple version comparison helper: returns true if remote looks newer/different from installed.
+ * Date-based versions (e.g. "08_17_2024", "03/21/2026", "2026-03-21", ISO timestamps) are
+ * compared chronologically so equivalent formats match cleanly and older remote dates never
+ * falsely flag an update.
  */
 export function isVersionDifferent(
   installed: string | null | undefined,
@@ -451,6 +573,13 @@ export function isVersionDifferent(
 ): boolean {
   if (!remote) return false;
   if (!installed) return true;
+
+  const installedDate = parseDateVersionToIso(installed);
+  const remoteDate = parseDateVersionToIso(remote);
+  if (installedDate && remoteDate) {
+    return remoteDate > installedDate;
+  }
+
   const norm = (v: string) => v.trim().toLowerCase().replace(/^v/, '');
   return norm(installed) !== norm(remote);
 }

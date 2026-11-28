@@ -7,9 +7,11 @@ import type {
 } from '../shared/types';
 import {
   detectSourceSite,
+  extractNewestDateFromText,
   extractVersionFromText,
   isVersionDifferent,
   normalizeModSourceUrl,
+  parseDateVersionToIso,
 } from '../shared/normalize';
 import { APP_VERSION } from '../shared/version';
 import type { AppDatabase } from './db';
@@ -308,7 +310,9 @@ export async function checkTrackedModUpdate(
         ? parseLoversLabHtml(html, mod.sourceUrl)
         : site === 'wickedcc'
           ? parseWickedCcHtml(html, mod.sourceUrl)
-          : parseGenericHtml(html, mod.sourceUrl);
+          : site === 'patreon'
+            ? parsePatreonHtml(html, mod.sourceUrl)
+            : parseGenericHtml(html, mod.sourceUrl);
 
     return applyMetadataToMod(db, mod, meta, now);
   } catch (err) {
@@ -575,6 +579,148 @@ export function applyMetadataToMod(
   };
 }
 
+/**
+ * Parse Patreon post HTML (including embedded __NEXT_DATA__/JSON attachments, edited_at,
+ * and post body UPDATES/changelog dates) so edited master posts reflect their true latest
+ * attachment or changelog date instead of their original publish date.
+ */
+export function parsePatreonHtml(html: string, url: string): BrowserPageMetadata {
+  const lower = html.toLowerCase();
+  const isAuthOrChallengePage =
+    lower.includes('cf-browser-verification') ||
+    lower.includes('just a moment...') ||
+    lower.includes('challenges.cloudflare.com');
+
+  const titleMatch =
+    /<meta[^>]+property="og:title"[^>]+content="([^"]+)"/i.exec(html) ??
+    /<meta[^>]+name="twitter:title"[^>]+content="([^"]+)"/i.exec(html) ??
+    /<title>([\s\S]*?)<\/title>/i.exec(html);
+
+  let rawTitle = titleMatch ? stripHtml(titleMatch[1]) : null;
+  let author: string | null = null;
+  if (rawTitle) {
+    const patreonTitleParts = /^(.+?)\s*\|\s*([^|]+?)\s+on\s+Patreon$/i.exec(rawTitle);
+    if (patreonTitleParts) {
+      rawTitle = patreonTitleParts[1].trim();
+      author = patreonTitleParts[2].trim();
+    } else {
+      rawTitle = rawTitle.replace(/\s*[|\-–]\s*Patreon.*$/i, '').trim();
+    }
+  }
+
+  // 1. Scan attachment filenames embedded in HTML or Patreon SSR JSON (e.g. "file_name":"..._03_21_2026.zip")
+  const attachmentNames: string[] = [];
+  for (const m of html.matchAll(
+    /"(?:file_name|filename|name)"\s*:\s*"([^"\\]{3,160}\.(?:zip|rar|7z|package|ts4script))"/gi
+  )) {
+    attachmentNames.push(m[1].trim());
+  }
+  for (const m of html.matchAll(
+    />\s*([^<>\r\n]{3,140}\.(?:zip|rar|7z|package|ts4script))\s*</gi
+  )) {
+    attachmentNames.push(stripHtml(m[1]));
+  }
+  const textWithLines = stripHtmlPreserveLines(html);
+  for (const m of textWithLines.matchAll(
+    /(?:^|[\s"'<>|(])([A-Za-z0-9[\]()_.-]{3,140}\.(?:zip|rar|7z|package|ts4script))(?=$|[\s"'<>|),])/gi
+  )) {
+    attachmentNames.push(m[1].trim());
+  }
+
+  let bestAttachmentVersion: string | null = null;
+  let newestAttachmentDate: string | null = null;
+  for (const fname of attachmentNames) {
+    const v = extractVersionFromText(fname);
+    if (!v) continue;
+    const iso = parseDateVersionToIso(v);
+    if (iso) {
+      if (!newestAttachmentDate || iso > newestAttachmentDate) {
+        newestAttachmentDate = iso;
+      }
+    } else if (!bestAttachmentVersion) {
+      bestAttachmentVersion = v;
+    }
+  }
+
+  // 2. Scan ALL heading-style UPDATES / CHANGELOG / LAST UPDATED blocks in post text
+  //    (so casual prose like "this mod updates the occult system" never masks the real UPDATES: section)
+  let newestChangelogDate: string | null = null;
+  const considerChangelog = (iso: string | null) => {
+    if (iso && (!newestChangelogDate || iso > newestChangelogDate)) {
+      newestChangelogDate = iso;
+    }
+  };
+  for (const m of textWithLines.matchAll(
+    /(?:^|\n)\s*(?:updates?|changelog|patch\s+notes?|release\s+notes?|what'?s\s+new)\s*(?:[:\-–]|\n)([\s\S]{0,3500})/gi
+  )) {
+    considerChangelog(extractNewestDateFromText(m[1]));
+  }
+  for (const m of textWithLines.matchAll(
+    /\b(?:last\s+updated|updated\s+on|updated)\s*[:\-–]?\s*([^\n]{0,120})/gi
+  )) {
+    considerChangelog(extractNewestDateFromText(m[1]));
+  }
+
+  // 3. Extract edited_at / article:modified_time separately from original published_at / <time>
+  let newestEditedIso: string | null = null;
+  let newestFallbackTsIso: string | null = null;
+  let newestFallbackTsRaw: string | null = null;
+  const considerEdited = (ts: string | null | undefined) => {
+    if (!ts) return;
+    const iso = parseDateVersionToIso(ts);
+    if (iso && (!newestEditedIso || iso > newestEditedIso)) {
+      newestEditedIso = iso;
+    }
+  };
+  const considerFallbackTs = (ts: string | null | undefined) => {
+    if (!ts) return;
+    const iso = parseDateVersionToIso(ts);
+    if (iso && (!newestFallbackTsIso || iso > newestFallbackTsIso)) {
+      newestFallbackTsIso = iso;
+      newestFallbackTsRaw = ts;
+    }
+  };
+  for (const m of html.matchAll(/"edited_at"\s*:\s*"(20\d{2}-\d{2}-\d{2}[^"]*)"/gi)) {
+    considerEdited(m[1]);
+  }
+  for (const m of html.matchAll(/<meta[^>]+property="article:modified_time"[^>]+content="([^"]+)"/gi)) {
+    considerEdited(m[1]);
+  }
+  for (const m of html.matchAll(/"published_at"\s*:\s*"(20\d{2}-\d{2}-\d{2}[^"]*)"/gi)) {
+    considerFallbackTs(m[1]);
+  }
+  for (const m of html.matchAll(/<time[^>]+datetime="([^"]+)"/gi)) {
+    considerFallbackTs(m[1]);
+  }
+
+  // Prefer creator-authored dates (attachment filename, UPDATES/changelog, edited_at) over original publish timestamps
+  const primaryDates = [newestAttachmentDate, newestChangelogDate, newestEditedIso].filter(
+    Boolean
+  ) as string[];
+  primaryDates.sort();
+  const newestDate =
+    primaryDates.length > 0 ? primaryDates[primaryDates.length - 1] : newestFallbackTsIso;
+
+  // Prefer explicit semver/vX.Y from attachment or title; otherwise use newest detected date (YYYY-MM-DD)
+  const titleVer = rawTitle ? extractVersionFromText(rawTitle) : null;
+  const titleVerIsNonDate = titleVer && !parseDateVersionToIso(titleVer);
+  const version =
+    bestAttachmentVersion ??
+    (titleVerIsNonDate ? titleVer : null) ??
+    newestDate ??
+    null;
+
+  return {
+    url,
+    site: 'patreon',
+    title: rawTitle,
+    author,
+    version,
+    updatedAt: newestDate ?? newestFallbackTsRaw,
+    isAuthOrChallengePage,
+  };
+}
+
 function parseGenericHtml(html: string, url: string): BrowserPageMetadata {
   const lower = html.toLowerCase();
   const isAuthOrChallengePage =
@@ -814,7 +960,9 @@ export async function probeModSourceUrl(
         ? parseLoversLabHtml(html, normalized)
         : site === 'wickedcc'
           ? parseWickedCcHtml(html, normalized)
-          : parseGenericHtml(html, normalized);
+          : site === 'patreon'
+            ? parsePatreonHtml(html, normalized)
+            : parseGenericHtml(html, normalized);
 
     if (meta.isAuthOrChallengePage) {
       return {
@@ -865,6 +1013,25 @@ export async function probeModSourceUrl(
   }
 }
 
+function stripHtmlPreserveLines(raw: string): string {
+  return raw
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<(?:br\s*\/?|\/(?:p|div|li|tr|h[1-6]|section|article))>/gi, '\n')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&amp;/g, '&')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .normalize('NFKC')
+    .replace(/[\u200B-\u200D\uFEFF\uFE0E\uFE0F]/g, '')
+    .replace(/[\p{Extended_Pictographic}]/gu, '')
+    .replace(/[ \t]+/g, ' ')
+    .replace(/\n{2,}/g, '\n')
+    .trim();
+}
+
 function stripHtml(raw: string): string {
   return raw
     .replace(/<style[\s\S]*?<\/style>/gi, ' ')
@@ -906,8 +1073,10 @@ export const BROWSER_PAGE_INSPECT_SCRIPT = `(() => {
   if (host.includes('loverslab.com')) site = 'loverslab';
   else if (host.includes('wicked.cc')) site = 'wickedcc';
   else if (host.includes('curseforge.com')) site = 'curseforge';
+  else if (host.includes('patreon.com')) site = 'patreon';
 
-  const bodyText = (document.body?.innerText || '').slice(0, 12000);
+  // Read enough of long creator posts (e.g. Patreon changelogs & bottom Attachments) without cutting off early
+  const bodyText = (document.body?.innerText || '').slice(0, 80000);
   const lower = bodyText.toLowerCase();
   const isAuthOrChallengePage =
     !!document.querySelector('#challenge-running, #cf-wrapper') ||
@@ -917,25 +1086,121 @@ export const BROWSER_PAGE_INSPECT_SCRIPT = `(() => {
   const h1El = document.querySelector('h1');
   const h1 = h1El ? (h1El.innerText || '').trim() : null;
   const ogTitle = document.querySelector('meta[property="og:title"]')?.getAttribute('content')?.trim() || null;
-  const rawTitle = (h1 || ogTitle || document.title || '')
-    .replace(/\\s*[-|–]\\s*(LoversLab|Wicked\\.?CC|CurseForge).*$/i, '')
+  let rawTitle = (h1 || ogTitle || document.title || '')
+    .replace(/\\s*[-|–]\\s*(LoversLab|Wicked\\.?CC|CurseForge|Patreon).*$/i, '')
     .trim();
+  let patreonTitleAuthor = null;
+  if (site === 'patreon' && ogTitle) {
+    const pm = /^(.+?)\\s*\\|\\s*([^|]+?)\\s+on\\s+Patreon$/i.exec(ogTitle);
+    if (pm) {
+      if (!h1) rawTitle = pm[1].trim();
+      patreonTitleAuthor = pm[2].trim();
+    }
+  }
   const title = cleanMetaText(rawTitle);
 
-  let version = null;
+  const monthMap = {
+    jan: 1, january: 1, feb: 2, february: 2, mar: 3, march: 3, apr: 4, april: 4,
+    may: 5, jun: 6, june: 6, jul: 7, july: 7, aug: 8, august: 8,
+    sep: 9, sept: 9, september: 9, oct: 10, october: 10, nov: 11, november: 11, dec: 12, december: 12
+  };
+  const fmtIso = (y, m, d) => {
+    if (y < 2014 || y > 2038 || m < 1 || m > 12 || d < 1 || d > 31) return null;
+    return y + '-' + String(m).padStart(2, '0') + '-' + String(d).padStart(2, '0');
+  };
+  const findNewestDate = (txt) => {
+    if (!txt) return null;
+    let best = null;
+    const put = (iso) => { if (iso && (!best || iso > best)) best = iso; };
+    for (const m of txt.matchAll(/\\b(20\\d{2})[-_./](0[1-9]|1[0-2])[-_./](0[1-9]|[12]\\d|3[01])\\b/g)) {
+      put(fmtIso(Number(m[1]), Number(m[2]), Number(m[3])));
+    }
+    for (const m of txt.matchAll(/(?:^|[^\\d])(0?[1-9]|1[0-2])[-_./](0?[1-9]|[12]\\d|3[01])[-_./](20\\d{2})(?=$|[^\\d])/g)) {
+      put(fmtIso(Number(m[3]), Number(m[1]), Number(m[2])));
+    }
+    for (const m of txt.matchAll(/\\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\\.?\\s+(0?[1-9]|[12]\\d|3[01])(?:st|nd|rd|th)?,?\\s+(20\\d{2})\\b/gi)) {
+      const mon = monthMap[m[1].toLowerCase()];
+      if (mon) put(fmtIso(Number(m[3]), mon, Number(m[2])));
+    }
+    return best;
+  };
+
+  // 1. Inspect downloadable attachment links (.zip/.rar/.7z/.package/.ts4script) — highest accuracy on Patreon/LoversLab/wicked.cc!
+  const attachmentTexts = [];
+  document.querySelectorAll('a, button, [role="button"], [data-tag*="attachment"]').forEach((el) => {
+    const t = (el.innerText || el.textContent || '').trim();
+    if (t && t.length <= 180 && /\\.(zip|rar|7z|package|ts4script)\\b/i.test(t)) {
+      attachmentTexts.push(t);
+    }
+  });
+  for (const m of bodyText.matchAll(/(?:^|[\\s"'<>|(])([A-Za-z0-9[\\]()_.-]{3,140}\\.(?:zip|rar|7z|package|ts4script))(?=$|[\\s"'<>|),])/gi)) {
+    attachmentTexts.push(m[1].trim());
+  }
+  let attachmentVer = null;
+  let attachmentDate = null;
+  for (const at of attachmentTexts) {
+    const vm = /(?:^|[\\s._(\\[-])(v(?:er(?:sion)?)?[\\s._-]*\\d+(?:\\.\\d+)*[a-z]?)(?=$|[\\s._)\\]-])/i.exec(at)
+      || /(?:^|[\\s._(\\[-])(\\d+\\.\\d+(?:\\.\\d+)*[a-z]?)(?=$|[\\s._)\\]-])/i.exec(at.replace(/\\.(zip|rar|7z|package|ts4script)$/i, ''));
+    if (vm && !attachmentVer && !findNewestDate(vm[1])) attachmentVer = cleanMetaText(vm[1]);
+    const ad = findNewestDate(at);
+    if (ad && (!attachmentDate || ad > attachmentDate)) attachmentDate = ad;
+  }
+
+  // 2. Inspect explicit Version / vX.Y tags
+  let explicitVer = null;
   const versionRegexes = [
     /(?:File\\s+Version|Latest\\s+Version|Version)\\s*[:#]?\\s*(v?\\d+(?:\\.\\d+)*[a-z]?)/i,
     /\\b(v\\d+(?:\\.\\d+)*[a-z]?)\\b/i
   ];
   for (const rx of versionRegexes) {
-    const m = rx.exec(title || '') || rx.exec(bodyText);
-    if (m) { version = cleanMetaText(m[1]); break; }
+    const m = rx.exec(title || '') || rx.exec(bodyText.slice(0, 12000));
+    if (m) { explicitVer = cleanMetaText(m[1]); break; }
   }
 
-  const timeEl = document.querySelector('time[datetime]');
-  const updatedAt = timeEl ? timeEl.getAttribute('datetime') : null;
+  // 3. Inspect ALL heading-style UPDATES / CHANGELOG / LAST UPDATED blocks for newest release date (e.g. "*03/21/2026")
+  let changelogDate = null;
+  const putChangelog = (iso) => {
+    if (iso && (!changelogDate || iso > changelogDate)) changelogDate = iso;
+  };
+  for (const m of bodyText.matchAll(/(?:^|\\n)\\s*(?:updates?|changelog|patch\\s+notes?|release\\s+notes?|what'?s\\s+new)\\s*(?:[:\\-–]|\\n)([\\s\\S]{0,3500})/gi)) {
+    putChangelog(findNewestDate(m[1]));
+  }
+  for (const m of bodyText.matchAll(/\\b(?:last\\s+updated|updated\\s+on|updated)\\s*[:\\-–]?\\s*([^\\n]{0,120})/gi)) {
+    putChangelog(findNewestDate(m[1]));
+  }
+
+  // 4. Inspect post-level <time datetime> elements (ignoring comments!) and pick the newest valid date
+  let newestTimeDate = null;
+  let newestTimeRaw = null;
+  document.querySelectorAll('time[datetime]').forEach((el) => {
+    if (el.closest('[data-tag*="comment"], [id*="comment" i], [class*="comment" i]')) return;
+    const dt = el.getAttribute('datetime');
+    const iso = findNewestDate(dt || '');
+    if (iso && (!newestTimeDate || iso > newestTimeDate)) {
+      newestTimeDate = iso;
+      newestTimeRaw = dt;
+    }
+  });
+
+  // On Patreon, prefer creator-authored attachment/changelog dates over generic <time> tags
+  const primaryDates = [attachmentDate, changelogDate].filter(Boolean).sort();
+  const fallbackDates = [attachmentDate, changelogDate, newestTimeDate].filter(Boolean).sort();
+  const chosenDates = site === 'patreon' && primaryDates.length > 0 ? primaryDates : fallbackDates;
+  const newestDate = chosenDates.length > 0 ? chosenDates[chosenDates.length - 1] : null;
+
+  // Prefer explicit non-date version if found on non-Patreon sites, or attachment version/newest date on Patreon
+  const version = site === 'patreon'
+    ? (attachmentVer || newestDate || explicitVer)
+    : (explicitVer || attachmentVer || newestDate);
+  const updatedAt = newestDate || newestTimeRaw;
 
   let rawAuthor = document.querySelector('meta[name="author"]')?.getAttribute('content')?.trim() || null;
+  if (!rawAuthor && site === 'patreon') {
+    const patEl =
+      document.querySelector('a[data-tag="creator-public-page-link"]') ||
+      document.querySelector('[data-tag="campaign-name"]');
+    rawAuthor = (patEl?.innerText || patEl?.textContent || patreonTitleAuthor || '').trim() || null;
+  }
   if (!rawAuthor && site === 'loverslab') {
     const llAuthorEl =
       document.querySelector('.ipsPhotoPanel .ipsType_blendLinks a[href*="/profile/"]') ||

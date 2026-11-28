@@ -1099,6 +1099,8 @@ export const SiteDot: React.FC<{ site: TrackedModRecord['sourceSite'] }> = ({ si
         ? 'bg-rose-400'
         : site === 'curseforge'
           ? 'bg-amber-400'
-          : 'bg-slate-400';
+          : site === 'patreon'
+            ? 'bg-orange-400'
+            : 'bg-slate-400';
   return <span className={`w-2 h-2 rounded-full inline-block shrink-0 ${color}`} />;
 };

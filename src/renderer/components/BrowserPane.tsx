@@ -52,6 +52,11 @@ const BOOKMARKS = [
     url: 'https://www.curseforge.com/sims4',
     cls: 'text-amber-300 border-amber-500/30 bg-amber-500/10',
   },
+  {
+    label: 'Patreon',
+    url: 'https://www.patreon.com/',
+    cls: 'text-orange-300 border-orange-500/30 bg-orange-500/10',
+  },
 ];
 
 export const BrowserPane: React.FC<BrowserPaneProps> = ({

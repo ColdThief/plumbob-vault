@@ -5,11 +5,13 @@ import {
   deriveDefaultModFolderName,
   detectSourceSite,
   doesPageMetaMatchArchive,
+  extractNewestDateFromText,
   extractVersionFromText,
   findMatchingExistingAuthorFolder,
   isVersionDifferent,
   normalizeModSourceUrl,
   parseArchiveNaming,
+  parseDateVersionToIso,
   parseModFileName,
   setOffSuffix,
   stripOffSuffix,
@@ -65,9 +67,34 @@ describe('normalize helpers', () => {
     expect(detectSourceSite('https://www.curseforge.com/sims4/mods/better-butler')).toBe(
       'curseforge'
     );
-    expect(detectSourceSite('https://www.patreon.com/posts/123')).toBe('generic');
+    expect(detectSourceSite('https://www.patreon.com/posts/123')).toBe('patreon');
     expect(isVersionDifferent('v184b', 'v185k')).toBe(true);
     expect(isVersionDifferent('v185k', '185k')).toBe(false);
+  });
+
+  it('normalizes date-based versions and compares them chronologically', () => {
+    expect(parseDateVersionToIso('08_17_2024')).toBe('2024-08-17');
+    expect(parseDateVersionToIso('03/21/2026')).toBe('2026-03-21');
+    expect(parseDateVersionToIso('03_21_2026')).toBe('2026-03-21');
+    expect(parseDateVersionToIso('2025-07-31T11:50:19.601Z')).toBe('2025-07-31');
+    expect(parseDateVersionToIso('March 21, 2026')).toBe('2026-03-21');
+    expect(parseDateVersionToIso('21 March 2026')).toBe('2026-03-21');
+    expect(parseDateVersionToIso('v185k')).toBeNull();
+
+    expect(
+      extractNewestDateFromText(
+        'UPDATES:\n*03/21/2026\n- Adjustments for Divine Ascension\n11/08/2025\n- Bug fix'
+      )
+    ).toBe('2026-03-21');
+    expect(extractVersionFromText('SpinningPlumbobs_FairiesVSWitches_03_21_2026.zip')).toBe(
+      '03_21_2026'
+    );
+
+    expect(isVersionDifferent('08_17_2024', '2026-03-21')).toBe(true);
+    expect(isVersionDifferent('03_21_2026', '2026-03-21')).toBe(false);
+    expect(isVersionDifferent('03/21/2026', '03_21_2026')).toBe(false);
+    // Installed version newer than stale remote timestamp -> must not falsely flag an update
+    expect(isVersionDifferent('2026-03-21', '2025-07-31T11:50:19.601Z')).toBe(false);
   });
 
   it('derives clean version-free folder names and canonicalizes mod source URLs', () => {

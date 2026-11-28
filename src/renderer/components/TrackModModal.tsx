@@ -818,7 +818,8 @@ export const TrackModModal: React.FC<TrackModModalProps> = ({
                       <option value="wickedcc">wicked.cc</option>
                       <option value="loverslab">LoversLab</option>
                       <option value="curseforge">CurseForge</option>
-                      <option value="generic">Patreon / GitHub / Itch.io / Other URL</option>
+                      <option value="patreon">Patreon</option>
+                      <option value="generic">GitHub / Itch.io / Other URL</option>
                     </select>
                   </div>
                   <div>

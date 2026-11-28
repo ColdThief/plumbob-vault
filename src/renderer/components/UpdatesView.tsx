@@ -76,6 +76,10 @@ const SITE_LABELS: Record<TrackedModRecord['sourceSite'], { label: string; cls: 
     label: 'CurseForge',
     cls: 'bg-amber-500/15 text-amber-300 border-amber-500/30',
   },
+  patreon: {
+    label: 'Patreon',
+    cls: 'bg-orange-500/15 text-orange-300 border-orange-500/30',
+  },
   generic: {
     label: 'Custom URL',
     cls: 'bg-slate-800 text-slate-300 border-slate-700',
@@ -140,6 +144,7 @@ export const UpdatesView: React.FC<UpdatesViewProps> = ({
     let cfUnknown = 0;
     let loverslab = 0;
     let wickedcc = 0;
+    let patreon = 0;
     let generic = 0;
     for (const m of trackedMods) {
       if (m.updateStatus === 'update_available') updates += 1;
@@ -151,6 +156,7 @@ export const UpdatesView: React.FC<UpdatesViewProps> = ({
         else cfUnknown += 1;
       } else if (m.sourceSite === 'loverslab') loverslab += 1;
       else if (m.sourceSite === 'wickedcc') wickedcc += 1;
+      else if (m.sourceSite === 'patreon') patreon += 1;
       else generic += 1;
     }
     return {
@@ -162,6 +168,7 @@ export const UpdatesView: React.FC<UpdatesViewProps> = ({
       cfUnknown,
       loverslab,
       wickedcc,
+      patreon,
       generic,
     };
   }, [trackedMods]);
@@ -406,6 +413,15 @@ export const UpdatesView: React.FC<UpdatesViewProps> = ({
                   count={counts.wickedcc}
                   tone="pink"
                   onClick={() => setFilterChip(filterChip === 'wickedcc' ? 'all' : 'wickedcc')}
+                />
+              )}
+              {counts.patreon > 0 && (
+                <FilterPill
+                  active={filterChip === 'patreon'}
+                  label="Patreon"
+                  count={counts.patreon}
+                  tone="amber"
+                  onClick={() => setFilterChip(filterChip === 'patreon' ? 'all' : 'patreon')}
                 />
               )}
               {counts.generic > 0 && (

@@ -156,6 +156,10 @@ export class AppDatabase {
         "ALTER TABLE tracked_mods ADD COLUMN direct_download_status TEXT NOT NULL DEFAULT 'unknown'"
       );
     }
+    // Upgrade any previously saved generic Patreon URLs to first-class 'patreon' source_site
+    this.db.run(
+      "UPDATE tracked_mods SET source_site = 'patreon' WHERE source_site = 'generic' AND lower(source_url) LIKE '%patreon.com%'"
+    );
 
     const modCols = new Set(
       this.queryAll<{ name: string }>('PRAGMA table_info(mod_files)').map((c) => c.name)
