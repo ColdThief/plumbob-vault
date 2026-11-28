@@ -14,6 +14,7 @@ import {
   FileCode2,
   Package,
   FolderOpen,
+  FolderInput,
   CheckSquare,
   Square,
   ExternalLink,
@@ -41,6 +42,7 @@ interface ModLibraryProps {
   onBulkToggle: (fileIds: number[], disable: boolean) => void;
   onBulkTrash: (fileIds: number[]) => void;
   onSetFilesCategory: (fileIds: number[], category: ModCategory | null) => void;
+  onMoveFiles: (files: ModFileRecord[]) => void;
   onTrackSelectedFiles: (files: ModFileRecord[]) => void;
   onUnmatchFiles: (fileIds: number[]) => void;
   onEditTrackedMod: (mod: TrackedModRecord) => void;
@@ -222,6 +224,7 @@ export const ModLibrary: React.FC<ModLibraryProps> = ({
   onBulkToggle,
   onBulkTrash,
   onSetFilesCategory,
+  onMoveFiles,
   onTrackSelectedFiles,
   onUnmatchFiles,
   onEditTrackedMod,
@@ -633,6 +636,17 @@ export const ModLibrary: React.FC<ModLibraryProps> = ({
               <button
                 type="button"
                 onClick={() => {
+                  onMoveFiles(selectedFiles);
+                  setSelectedIds(new Set());
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-indigo-500/20 hover:bg-indigo-500/30 text-indigo-200 cursor-pointer"
+                title="Move selected files to another subfolder inside Mods/"
+              >
+                <FolderInput className="w-3 h-3" /> Move to Folder...
+              </button>
+              <button
+                type="button"
+                onClick={() => {
                   onTrackSelectedFiles(selectedFiles);
                   setSelectedIds(new Set());
                 }}
@@ -813,6 +827,14 @@ export const ModLibrary: React.FC<ModLibraryProps> = ({
                             </div>
                             <div className="text-[11px] text-slate-500 truncate flex items-center gap-1.5">
                               <span className="truncate">{file.folderRelPath || '(Mods root)'}</span>
+                              <button
+                                type="button"
+                                onClick={() => onMoveFiles([file])}
+                                title="Move file to another subfolder"
+                                className="hover:text-sky-300 cursor-pointer shrink-0"
+                              >
+                                <FolderInput className="w-3 h-3" />
+                              </button>
                               <button
                                 type="button"
                                 onClick={() => onOpenInExplorer(file.relPath)}

@@ -25,9 +25,16 @@ An ad-free desktop vault for managing *The Sims 4* mods & custom content, built 
   - Non-blocking Node Worker thread for scans, health checks, dry-run folder previews, and streaming CurseForge hashing.
   - Isolated per-folder SQLite vaults (1-click Live ↔ Sandbox switching with read-only dry-run previews).
   - Virtualized List & Thumbnail Grid views with lazy DBPF 2.1 thumbnail extraction (`localthumbcache.package` fallback), DBPF auto-categories, and custom column sorting.
+- **Mod Profiles, 50/50 Troubleshooter & File Mover (Phase 6)**
+  - **Mod Profiles (Loadouts):** Save and switch named enabled/`*OFF` presets in one click (plus Patch Day **Disable All Scripts** / **Vanilla Test** presets).
+  - **50/50 Broken Mod Troubleshooter:** Guided binary-search wizard that snapshots your baseline `*OFF` files, splits suspects per round, supports Undo, and restores all other mods while keeping the culprit disabled.
+  - **In-App File Mover:** Move files and folders inside `Mods/` while syncing `tracked_mods` manifests, checking `.ts4script` depth limits, preserving `*OFF` states, and pruning empty folders.
+  - **Authenticated Browser Update Queue:** Step through Patreon, LoversLab, `wicked.cc`, and Browser-Only CurseForge pages sequentially inside the In-App Browser with optional Auto-Read version detection.
 - **Mod Health & Cache Tools**
   - **Script Depth Guard** (`Resource.cfg` parsing + `.ts4script` max depth 1 with 1-click fix).
-  - **SHA-256 Duplicate Finder**, **DBPF TGI Conflict Scanner**, **Empty Folder Cleaner**, and allowlisted **Safe Game Cache Cleaner** (always moves files to Recycle Bin).
+  - **SHA-256 Duplicate Finder**, payload-aware **DBPF TGI Conflict Scanner** (with Sims 4 **Load Order Winner** indicators and **Mark Expected / Dismiss** overrides), **Empty Folder Cleaner**, and allowlisted **Safe Game Cache Cleaner** (always moves files to Recycle Bin).
+
+See [CHANGELOG.md](./CHANGELOG.md) for full release notes.
 
 ## Running Plumbob Vault
 

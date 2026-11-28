@@ -177,11 +177,90 @@ export interface ConflictGroup {
   conflictKind: ConflictKind;
   sameFolder: boolean;
   hint?: string | null;
+  winnerFileId?: number | null;
   files: Array<{
     fileId: number;
     relPath: string;
     isDisabled: boolean;
+    isLoadOrderWinner?: boolean;
   }>;
+}
+
+export interface DismissedConflictRecord {
+  resourceKey: string;
+  note: string;
+  dismissedAt: string;
+}
+
+export interface ModProfileRecord {
+  id: number;
+  name: string;
+  description: string;
+  disabledActivePaths: string[];
+  enabledActivePaths: string[];
+  enabledCount: number;
+  disabledCount: number;
+  createdAt: string;
+  updatedAt: string;
+  lastAppliedAt: string | null;
+}
+
+export interface ApplyProfileResult {
+  profileId: number;
+  profileName: string;
+  enabledNow: number;
+  disabledNow: number;
+  unchangedCount: number;
+  newFilesUntouched: number;
+  skippedErrors: string[];
+}
+
+export type TroubleshootScope = 'all_enabled' | 'scripts_only' | 'packages_only' | 'folder';
+
+export interface TroubleshootRoundRecord {
+  round: number;
+  activeCount: number;
+  parkedCount: number;
+  outcome: 'broken' | 'fixed';
+  remainingSuspects: number;
+  timestamp: string;
+  prevSuspects: string[];
+  prevCleared: string[];
+  prevActiveHalf: string[];
+  prevParkedHalf: string[];
+}
+
+export interface TroubleshootSessionRecord {
+  id: number;
+  status: 'active' | 'found' | 'restored' | 'cancelled';
+  scopeLabel: string;
+  baselineDisabledPaths: string[];
+  suspects: string[];
+  cleared: string[];
+  activeHalf: string[];
+  parkedHalf: string[];
+  roundNumber: number;
+  estimatedRoundsLeft: number;
+  history: TroubleshootRoundRecord[];
+  culpritPath: string | null;
+  startedAt: string;
+  updatedAt: string;
+}
+
+export interface FinishTroubleshootResult {
+  mode: 'restore_all' | 'keep_culprit_off';
+  reEnabled: number;
+  reDisabled: number;
+  culpritPath: string | null;
+  skippedErrors: string[];
+}
+
+export interface MoveFilesResult {
+  movedCount: number;
+  destinationFolder: string;
+  depthWarnings: string[];
+  cleanedEmptyFolders: string[];
+  updatedTrackedMods: number;
 }
 
 export interface HealthReport {
@@ -499,4 +578,39 @@ export interface ElectronAPI {
     freedBytes: number;
     report: GameCacheReport;
   }>;
+  listDismissedConflicts: () => Promise<DismissedConflictRecord[]>;
+  dismissConflict: (resourceKey: string, note?: string) => Promise<DismissedConflictRecord>;
+  restoreDismissedConflict: (resourceKey: string) => Promise<void>;
+  clearDismissedConflicts: () => Promise<number>;
+
+  // Phase 6: Mod Profiles, 50/50 Troubleshooter, and In-App File Mover
+  moveFilesToFolder: (
+    fileIds: number[],
+    targetFolderRelPath: string,
+    cleanEmptySourceFolders?: boolean
+  ) => Promise<MoveFilesResult>;
+  listProfiles: () => Promise<ModProfileRecord[]>;
+  saveProfileFromCurrent: (input: {
+    name: string;
+    description?: string;
+    overwriteId?: number | null;
+  }) => Promise<ModProfileRecord>;
+  applyProfile: (profileId: number) => Promise<ApplyProfileResult>;
+  deleteProfile: (profileId: number) => Promise<void>;
+  applyQuickPreset: (
+    preset: 'enable_all' | 'disable_all' | 'disable_scripts_only'
+  ) => Promise<{ enabledNow: number; disabledNow: number; skippedErrors: string[] }>;
+
+  getActiveTroubleshootSession: () => Promise<TroubleshootSessionRecord | null>;
+  startTroubleshootSession: (input: {
+    scope: TroubleshootScope;
+    folderRelPath?: string;
+  }) => Promise<TroubleshootSessionRecord>;
+  recordTroubleshootOutcome: (
+    outcome: 'broken' | 'fixed'
+  ) => Promise<TroubleshootSessionRecord>;
+  undoTroubleshootStep: () => Promise<TroubleshootSessionRecord>;
+  finishTroubleshootSession: (
+    mode: 'restore_all' | 'keep_culprit_off'
+  ) => Promise<FinishTroubleshootResult>;
 }

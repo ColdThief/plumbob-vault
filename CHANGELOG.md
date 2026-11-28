@@ -1,0 +1,78 @@
+# Changelog
+
+All notable changes to **Plumbob Vault** are documented in this file.
+
+Versioning convention:
+- **`0.<phase>.0`** — Major development phases (full feature milestones).
+- **`0.<phase>.<fix>`** — Targeted fixes and refinements to the current phase.
+
+---
+
+## [0.6.0] - 2026-11-28 — Phase 6: Power Workflows & Troubleshooting
+
+### Added
+- **Mod Profiles (Loadouts):**
+  - New **Profiles & 50/50** tab in the sidebar (`ProfilesTroubleshootView`).
+  - Save named snapshots of your active vs. disabled (`*OFF`) mod files, update snapshots in place, and switch loadouts in one click using fast batched disk toggling + single-transaction SQLite updates.
+  - Added quick presets: **Patch Day: Disable All Scripts**, **Enable All**, and **Disable All (Vanilla Test)**.
+  - Vault-isolated per `Mods/` folder (Sandbox vs. Live profiles stay cleanly separated) and automatically protected while a 50/50 session is active.
+- **Guided 50/50 Broken Mod Troubleshooter:**
+  - Interactive binary-search wizard with selectable scope (**All Enabled Mods**, **Script Mods Only**, **Packages Only**, or **Specific Subfolder**).
+  - Snapshots all pre-existing `*OFF` files as a protected baseline before disabling half of your active suspects per round.
+  - Persistent SQLite session across app restarts and game launches, searchable Active/Parked half previews, **Undo Round**, **Cancel & Restore All**, and **Restore All Other Mods (Keep Culprit OFF)** once isolated.
+- **In-App File Mover & Folder Organizer:**
+  - New **Move Files Modal** accessible from the Mod Library bulk bar, individual file rows, and the Sidebar folder tree.
+  - Preserves `.packageOFF` / `.ts4scriptOFF` disabled states, validates against `Resource.cfg` depth limits with live `.ts4script` warnings, prevents collisions/path traversal before touching disk, keeps `tracked_mods` manifests & ownership modes accurate, and optionally prunes empty source folders.
+- **Authenticated Browser Update Queue:**
+  - **Browser Queue (N)** launcher in **Tracked Updates** (plus **Queue in Browser** for hand-picked bulk selections) to step sequentially through Patreon, LoversLab, `wicked.cc`, and Browser-Only CurseForge mods.
+  - Compact queue bar in the **In-App Browser** with **Prev / Next Mod / Finish Queue** controls and an optional **Auto-Read** toggle that inspects versions automatically as each page loads.
+- **Conflict Explorer Upgrades:**
+  - **Load Order Winner** indicator on real DBPF overrides showing which `.package` loads last alphabetically in *The Sims 4* (`Z` beats `A`).
+  - **Mark Expected / Dismiss** button on conflict cards plus an **Expected / Dismissed** tab with per-item **Restore** and **Restore All** controls (persisted per vault in SQLite).
+- **Running Changelog:**
+  - Added `CHANGELOG.md` tracking all releases from `v0.1.0` onward.
+
+---
+
+## [0.5.4] - 2026-11-28
+
+### Added
+- **First-class Patreon support:** Dedicated orange **Patreon** platform badge, Updates filter pill, In-App Browser quick-bookmark, and automatic startup migration upgrading existing `patreon.com` `Custom URL` entries.
+- **Patreon attachment & changelog date detection:** New `parsePatreonHtml` adapter and upgraded `BROWSER_PAGE_INSPECT_SCRIPT` (expanded to 80,000 chars) that extract dates/versions from bottom **Attachments** (`.zip`/`.rar`/`.7z`/`.package`/`.ts4script`), heading-style `UPDATES:` / `CHANGELOG:` blocks, and `edited_at` while ignoring commenter `<time>` timestamps.
+- **Chronological date-version comparison:** Normalizes `08_17_2024`, `03_21_2026`, `03/21/2026`, `2026-03-21`, and `March 21, 2026` to `YYYY-MM-DD` so equivalent dates match cleanly and older timestamps never falsely flag updates.
+
+---
+
+## [0.5.3] - 2026-11-28
+
+### Fixed
+- **Deleted / taken-down CurseForge re-uploads:** Filtered out unavailable CurseForge entries (`status !== 4`, `isAvailable === false`, missing from `/v1/mods`, or zero live files) during `Match CurseForge` scans.
+- **404 match diagnostics:** Flagged existing tracked CurseForge matches that were later deleted/taken down cleanly during **Check CF API & Direct Permissions** and individual update checks.
+
+---
+
+## [0.5.2] - 2026-11-28
+
+### Added
+- **Payload-aware DBPF Conflict Scanner:** Hashes actual decompressed DBPF resource bytes to separate **Real Overrides** (different data fighting over the same TGI) from **Harmless Shared Resources** (identical bytes across creator packs), with smart Sims 4 hints (Default Replacements vs. WickedWhims Body Selector, All-in-One overlaps).
+- **Conflict Explorer UI:** Added **Real Overrides / Harmless Shared / All** tabs, search bar, resource-type & Cross-Mod vs. Same-Folder filters, and **Show 50 More / Show All** pagination (removed hard 100-item display limit).
+- **Tracked Updates cleanup tools:** Added **Missing Files (0)** amber badge + filter + 1-click **Clean Up N Missing**, bulk selection bar with **Mark Up to Date** and **Remove Matches**, and consistent CurseForge filename fallbacks.
+
+---
+
+## [0.5.1] - 2026-11-28
+
+### Added
+- **Unified app versioning (`src/shared/version.ts`):** Single source of truth from `package.json` surfaced in the Sidebar, Setup Wizard, Settings modal, and API user-agent headers.
+
+### Fixed
+- **CurseForge Tray / Sim CC-bundle false matches:** Filtered out CurseForge Sim/Lot/Room/Pet Tray uploads and `(tray files).zip` archives during `Match CurseForge` and latest-file selection so bundled third-party CC no longer misattributes Mods/ files.
+
+---
+
+## [0.1.0 - 0.5.0] - Core Vault, In-App Browser, CurseForge & Scale Milestones
+
+- **Phase 1-2 (Core Vault & Atomic Update Engine):** Standard `.packageOFF` / `.ts4scriptOFF` toggling, live disk `*OFF` snapshotting across updates (exact path → canonical name → DBPF TGI fingerprint), 4-mode folder placement, smart wrapper flattening (`.zip`, `.rar`, `.7z`, single files), external CC dependency mismatch detection, and 1-click rollback backups.
+- **Phase 3 (Persistent In-App Browser & Shield):** Dedicated `persist:mod-browser` session for `wicked.cc`, LoversLab, and CurseForge with multi-layer Ghostery EasyList + adult popunder/redirect blocking (Cloudflare Turnstile / hCaptcha / reCAPTCHA allowlisted) and automatic `will-download` interception.
+- **Phase 4 (CurseForge Integration & Assign/Fix Match):** Background MurmurHash2 fingerprint matcher (`Match CurseForge`), 1-click Direct API updates with creator opt-out detection & API Key Test diagnostics, live CurseForge search, URL metadata prober, and per-file unlinking/re-matching.
+- **Phase 5 (Scale, Organization & Health Tools):** Non-blocking Node Worker scans, vault-isolated SQLite (Live ↔ Sandbox 1-click switching with read-only dry-run previews), DBPF 2.1 auto-categories & lazy thumbnails (`localthumbcache.package` fallback), virtualized List/Grid with column sorting, Script Depth Guard, SHA-256 Duplicate Finder, DBPF Conflict Scanner, Empty Folder Cleaner, and Recycle-Bin-safe Game Cache Cleaner.

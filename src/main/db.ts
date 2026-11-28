@@ -4,12 +4,16 @@ import initSqlJs, { type Database, type SqlJsStatic } from 'sql.js';
 import type {
   AppSettings,
   DirectDownloadStatus,
+  DismissedConflictRecord,
   ModCategory,
   ModFileRecord,
+  ModProfileRecord,
   OwnershipMode,
   SourceSite,
   TrackedModRecord,
   TrackModInput,
+  TroubleshootRoundRecord,
+  TroubleshootSessionRecord,
   UpdateDiffSummary,
   UpdateHistoryRecord,
   UpdateStatus,
@@ -141,6 +145,49 @@ export class AppDatabase {
         mtime_ms INTEGER NOT NULL,
         size_bytes INTEGER NOT NULL,
         thumb_path TEXT
+      );
+
+      CREATE TABLE IF NOT EXISTS mod_profiles (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        vault_dir TEXT NOT NULL DEFAULT '',
+        name TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        disabled_paths_json TEXT NOT NULL DEFAULT '[]',
+        enabled_paths_json TEXT NOT NULL DEFAULT '[]',
+        enabled_count INTEGER NOT NULL DEFAULT 0,
+        disabled_count INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        last_applied_at TEXT
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_mod_profiles_vault ON mod_profiles(vault_dir);
+
+      CREATE TABLE IF NOT EXISTS troubleshoot_sessions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        vault_dir TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'active',
+        scope_label TEXT NOT NULL DEFAULT 'All Enabled Mods',
+        baseline_disabled_json TEXT NOT NULL DEFAULT '[]',
+        suspects_json TEXT NOT NULL DEFAULT '[]',
+        cleared_json TEXT NOT NULL DEFAULT '[]',
+        active_half_json TEXT NOT NULL DEFAULT '[]',
+        parked_half_json TEXT NOT NULL DEFAULT '[]',
+        round_number INTEGER NOT NULL DEFAULT 1,
+        history_json TEXT NOT NULL DEFAULT '[]',
+        culprit_path TEXT,
+        started_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_troubleshoot_vault ON troubleshoot_sessions(vault_dir);
+
+      CREATE TABLE IF NOT EXISTS dismissed_conflicts (
+        vault_dir TEXT NOT NULL DEFAULT '',
+        resource_key TEXT NOT NULL,
+        note TEXT NOT NULL DEFAULT '',
+        dismissed_at TEXT NOT NULL,
+        PRIMARY KEY (vault_dir, resource_key)
       );
     `);
 
@@ -1057,6 +1104,67 @@ export class AppDatabase {
     this.save();
   }
 
+  bulkUpdateFileRelPaths(
+    updates: Array<{
+      fileId: number;
+      newRelPath: string;
+      newActiveRelPath: string;
+      newFileName: string;
+      newFolderRelPath: string;
+      isDisabled: boolean;
+      depth: number;
+      depthExceeded: boolean;
+    }>
+  ): void {
+    if (updates.length === 0) return;
+    const affectedTrackedModIds = new Set<number>();
+
+    this.runInTransaction(() => {
+      for (const u of updates) {
+        this.executeFast(
+          `
+          UPDATE mod_files
+          SET
+            rel_path = ?,
+            active_rel_path = ?,
+            file_name = ?,
+            folder_rel_path = ?,
+            is_disabled = ?,
+            depth = ?,
+            depth_exceeded = ?
+          WHERE id = ?
+        `,
+          [
+            u.newRelPath,
+            u.newActiveRelPath,
+            u.newFileName,
+            u.newFolderRelPath,
+            u.isDisabled ? 1 : 0,
+            u.depth,
+            u.depthExceeded ? 1 : 0,
+            u.fileId,
+          ]
+        );
+      }
+
+      for (const u of updates) {
+        const row = this.queryOne<{ tracked_mod_id: number | null }>(
+          'SELECT tracked_mod_id FROM mod_files WHERE id = ?',
+          [u.fileId]
+        );
+        if (row?.tracked_mod_id != null) {
+          affectedTrackedModIds.add(Number(row.tracked_mod_id));
+        }
+      }
+
+      for (const modId of affectedTrackedModIds) {
+        this.syncTrackedModDisabledFlag(modId);
+      }
+    });
+
+    this.save();
+  }
+
   deleteModFileRecord(fileId: number): void {
     const file = this.getModFile(fileId);
     this.execute('DELETE FROM mod_files WHERE id = ?', [fileId]);
@@ -1193,5 +1301,328 @@ export class AppDatabase {
       [activeRelPath, mtimeMs, sizeBytes, thumbPath]
     );
     this.save();
+  }
+
+  // -------------------- Dismissed DBPF Conflicts --------------------
+
+  listDismissedConflicts(): DismissedConflictRecord[] {
+    const vault = this.getActiveVaultKey();
+    const rows = this.queryAll(
+      `
+      SELECT resource_key, note, dismissed_at
+      FROM dismissed_conflicts
+      WHERE vault_dir = ?
+      ORDER BY dismissed_at DESC
+    `,
+      [vault]
+    );
+    return rows.map((r) => ({
+      resourceKey: String(r.resource_key),
+      note: String(r.note ?? ''),
+      dismissedAt: String(r.dismissed_at),
+    }));
+  }
+
+  dismissConflict(resourceKey: string, note = ''): DismissedConflictRecord {
+    const vault = this.getActiveVaultKey();
+    const now = new Date().toISOString();
+    this.execute(
+      `
+      INSERT INTO dismissed_conflicts (vault_dir, resource_key, note, dismissed_at)
+      VALUES (?, ?, ?, ?)
+      ON CONFLICT(vault_dir, resource_key) DO UPDATE SET
+        note = excluded.note,
+        dismissed_at = excluded.dismissed_at
+    `,
+      [vault, resourceKey, note, now]
+    );
+    this.save();
+    return { resourceKey, note, dismissedAt: now };
+  }
+
+  restoreDismissedConflict(resourceKey: string): void {
+    const vault = this.getActiveVaultKey();
+    this.execute('DELETE FROM dismissed_conflicts WHERE vault_dir = ? AND resource_key = ?', [
+      vault,
+      resourceKey,
+    ]);
+    this.save();
+  }
+
+  clearDismissedConflicts(): number {
+    const vault = this.getActiveVaultKey();
+    const countRow = this.queryOne<{ cnt: number }>(
+      'SELECT COUNT(*) AS cnt FROM dismissed_conflicts WHERE vault_dir = ?',
+      [vault]
+    );
+    const cnt = Number(countRow?.cnt ?? 0);
+    if (cnt > 0) {
+      this.execute('DELETE FROM dismissed_conflicts WHERE vault_dir = ?', [vault]);
+      this.save();
+    }
+    return cnt;
+  }
+
+  // -------------------- Mod Profiles (Loadouts) --------------------
+
+  listProfiles(): ModProfileRecord[] {
+    const vault = this.getActiveVaultKey();
+    const rows = this.queryAll(
+      `
+      SELECT *
+      FROM mod_profiles
+      WHERE vault_dir = ?
+      ORDER BY updated_at DESC, name COLLATE NOCASE ASC
+    `,
+      [vault]
+    );
+    return rows.map((r) => this.mapProfile(r));
+  }
+
+  getProfile(id: number): ModProfileRecord | null {
+    const row = this.queryOne('SELECT * FROM mod_profiles WHERE id = ?', [id]);
+    return row ? this.mapProfile(row) : null;
+  }
+
+  saveProfile(input: {
+    overwriteId?: number | null;
+    name: string;
+    description?: string;
+    disabledActivePaths: string[];
+    enabledActivePaths: string[];
+  }): ModProfileRecord {
+    const vault = this.getActiveVaultKey();
+    const now = new Date().toISOString();
+    const cleanName = input.name.trim();
+    if (!cleanName) throw new Error('Profile name cannot be empty.');
+    const desc = (input.description ?? '').trim();
+
+    if (input.overwriteId != null) {
+      const existing = this.getProfile(input.overwriteId);
+      if (!existing) throw new Error(`Profile ${input.overwriteId} not found.`);
+      this.execute(
+        `
+        UPDATE mod_profiles
+        SET
+          name = ?,
+          description = ?,
+          disabled_paths_json = ?,
+          enabled_paths_json = ?,
+          enabled_count = ?,
+          disabled_count = ?,
+          updated_at = ?
+        WHERE id = ?
+      `,
+        [
+          cleanName,
+          desc,
+          JSON.stringify(input.disabledActivePaths),
+          JSON.stringify(input.enabledActivePaths),
+          input.enabledActivePaths.length,
+          input.disabledActivePaths.length,
+          now,
+          input.overwriteId,
+        ]
+      );
+      this.save();
+      return this.getProfile(input.overwriteId)!;
+    }
+
+    const id = this.execute(
+      `
+      INSERT INTO mod_profiles (
+        vault_dir, name, description, disabled_paths_json, enabled_paths_json,
+        enabled_count, disabled_count, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `,
+      [
+        vault,
+        cleanName,
+        desc,
+        JSON.stringify(input.disabledActivePaths),
+        JSON.stringify(input.enabledActivePaths),
+        input.enabledActivePaths.length,
+        input.disabledActivePaths.length,
+        now,
+        now,
+      ]
+    );
+    this.save();
+    return this.getProfile(id)!;
+  }
+
+  markProfileApplied(profileId: number): void {
+    const now = new Date().toISOString();
+    this.execute('UPDATE mod_profiles SET last_applied_at = ? WHERE id = ?', [now, profileId]);
+    this.save();
+  }
+
+  deleteProfile(profileId: number): void {
+    this.execute('DELETE FROM mod_profiles WHERE id = ?', [profileId]);
+    this.save();
+  }
+
+  private mapProfile(row: Record<string, unknown>): ModProfileRecord {
+    const parseArr = (raw: unknown): string[] => {
+      try {
+        const arr = JSON.parse(String(raw ?? '[]'));
+        return Array.isArray(arr) ? arr.map(String) : [];
+      } catch {
+        return [];
+      }
+    };
+    const disabledActivePaths = parseArr(row.disabled_paths_json);
+    const enabledActivePaths = parseArr(row.enabled_paths_json);
+    return {
+      id: Number(row.id),
+      name: String(row.name),
+      description: String(row.description ?? ''),
+      disabledActivePaths,
+      enabledActivePaths,
+      enabledCount: Number(row.enabled_count ?? enabledActivePaths.length),
+      disabledCount: Number(row.disabled_count ?? disabledActivePaths.length),
+      createdAt: String(row.created_at),
+      updatedAt: String(row.updated_at),
+      lastAppliedAt: row.last_applied_at ? String(row.last_applied_at) : null,
+    };
+  }
+
+  // -------------------- 50/50 Troubleshoot Sessions --------------------
+
+  getActiveTroubleshootSession(): TroubleshootSessionRecord | null {
+    const vault = this.getActiveVaultKey();
+    const row = this.queryOne(
+      `
+      SELECT *
+      FROM troubleshoot_sessions
+      WHERE vault_dir = ? AND status IN ('active', 'found')
+      ORDER BY id DESC
+      LIMIT 1
+    `,
+      [vault]
+    );
+    return row ? this.mapTroubleshootSession(row) : null;
+  }
+
+  createTroubleshootSession(input: {
+    scopeLabel: string;
+    baselineDisabledPaths: string[];
+    suspects: string[];
+    cleared: string[];
+    activeHalf: string[];
+    parkedHalf: string[];
+    status?: 'active' | 'found';
+    culpritPath?: string | null;
+  }): TroubleshootSessionRecord {
+    const vault = this.getActiveVaultKey();
+    const now = new Date().toISOString();
+    // Cancel any leftover active sessions in this vault
+    this.execute(
+      "UPDATE troubleshoot_sessions SET status = 'cancelled', updated_at = ? WHERE vault_dir = ? AND status IN ('active', 'found')",
+      [now, vault]
+    );
+    const id = this.execute(
+      `
+      INSERT INTO troubleshoot_sessions (
+        vault_dir, status, scope_label, baseline_disabled_json,
+        suspects_json, cleared_json, active_half_json, parked_half_json,
+        round_number, history_json, culprit_path, started_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, '[]', ?, ?, ?)
+    `,
+      [
+        vault,
+        input.status ?? 'active',
+        input.scopeLabel,
+        JSON.stringify(input.baselineDisabledPaths),
+        JSON.stringify(input.suspects),
+        JSON.stringify(input.cleared),
+        JSON.stringify(input.activeHalf),
+        JSON.stringify(input.parkedHalf),
+        input.culpritPath ?? null,
+        now,
+        now,
+      ]
+    );
+    this.save();
+    return this.getTroubleshootSessionById(id)!;
+  }
+
+  getTroubleshootSessionById(id: number): TroubleshootSessionRecord | null {
+    const row = this.queryOne('SELECT * FROM troubleshoot_sessions WHERE id = ?', [id]);
+    return row ? this.mapTroubleshootSession(row) : null;
+  }
+
+  updateTroubleshootSession(
+    id: number,
+    patch: Partial<{
+      status: 'active' | 'found' | 'restored' | 'cancelled';
+      suspects: string[];
+      cleared: string[];
+      activeHalf: string[];
+      parkedHalf: string[];
+      roundNumber: number;
+      history: TroubleshootRoundRecord[];
+      culpritPath: string | null;
+    }>
+  ): TroubleshootSessionRecord {
+    const sets: string[] = [];
+    const params: (string | number | null)[] = [];
+    const add = (col: string, val: string | number | null) => {
+      sets.push(`${col} = ?`);
+      params.push(val);
+    };
+
+    if (patch.status !== undefined) add('status', patch.status);
+    if (patch.suspects !== undefined) add('suspects_json', JSON.stringify(patch.suspects));
+    if (patch.cleared !== undefined) add('cleared_json', JSON.stringify(patch.cleared));
+    if (patch.activeHalf !== undefined) add('active_half_json', JSON.stringify(patch.activeHalf));
+    if (patch.parkedHalf !== undefined) add('parked_half_json', JSON.stringify(patch.parkedHalf));
+    if (patch.roundNumber !== undefined) add('round_number', patch.roundNumber);
+    if (patch.history !== undefined) add('history_json', JSON.stringify(patch.history));
+    if (patch.culpritPath !== undefined) add('culprit_path', patch.culpritPath);
+    add('updated_at', new Date().toISOString());
+
+    params.push(id);
+    this.execute(`UPDATE troubleshoot_sessions SET ${sets.join(', ')} WHERE id = ?`, params);
+    this.save();
+    return this.getTroubleshootSessionById(id)!;
+  }
+
+  private mapTroubleshootSession(row: Record<string, unknown>): TroubleshootSessionRecord {
+    const parseStrArr = (raw: unknown): string[] => {
+      try {
+        const arr = JSON.parse(String(raw ?? '[]'));
+        return Array.isArray(arr) ? arr.map(String) : [];
+      } catch {
+        return [];
+      }
+    };
+    let history: TroubleshootRoundRecord[] = [];
+    try {
+      const parsed = JSON.parse(String(row.history_json ?? '[]'));
+      if (Array.isArray(parsed)) history = parsed;
+    } catch {
+      // ignore
+    }
+    const suspects = parseStrArr(row.suspects_json);
+    const estimatedRoundsLeft =
+      suspects.length <= 1 ? 0 : Math.ceil(Math.log2(suspects.length));
+
+    return {
+      id: Number(row.id),
+      status: String(row.status) as TroubleshootSessionRecord['status'],
+      scopeLabel: String(row.scope_label ?? 'All Enabled Mods'),
+      baselineDisabledPaths: parseStrArr(row.baseline_disabled_json),
+      suspects,
+      cleared: parseStrArr(row.cleared_json),
+      activeHalf: parseStrArr(row.active_half_json),
+      parkedHalf: parseStrArr(row.parked_half_json),
+      roundNumber: Number(row.round_number ?? 1),
+      estimatedRoundsLeft,
+      history,
+      culpritPath: row.culprit_path ? String(row.culprit_path) : null,
+      startedAt: String(row.started_at),
+      updatedAt: String(row.updated_at),
+    };
   }
 }

@@ -11,6 +11,7 @@ import type {
   ScanProgressEvent,
   TrackModInput,
   TrackedModRecord,
+  TroubleshootScope,
 } from '../shared/types';
 
 const api: ElectronAPI = {
@@ -121,6 +122,44 @@ const api: ElectronAPI = {
   inspectGameCache: () => ipcRenderer.invoke('health:inspect-cache'),
   cleanGameCache: (options: { includeExceptionLogs: boolean }) =>
     ipcRenderer.invoke('health:clean-cache', options),
+  listDismissedConflicts: () => ipcRenderer.invoke('health:list-dismissed-conflicts'),
+  dismissConflict: (resourceKey: string, note?: string) =>
+    ipcRenderer.invoke('health:dismiss-conflict', resourceKey, note),
+  restoreDismissedConflict: (resourceKey: string) =>
+    ipcRenderer.invoke('health:restore-dismissed-conflict', resourceKey),
+  clearDismissedConflicts: () => ipcRenderer.invoke('health:clear-dismissed-conflicts'),
+
+  // Phase 6: Mod Profiles, 50/50 Troubleshooter, and In-App File Mover
+  moveFilesToFolder: (
+    fileIds: number[],
+    targetFolderRelPath: string,
+    cleanEmptySourceFolders = true
+  ) =>
+    ipcRenderer.invoke(
+      'mods:move-to-folder',
+      fileIds,
+      targetFolderRelPath,
+      cleanEmptySourceFolders
+    ),
+  listProfiles: () => ipcRenderer.invoke('profiles:list'),
+  saveProfileFromCurrent: (input: {
+    name: string;
+    description?: string;
+    overwriteId?: number | null;
+  }) => ipcRenderer.invoke('profiles:save', input),
+  applyProfile: (profileId: number) => ipcRenderer.invoke('profiles:apply', profileId),
+  deleteProfile: (profileId: number) => ipcRenderer.invoke('profiles:delete', profileId),
+  applyQuickPreset: (preset: 'enable_all' | 'disable_all' | 'disable_scripts_only') =>
+    ipcRenderer.invoke('profiles:quick-preset', preset),
+
+  getActiveTroubleshootSession: () => ipcRenderer.invoke('troubleshoot:get-active'),
+  startTroubleshootSession: (input: { scope: TroubleshootScope; folderRelPath?: string }) =>
+    ipcRenderer.invoke('troubleshoot:start', input),
+  recordTroubleshootOutcome: (outcome: 'broken' | 'fixed') =>
+    ipcRenderer.invoke('troubleshoot:record', outcome),
+  undoTroubleshootStep: () => ipcRenderer.invoke('troubleshoot:undo'),
+  finishTroubleshootSession: (mode: 'restore_all' | 'keep_culprit_off') =>
+    ipcRenderer.invoke('troubleshoot:finish', mode),
 };
 
 contextBridge.exposeInMainWorld('api', api);

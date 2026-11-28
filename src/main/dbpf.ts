@@ -507,6 +507,15 @@ export function analyzeDbpfConflicts(
         'All-in-One overlap: this folder contains both an All-in-One/Merged package and separate individual packages overriding the same resource.';
     }
 
+    // Sort files in Sims 4 alphabetical load order (case-insensitive POSIX path: Z loads last & wins!)
+    const sortedOwners = [...bucket.owners].sort((a, b) =>
+      a.relPath.localeCompare(b.relPath, undefined, { sensitivity: 'base' })
+    );
+    const winnerOwner =
+      conflictKind === 'override'
+        ? [...sortedOwners].reverse().find((o) => !o.isDisabled) ?? null
+        : null;
+
     conflictGroups.push({
       resourceKey,
       typeHex: `0x${formatHex32(bucket.type)}`,
@@ -514,10 +523,12 @@ export function analyzeDbpfConflicts(
       conflictKind,
       sameFolder,
       hint,
-      files: bucket.owners.map(({ fileId, relPath, isDisabled }) => ({
+      winnerFileId: winnerOwner ? winnerOwner.fileId : null,
+      files: sortedOwners.map(({ fileId, relPath, isDisabled }) => ({
         fileId,
         relPath,
         isDisabled,
+        isLoadOrderWinner: winnerOwner ? fileId === winnerOwner.fileId : false,
       })),
     });
   }

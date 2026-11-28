@@ -16,12 +16,14 @@ import {
   FlaskConical,
   Link2,
   HardDrive,
+  Layers,
+  FolderInput,
 } from 'lucide-react';
 import type { FolderNode, ModCategory, ScanResult } from '../../shared/types';
 import { APP_VERSION_LABEL } from '../../shared/version';
 import { CATEGORY_LIST } from '../categories';
 
-export type ActiveTab = 'library' | 'updates' | 'browser' | 'health';
+export type ActiveTab = 'library' | 'updates' | 'browser' | 'profiles' | 'health';
 
 export type LibraryFilter =
   | { kind: 'all' }
@@ -42,11 +44,14 @@ interface SidebarProps {
   sandboxMode: boolean;
   scanning: boolean;
   activeDownloadsCount: number;
+  activeTroubleshootRound?: number | null;
+  profilesCount?: number;
   onRescan: () => void;
   onOpenSettings: () => void;
   onOpenModsFolder: () => void;
   onTrackFolder: (folderRelPath: string) => void;
   onToggleFolder: (folderRelPath: string, disable: boolean) => void;
+  onMoveFolder?: (folderRelPath: string) => void;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -58,11 +63,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
   sandboxMode,
   scanning,
   activeDownloadsCount,
+  activeTroubleshootRound,
+  profilesCount,
   onRescan,
   onOpenSettings,
   onOpenModsFolder,
   onTrackFolder,
   onToggleFolder,
+  onMoveFolder,
 }) => {
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
 
@@ -131,6 +139,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
           {/* Quick hover actions */}
           <div className="hidden group-hover:flex items-center gap-0.5 shrink-0">
+            {onMoveFolder && (
+              <button
+                type="button"
+                title="Move files in this folder to another subfolder"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onMoveFolder(node.relPath);
+                }}
+                className="p-0.5 rounded hover:bg-slate-700 text-slate-400 hover:text-sky-300"
+              >
+                <FolderInput className="w-3 h-3" />
+              </button>
+            )}
             <button
               type="button"
               title="Track this folder as a Mod"
@@ -252,6 +273,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
           badge={activeDownloadsCount > 0 ? `${activeDownloadsCount} DL` : undefined}
           badgeTone="sky"
           onClick={() => onTabChange('browser')}
+        />
+        <NavButton
+          active={activeTab === 'profiles'}
+          icon={<Layers className="w-4 h-4" />}
+          label="Profiles & 50/50"
+          badge={
+            activeTroubleshootRound != null
+              ? `50/50 R${activeTroubleshootRound}`
+              : profilesCount && profilesCount > 0
+                ? String(profilesCount)
+                : undefined
+          }
+          badgeTone={activeTroubleshootRound != null ? 'amber' : 'slate'}
+          onClick={() => onTabChange('profiles')}
         />
         <NavButton
           active={activeTab === 'health'}

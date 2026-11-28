@@ -1,19 +1,23 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import type {
   AdBlockerStatus,
   ApplyUpdateInput,
   AppSettings,
   BrowserPageMetadata,
+  DismissedConflictRecord,
   DownloadEvent,
   FolderNode,
   GameCacheReport,
   HealthReport,
   ModCategory,
   ModFileRecord,
+  ModProfileRecord,
   ScanProgressEvent,
   ScanResult,
   TrackedModRecord,
   TrackModInput,
+  TroubleshootScope,
+  TroubleshootSessionRecord,
   UpdateHistoryRecord,
   UpdatePreview,
 } from '../shared/types';
@@ -22,9 +26,11 @@ import { Sidebar, type ActiveTab, type LibraryFilter } from './components/Sideba
 import { ModLibrary } from './components/ModLibrary';
 import { UpdatesView } from './components/UpdatesView';
 import { BrowserPane, type BrowserNavRequest } from './components/BrowserPane';
+import { ProfilesTroubleshootView } from './components/ProfilesTroubleshootView';
 import { HealthToolsView } from './components/HealthToolsView';
 import { UpdatePreviewModal } from './components/UpdatePreviewModal';
 import { TrackModModal, type SaveTrackedModOptions } from './components/TrackModModal';
+import { MoveFilesModal } from './components/MoveFilesModal';
 import { SettingsModal } from './components/SettingsModal';
 import { CurseForgeMatchModal } from './components/CurseForgeMatchModal';
 
@@ -52,6 +58,11 @@ export default function App() {
   const [history, setHistory] = useState<UpdateHistoryRecord[]>([]);
   const [healthReport, setHealthReport] = useState<HealthReport | null>(null);
   const [cacheReport, setCacheReport] = useState<GameCacheReport | null>(null);
+  const [dismissedConflicts, setDismissedConflicts] = useState<DismissedConflictRecord[]>([]);
+  const [profiles, setProfiles] = useState<ModProfileRecord[]>([]);
+  const [troubleshootSession, setTroubleshootSession] =
+    useState<TroubleshootSessionRecord | null>(null);
+  const [phase6Busy, setPhase6Busy] = useState(false);
   const [activeTab, setActiveTab] = useState<ActiveTab>('library');
   const [filter, setFilter] = useState<LibraryFilter>({ kind: 'all' });
 
@@ -70,10 +81,14 @@ export default function App() {
     nonce: 0,
   });
   const [activeBrowserModId, setActiveBrowserModId] = useState<number | null>(null);
+  const [browserQueueIds, setBrowserQueueIds] = useState<number[]>([]);
+  const [browserQueueIndex, setBrowserQueueIndex] = useState<number>(0);
+  const [autoInspectQueue, setAutoInspectQueue] = useState<boolean>(true);
   const [downloads, setDownloads] = useState<DownloadEvent[]>([]);
   const [adBlockerStatus, setAdBlockerStatus] = useState<AdBlockerStatus | null>(null);
 
   // Modals
+  const [moveModalFiles, setMoveModalFiles] = useState<ModFileRecord[] | null>(null);
   const [activePreview, setActivePreview] = useState<{
     preview: UpdatePreview;
     sourceUrl?: string;
@@ -105,12 +120,18 @@ export default function App() {
   const refreshAll = useCallback(async () => {
     setScanning(true);
     try {
-      const [scanRes, hist] = await Promise.all([
+      const [scanRes, hist, profList, activeSession, dismissed] = await Promise.all([
         window.api.scanMods(),
         window.api.listUpdateHistory(),
+        window.api.listProfiles(),
+        window.api.getActiveTroubleshootSession(),
+        window.api.listDismissedConflicts(),
       ]);
       setScan(scanRes);
       setHistory(hist);
+      setProfiles(profList);
+      setTroubleshootSession(activeSession);
+      setDismissedConflicts(dismissed);
     } catch (err) {
       pushToast(err instanceof Error ? err.message : String(err), 'error');
     } finally {
@@ -327,6 +348,223 @@ export default function App() {
       setBrowserNavRequest((prev) => ({ url: mod.sourceUrl, nonce: prev.nonce + 1 }));
     }
     setActiveTab('browser');
+  };
+
+  const queueMods = useMemo(() => {
+    if (browserQueueIds.length === 0 || !scan) return [];
+    const byId = new Map(scan.trackedMods.map((m) => [m.id, m]));
+    return browserQueueIds
+      .map((id) => byId.get(id))
+      .filter((m): m is TrackedModRecord => Boolean(m));
+  }, [browserQueueIds, scan]);
+
+  const handleStartBrowserQueue = async (mods: TrackedModRecord[]) => {
+    const valid = mods.filter((m) => m.sourceUrl.trim());
+    if (valid.length === 0) {
+      pushToast('No mods with source URLs to queue in the In-App Browser.', 'info');
+      return;
+    }
+    setBrowserQueueIds(valid.map((m) => m.id));
+    setBrowserQueueIndex(0);
+    await handleOpenModInBrowser(valid[0]);
+    pushToast(
+      `Browser Update Queue started (${valid.length} mod${valid.length === 1 ? '' : 's'})`,
+      'info'
+    );
+  };
+
+  const handleQueueNavigate = async (nextIndex: number) => {
+    if (nextIndex < 0 || nextIndex >= queueMods.length) return;
+    const mod = queueMods[nextIndex];
+    setBrowserQueueIndex(nextIndex);
+    await handleOpenModInBrowser(mod);
+  };
+
+  const handleExitBrowserQueue = () => {
+    setBrowserQueueIds([]);
+    setBrowserQueueIndex(0);
+  };
+
+  const handleMoveFilesToFolder = async (
+    fileIds: number[],
+    targetFolderRelPath: string,
+    cleanEmptySourceFolders: boolean
+  ) => {
+    const res = await window.api.moveFilesToFolder(
+      fileIds,
+      targetFolderRelPath,
+      cleanEmptySourceFolders
+    );
+    const destLabel = res.destinationFolder ? `Mods/${res.destinationFolder}` : 'Mods/ (root)';
+    if (res.movedCount === 0) {
+      pushToast(`Selected files are already in ${destLabel}.`, 'info');
+    } else if (res.depthWarnings.length > 0) {
+      pushToast(
+        `Moved ${res.movedCount} file(s) to ${destLabel} — warning: ${res.depthWarnings[0]}`,
+        'info'
+      );
+    } else {
+      pushToast(
+        `Moved ${res.movedCount} file(s) to ${destLabel}${
+          res.cleanedEmptyFolders.length > 0
+            ? ` (removed ${res.cleanedEmptyFolders.length} empty folder${res.cleanedEmptyFolders.length === 1 ? '' : 's'})`
+            : ''
+        }`,
+        'success'
+      );
+    }
+    await refreshAll();
+  };
+
+  const handleSaveProfile = async (input: {
+    name: string;
+    description?: string;
+    overwriteId?: number | null;
+  }) => {
+    setPhase6Busy(true);
+    try {
+      const saved = await window.api.saveProfileFromCurrent(input);
+      pushToast(
+        input.overwriteId != null
+          ? `Updated profile snapshot "${saved.name}"`
+          : `Saved Mod Profile "${saved.name}" (${saved.enabledCount} ON / ${saved.disabledCount} OFF)`,
+        'success'
+      );
+      await refreshAll();
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      setPhase6Busy(false);
+    }
+  };
+
+  const handleApplyProfile = async (profileId: number) => {
+    setPhase6Busy(true);
+    try {
+      const res = await window.api.applyProfile(profileId);
+      pushToast(
+        `Applied "${res.profileName}": enabled ${res.enabledNow}, disabled ${res.disabledNow}${
+          res.newFilesUntouched > 0 ? ` (${res.newFilesUntouched} newer file(s) untouched)` : ''
+        }`,
+        'success'
+      );
+      await refreshAll();
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      setPhase6Busy(false);
+    }
+  };
+
+  const handleDeleteProfile = async (profileId: number) => {
+    setPhase6Busy(true);
+    try {
+      await window.api.deleteProfile(profileId);
+      pushToast('Deleted Mod Profile (files on disk untouched)', 'info');
+      await refreshAll();
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      setPhase6Busy(false);
+    }
+  };
+
+  const handleQuickPreset = async (
+    preset: 'enable_all' | 'disable_all' | 'disable_scripts_only'
+  ) => {
+    setPhase6Busy(true);
+    try {
+      const res = await window.api.applyQuickPreset(preset);
+      const label =
+        preset === 'enable_all'
+          ? 'Enabled all mods'
+          : preset === 'disable_all'
+            ? 'Disabled all mods (Vanilla Test)'
+            : 'Disabled all script mods (.ts4scriptOFF)';
+      pushToast(
+        `${label}: ${res.enabledNow} enabled, ${res.disabledNow} disabled`,
+        'success'
+      );
+      await refreshAll();
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      setPhase6Busy(false);
+    }
+  };
+
+  const handleStart5050 = async (input: {
+    scope: TroubleshootScope;
+    folderRelPath?: string;
+  }) => {
+    setPhase6Busy(true);
+    try {
+      const sess = await window.api.startTroubleshootSession(input);
+      setTroubleshootSession(sess);
+      pushToast(
+        sess.status === 'found'
+          ? `Only 1 enabled file in scope: ${sess.culpritPath}`
+          : `50/50 Round 1 ready: ${sess.activeHalf.length} ON, ${sess.parkedHalf.length} OFF — launch The Sims 4 to test!`,
+        'success'
+      );
+      await refreshAll();
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      setPhase6Busy(false);
+    }
+  };
+
+  const handleRecord5050 = async (outcome: 'broken' | 'fixed') => {
+    setPhase6Busy(true);
+    try {
+      const sess = await window.api.recordTroubleshootOutcome(outcome);
+      setTroubleshootSession(sess);
+      pushToast(
+        sess.status === 'found'
+          ? `Culprit isolated: ${sess.culpritPath}!`
+          : `Round ${sess.roundNumber} ready: ${sess.activeHalf.length} ON, ${sess.parkedHalf.length} OFF`,
+        'success'
+      );
+      await refreshAll();
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      setPhase6Busy(false);
+    }
+  };
+
+  const handleUndo5050 = async () => {
+    setPhase6Busy(true);
+    try {
+      const sess = await window.api.undoTroubleshootStep();
+      setTroubleshootSession(sess);
+      pushToast(`Reverted back to Round ${sess.roundNumber}`, 'info');
+      await refreshAll();
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      setPhase6Busy(false);
+    }
+  };
+
+  const handleFinish5050 = async (mode: 'restore_all' | 'keep_culprit_off') => {
+    setPhase6Busy(true);
+    try {
+      const res = await window.api.finishTroubleshootSession(mode);
+      setTroubleshootSession(null);
+      pushToast(
+        mode === 'keep_culprit_off' && res.culpritPath
+          ? `Restored your mods and kept "${res.culpritPath}" disabled (*OFF)!`
+          : `Restored all mods to your original pre-50/50 baseline (${res.reEnabled} re-enabled, ${res.reDisabled} kept OFF).`,
+        'success'
+      );
+      await refreshAll();
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      setPhase6Busy(false);
+    }
   };
 
   const handleTestCurseForgeKey = async () => {
@@ -586,6 +824,8 @@ export default function App() {
         sandboxMode={settings.sandboxMode}
         scanning={scanning}
         activeDownloadsCount={activeDownloadsCount}
+        activeTroubleshootRound={troubleshootSession?.roundNumber ?? null}
+        profilesCount={profiles.length}
         onRescan={() => void refreshAll()}
         onOpenSettings={() => setSettingsOpen(true)}
         onOpenModsFolder={() => void window.api.openInExplorer()}
@@ -593,6 +833,18 @@ export default function App() {
           setTrackModalState({ open: true, prefillFolder: relPath })
         }
         onToggleFolder={(relPath, disable) => void handleToggleFolder(relPath, disable)}
+        onMoveFolder={(relPath) => {
+          const targetLower = relPath.toLowerCase();
+          const folderFiles = (scan?.files ?? []).filter((f) => {
+            const folder = f.folderRelPath.toLowerCase();
+            return folder === targetLower || folder.startsWith(`${targetLower}/`);
+          });
+          if (folderFiles.length === 0) {
+            pushToast(`No mod files inside Mods/${relPath} to move.`, 'info');
+            return;
+          }
+          setMoveModalFiles(folderFiles);
+        }}
       />
 
       <main className="flex-1 flex flex-col min-w-0 overflow-hidden relative">
@@ -624,6 +876,7 @@ export default function App() {
             onBulkToggle={(ids, disable) => void handleBulkToggle(ids, disable)}
             onBulkTrash={(ids) => void handleBulkTrash(ids)}
             onSetFilesCategory={(ids, cat) => void handleSetFilesCategory(ids, cat)}
+            onMoveFiles={(filesToMove) => setMoveModalFiles(filesToMove)}
             onTrackSelectedFiles={(files) =>
               setTrackModalState({ open: true, prefillFiles: files })
             }
@@ -649,6 +902,7 @@ export default function App() {
             onTestCurseForgeKey={() => void handleTestCurseForgeKey()}
             onDirectUpdateCurseForge={(mod) => void handleDirectUpdateCurseForge(mod)}
             onOpenInBrowser={(mod) => void handleOpenModInBrowser(mod)}
+            onStartBrowserQueue={(mods) => void handleStartBrowserQueue(mods)}
             onUpdateFromArchive={(mod) => void handleInstallFromArchive(mod.id)}
             onToggleModDisabled={async (mod) => {
               await window.api.toggleTrackedModDisabled(mod.id, !mod.isDisabled);
@@ -702,6 +956,12 @@ export default function App() {
           activeModId={activeBrowserModId}
           downloads={downloads}
           adBlockerStatus={adBlockerStatus}
+          queueMods={queueMods}
+          queueIndex={browserQueueIndex}
+          autoInspectQueue={autoInspectQueue}
+          onQueueNavigate={(idx) => void handleQueueNavigate(idx)}
+          onExitQueue={handleExitBrowserQueue}
+          onToggleAutoInspectQueue={setAutoInspectQueue}
           onSelectActiveMod={(id) => void handleSelectActiveBrowserMod(id)}
           onInspectResult={handleInspectBrowserPage}
           onLinkPageToMod={handleLinkBrowserPageToMod}
@@ -731,10 +991,30 @@ export default function App() {
           onDismissBlockedPopup={() => window.api.dismissBlockedPopup()}
         />
 
+        {activeTab === 'profiles' && (
+          <ProfilesTroubleshootView
+            files={scan?.files ?? []}
+            existingFolders={flattenFolderPaths(scan?.folders ?? [])}
+            profiles={profiles}
+            session={troubleshootSession}
+            busy={phase6Busy}
+            onSaveProfile={handleSaveProfile}
+            onApplyProfile={handleApplyProfile}
+            onDeleteProfile={handleDeleteProfile}
+            onQuickPreset={handleQuickPreset}
+            onStart5050={handleStart5050}
+            onRecord5050={handleRecord5050}
+            onUndo5050={handleUndo5050}
+            onFinish5050={handleFinish5050}
+            onOpenInExplorer={(relPath) => void window.api.openInExplorer(relPath)}
+          />
+        )}
+
         {activeTab === 'health' && (
           <HealthToolsView
             report={healthReport}
             cacheReport={cacheReport}
+            dismissedConflicts={dismissedConflicts}
             scanning={healthScanning}
             cleaningCache={cleaningCache}
             scanProgress={scanProgress}
@@ -753,6 +1033,23 @@ export default function App() {
             onDisableFile={async (fileId) => {
               await handleToggleFile(fileId);
               await handleRunHealthScan();
+            }}
+            onDismissConflict={async (resourceKey) => {
+              await window.api.dismissConflict(resourceKey);
+              const list = await window.api.listDismissedConflicts();
+              setDismissedConflicts(list);
+              pushToast('Marked override as expected (hidden from active warnings)', 'info');
+            }}
+            onRestoreConflict={async (resourceKey) => {
+              await window.api.restoreDismissedConflict(resourceKey);
+              const list = await window.api.listDismissedConflicts();
+              setDismissedConflicts(list);
+              pushToast('Restored conflict to active Real Overrides', 'info');
+            }}
+            onClearDismissedConflicts={async () => {
+              const count = await window.api.clearDismissedConflicts();
+              setDismissedConflicts([]);
+              pushToast(`Restored ${count} dismissed override(s)`, 'info');
             }}
             onCleanEmptyFolders={async () => {
               const removed = await window.api.cleanEmptyFolders();
@@ -829,6 +1126,17 @@ export default function App() {
         />
       )}
 
+      {moveModalFiles && (
+        <MoveFilesModal
+          files={moveModalFiles}
+          existingFolders={flattenFolderPaths(scan?.folders ?? [])}
+          maxScriptDepth={scan?.maxScriptDepth ?? 1}
+          maxPackageDepth={scan?.maxPackageDepth ?? 5}
+          onMove={handleMoveFilesToFolder}
+          onClose={() => setMoveModalFiles(null)}
+        />
+      )}
+
       {cfMatchOpen && (
         <CurseForgeMatchModal
           apiKeyConfigured={Boolean(settings.curseforgeApiKey.trim())}
@@ -863,6 +1171,8 @@ export default function App() {
             if (dirChanged) {
               setHealthReport(null);
               setFilter({ kind: 'all' });
+              setBrowserQueueIds([]);
+              setBrowserQueueIndex(0);
             }
             pushToast(
               dirChanged ? 'Connected Mods folder — indexing in background...' : 'Settings saved',

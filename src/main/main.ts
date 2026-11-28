@@ -22,8 +22,19 @@ import type {
   ScanProgressEvent,
   TrackModInput,
   TrackedModRecord,
+  TroubleshootScope,
 } from '../shared/types';
 import { AppDatabase } from './db';
+import {
+  applyProfileOnDisk,
+  applyQuickPresetOnDisk,
+  finishTroubleshootSessionOnDisk,
+  moveFilesToFolderOnDisk,
+  recordTroubleshootOutcomeOnDisk,
+  saveProfileFromCurrentState,
+  startTroubleshootSessionOnDisk,
+  undoTroubleshootStepOnDisk,
+} from './phase6';
 import { BrowserAdBlocker } from './adblocker';
 import {
   toggleFolderDisabledOnDisk,
@@ -585,6 +596,71 @@ function registerIpcHandlers(): void {
       const gameDataDir = resolveGameDataDir(settings.gameDataDir, settings.modsDir);
       return cleanGameCache(gameDataDir, options, (absPath) => shell.trashItem(absPath));
     }
+  );
+
+  ipcMain.handle('health:list-dismissed-conflicts', () => db.listDismissedConflicts());
+
+  ipcMain.handle('health:dismiss-conflict', (_e, resourceKey: string, note?: string) =>
+    db.dismissConflict(resourceKey, note)
+  );
+
+  ipcMain.handle('health:restore-dismissed-conflict', (_e, resourceKey: string) =>
+    db.restoreDismissedConflict(resourceKey)
+  );
+
+  ipcMain.handle('health:clear-dismissed-conflicts', () => db.clearDismissedConflicts());
+
+  // -------------------- Phase 6: File Mover, Profiles & 50/50 Troubleshooter --------------------
+  ipcMain.handle(
+    'mods:move-to-folder',
+    (_e, fileIds: number[], targetFolderRelPath: string, cleanEmptySourceFolders = true) =>
+      moveFilesToFolderOnDisk(
+        db,
+        requireModsDir(),
+        fileIds,
+        targetFolderRelPath,
+        cleanEmptySourceFolders
+      )
+  );
+
+  ipcMain.handle('profiles:list', () => db.listProfiles());
+
+  ipcMain.handle(
+    'profiles:save',
+    (_e, input: { name: string; description?: string; overwriteId?: number | null }) =>
+      saveProfileFromCurrentState(db, input)
+  );
+
+  ipcMain.handle('profiles:apply', (_e, profileId: number) =>
+    applyProfileOnDisk(db, requireModsDir(), profileId)
+  );
+
+  ipcMain.handle('profiles:delete', (_e, profileId: number) => db.deleteProfile(profileId));
+
+  ipcMain.handle(
+    'profiles:quick-preset',
+    (_e, preset: 'enable_all' | 'disable_all' | 'disable_scripts_only') =>
+      applyQuickPresetOnDisk(db, requireModsDir(), preset)
+  );
+
+  ipcMain.handle('troubleshoot:get-active', () => db.getActiveTroubleshootSession());
+
+  ipcMain.handle(
+    'troubleshoot:start',
+    (_e, input: { scope: TroubleshootScope; folderRelPath?: string }) =>
+      startTroubleshootSessionOnDisk(db, requireModsDir(), input)
+  );
+
+  ipcMain.handle('troubleshoot:record', (_e, outcome: 'broken' | 'fixed') =>
+    recordTroubleshootOutcomeOnDisk(db, requireModsDir(), outcome)
+  );
+
+  ipcMain.handle('troubleshoot:undo', () => undoTroubleshootStepOnDisk(db, requireModsDir()));
+
+  ipcMain.handle(
+    'troubleshoot:finish',
+    (_e, mode: 'restore_all' | 'keep_culprit_off') =>
+      finishTroubleshootSessionOnDisk(db, requireModsDir(), mode)
   );
 }
 

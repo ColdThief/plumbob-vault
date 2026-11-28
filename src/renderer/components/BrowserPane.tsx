@@ -14,6 +14,9 @@ import {
   ShieldCheck,
   ShieldOff,
   ShieldAlert,
+  ListChecks,
+  ChevronLeft,
+  ChevronRight,
 } from 'lucide-react';
 import type { AdBlockerStatus, DownloadEvent, TrackedModRecord } from '../../shared/types';
 import type { ElectronWebviewElement } from '../env';
@@ -30,6 +33,12 @@ interface BrowserPaneProps {
   activeModId: number | null;
   downloads: DownloadEvent[];
   adBlockerStatus: AdBlockerStatus | null;
+  queueMods: TrackedModRecord[];
+  queueIndex: number;
+  autoInspectQueue: boolean;
+  onQueueNavigate: (index: number) => void;
+  onExitQueue: () => void;
+  onToggleAutoInspectQueue: (enabled: boolean) => void;
   onSelectActiveMod: (id: number | null) => void;
   onInspectResult: (trackedModId: number, webContentsId: number) => Promise<void>;
   onLinkPageToMod: (webContentsId: number) => Promise<void>;
@@ -66,6 +75,12 @@ export const BrowserPane: React.FC<BrowserPaneProps> = ({
   activeModId,
   downloads,
   adBlockerStatus,
+  queueMods,
+  queueIndex,
+  autoInspectQueue,
+  onQueueNavigate,
+  onExitQueue,
+  onToggleAutoInspectQueue,
   onSelectActiveMod,
   onInspectResult,
   onLinkPageToMod,
@@ -86,6 +101,37 @@ export const BrowserPane: React.FC<BrowserPaneProps> = ({
   const [canGoForward, setCanGoForward] = useState(false);
   const [inspecting, setInspecting] = useState(false);
   const [ready, setReady] = useState(false);
+  const lastAutoInspectedNonceRef = useRef<number>(-1);
+
+  const currentQueueMod =
+    queueMods.length > 0 && queueIndex >= 0 && queueIndex < queueMods.length
+      ? queueMods[queueIndex]
+      : null;
+
+  // Auto-read version once a queued mod's page finishes loading (when Auto-Read is toggled ON)
+  useEffect(() => {
+    if (!autoInspectQueue || !currentQueueMod || !ready || isLoading || inspecting) return;
+    if (lastAutoInspectedNonceRef.current === navRequest.nonce) return;
+    if (!webviewRef.current) return;
+
+    lastAutoInspectedNonceRef.current = navRequest.nonce;
+    const timer = setTimeout(() => {
+      const wv = webviewRef.current;
+      if (!wv) return;
+      setInspecting(true);
+      void (async () => {
+        try {
+          const wcId = wv.getWebContentsId();
+          await onInspectResult(currentQueueMod.id, wcId);
+        } catch {
+          // ignore transient webview state
+        } finally {
+          setInspecting(false);
+        }
+      })();
+    }, 900);
+    return () => clearTimeout(timer);
+  }, [autoInspectQueue, currentQueueMod, ready, isLoading, inspecting, navRequest.nonce, onInspectResult]);
 
   const syncNavButtons = (wv: ElectronWebviewElement) => {
     try {
@@ -365,6 +411,91 @@ export const BrowserPane: React.FC<BrowserPaneProps> = ({
             </button>
           </div>
         </div>
+
+        {/* Authenticated Browser Update Queue Bar */}
+        {currentQueueMod && (
+          <div className="flex items-center justify-between gap-3 px-3 py-2 rounded-lg bg-sky-950/50 border border-sky-500/40 text-xs flex-wrap">
+            <div className="flex items-center gap-2 min-w-0 flex-wrap">
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-sky-500/25 border border-sky-400/40 text-sky-100 text-[11px] font-semibold tabular-nums shrink-0">
+                <ListChecks className="w-3 h-3" />
+                Queue {queueIndex + 1} / {queueMods.length}
+              </span>
+              <span className="font-semibold text-slate-100 truncate max-w-[240px]">
+                {currentQueueMod.name}
+              </span>
+              <span className="text-[11px] text-slate-400 font-mono">
+                {currentQueueMod.installedVersion ?? 'unset'} →{' '}
+                <span className="text-emerald-300">
+                  {currentQueueMod.remoteVersion ?? 'checking...'}
+                </span>
+              </span>
+              {currentQueueMod.updateStatus === 'update_available' && (
+                <span className="px-1.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 text-[10px] font-medium">
+                  Update Available
+                </span>
+              )}
+              {currentQueueMod.updateStatus === 'up_to_date' && (
+                <span className="px-1.5 py-0.5 rounded-full bg-slate-800 text-slate-300 text-[10px]">
+                  Up to Date
+                </span>
+              )}
+            </div>
+
+            <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
+              <label
+                className="inline-flex items-center gap-1.5 px-2 py-1 rounded bg-slate-950/70 border border-slate-700 text-[11px] text-slate-300 cursor-pointer select-none"
+                title="Automatically read the page's version once each queued page finishes loading"
+              >
+                <input
+                  type="checkbox"
+                  checked={autoInspectQueue}
+                  onChange={(e) => onToggleAutoInspectQueue(e.target.checked)}
+                  className="accent-sky-400"
+                />
+                <span>Auto-Read</span>
+              </label>
+
+              <button
+                type="button"
+                disabled={queueIndex <= 0}
+                onClick={() => onQueueNavigate(queueIndex - 1)}
+                className="inline-flex items-center gap-0.5 px-2 py-1 rounded-md bg-slate-800 hover:bg-slate-700 disabled:opacity-35 text-slate-200 text-xs cursor-pointer"
+              >
+                <ChevronLeft className="w-3.5 h-3.5" />
+                Prev
+              </button>
+
+              {queueIndex < queueMods.length - 1 ? (
+                <button
+                  type="button"
+                  onClick={() => onQueueNavigate(queueIndex + 1)}
+                  className="inline-flex items-center gap-0.5 px-2.5 py-1 rounded-md bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-xs cursor-pointer"
+                >
+                  Next Mod
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={onExitQueue}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs cursor-pointer"
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  Finish Queue
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={onExitQueue}
+                title="Exit Browser Update Queue"
+                className="p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-slate-100 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Non-Intrusive Blocked Popup / Redirect Notice */}
         {lastBlockedPopup && (

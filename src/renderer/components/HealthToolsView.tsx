@@ -14,12 +14,21 @@ import {
   HardDrive,
   Search,
   Info,
+  Crown,
+  EyeOff,
+  Eye,
 } from 'lucide-react';
-import type { GameCacheReport, HealthReport, ScanProgressEvent } from '../../shared/types';
+import type {
+  DismissedConflictRecord,
+  GameCacheReport,
+  HealthReport,
+  ScanProgressEvent,
+} from '../../shared/types';
 
 interface HealthToolsViewProps {
   report: HealthReport | null;
   cacheReport: GameCacheReport | null;
+  dismissedConflicts: DismissedConflictRecord[];
   scanning: boolean;
   cleaningCache: boolean;
   scanProgress: ScanProgressEvent | null;
@@ -27,6 +36,9 @@ interface HealthToolsViewProps {
   onFixDepth: (fileId: number) => void;
   onTrashFile: (fileId: number) => void;
   onDisableFile: (fileId: number) => void;
+  onDismissConflict: (resourceKey: string) => void;
+  onRestoreConflict: (resourceKey: string) => void;
+  onClearDismissedConflicts: () => void;
   onCleanEmptyFolders: () => void;
   onRefreshCache: () => void;
   onCleanCache: (includeExceptionLogs: boolean) => void;
@@ -42,6 +54,7 @@ function formatBytes(bytes: number): string {
 export const HealthToolsView: React.FC<HealthToolsViewProps> = ({
   report,
   cacheReport,
+  dismissedConflicts,
   scanning,
   cleaningCache,
   scanProgress,
@@ -49,47 +62,72 @@ export const HealthToolsView: React.FC<HealthToolsViewProps> = ({
   onFixDepth,
   onTrashFile,
   onDisableFile,
+  onDismissConflict,
+  onRestoreConflict,
+  onClearDismissedConflicts,
   onCleanEmptyFolders,
   onRefreshCache,
   onCleanCache,
 }) => {
   const [includeExceptionLogs, setIncludeExceptionLogs] = useState(false);
-  const [conflictKindFilter, setConflictKindFilter] = useState<'override' | 'identical_shared' | 'all'>(
-    'override'
-  );
+  const [conflictKindFilter, setConflictKindFilter] = useState<
+    'override' | 'identical_shared' | 'dismissed' | 'all'
+  >('override');
   const [conflictScopeFilter, setConflictScopeFilter] = useState<'all' | 'cross' | 'same'>('all');
   const [conflictTypeFilter, setConflictTypeFilter] = useState<string>('all');
   const [conflictSearch, setConflictSearch] = useState('');
   const [conflictVisibleCount, setConflictVisibleCount] = useState(50);
 
+  const dismissedSet = useMemo(
+    () => new Set(dismissedConflicts.map((d) => d.resourceKey)),
+    [dismissedConflicts]
+  );
+
   const conflictStats = useMemo(() => {
     const groups = report?.conflictGroups ?? [];
     let overrides = 0;
     let shared = 0;
+    let dismissed = 0;
     let crossFolderOverrides = 0;
     const typeCounts = new Map<string, number>();
 
     for (const g of groups) {
-      if (g.conflictKind === 'identical_shared') {
+      const isDismissed = dismissedSet.has(g.resourceKey);
+      if (isDismissed) {
+        dismissed += 1;
+      } else if (g.conflictKind === 'identical_shared') {
         shared += 1;
       } else {
         overrides += 1;
         if (!g.sameFolder) crossFolderOverrides += 1;
       }
-      if (conflictKindFilter === 'all' || g.conflictKind === conflictKindFilter) {
+
+      const matchesTab =
+        conflictKindFilter === 'all'
+          ? true
+          : conflictKindFilter === 'dismissed'
+            ? isDismissed
+            : !isDismissed && g.conflictKind === conflictKindFilter;
+
+      if (matchesTab) {
         typeCounts.set(g.typeName, (typeCounts.get(g.typeName) ?? 0) + 1);
       }
     }
 
     const types = Array.from(typeCounts.entries()).sort((a, b) => b[1] - a[1]);
-    return { total: groups.length, overrides, shared, crossFolderOverrides, types };
-  }, [report, conflictKindFilter]);
+    return { total: groups.length, overrides, shared, dismissed, crossFolderOverrides, types };
+  }, [report, conflictKindFilter, dismissedSet]);
 
   const filteredConflicts = useMemo(() => {
     const groups = report?.conflictGroups ?? [];
     const q = conflictSearch.trim().toLowerCase();
     return groups.filter((g) => {
-      if (conflictKindFilter !== 'all' && g.conflictKind !== conflictKindFilter) return false;
+      const isDismissed = dismissedSet.has(g.resourceKey);
+      if (conflictKindFilter === 'dismissed') {
+        if (!isDismissed) return false;
+      } else if (conflictKindFilter !== 'all') {
+        if (isDismissed || g.conflictKind !== conflictKindFilter) return false;
+      }
       if (conflictScopeFilter === 'cross' && g.sameFolder) return false;
       if (conflictScopeFilter === 'same' && !g.sameFolder) return false;
       if (conflictTypeFilter !== 'all' && g.typeName !== conflictTypeFilter) return false;
@@ -103,7 +141,7 @@ export const HealthToolsView: React.FC<HealthToolsViewProps> = ({
       }
       return true;
     });
-  }, [report, conflictKindFilter, conflictScopeFilter, conflictTypeFilter, conflictSearch]);
+  }, [report, conflictKindFilter, conflictScopeFilter, conflictTypeFilter, conflictSearch, dismissedSet]);
 
   const showProgress = scanning && scanProgress && scanProgress.job === 'health';
   const progressPct =
@@ -482,6 +520,23 @@ export const HealthToolsView: React.FC<HealthToolsViewProps> = ({
                     >
                       Harmless Shared ({conflictStats.shared.toLocaleString()})
                     </button>
+                    {conflictStats.dismissed > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setConflictKindFilter('dismissed');
+                          setConflictTypeFilter('all');
+                          setConflictVisibleCount(50);
+                        }}
+                        className={`px-2.5 py-1 rounded-md font-medium cursor-pointer transition-colors ${
+                          conflictKindFilter === 'dismissed'
+                            ? 'bg-emerald-500/20 text-emerald-200 border border-emerald-500/40'
+                            : 'text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        Expected / Dismissed ({conflictStats.dismissed.toLocaleString()})
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => {
@@ -500,6 +555,22 @@ export const HealthToolsView: React.FC<HealthToolsViewProps> = ({
                   </div>
                 )}
               </div>
+
+              {conflictKindFilter === 'dismissed' && dismissedConflicts.length > 0 && (
+                <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-emerald-950/25 border border-emerald-500/25 text-xs text-emerald-200">
+                  <span>
+                    Showing overrides you marked as intentional/expected (hidden from active warning
+                    counts).
+                  </span>
+                  <button
+                    type="button"
+                    onClick={onClearDismissedConflicts}
+                    className="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-[11px] font-medium cursor-pointer shrink-0"
+                  >
+                    Restore All ({dismissedConflicts.length})
+                  </button>
+                </div>
+              )}
 
               {report.conflictGroups.length > 0 && (
                 <div className="flex items-center gap-2 flex-wrap">
@@ -563,25 +634,36 @@ export const HealthToolsView: React.FC<HealthToolsViewProps> = ({
                 <div className="space-y-2.5">
                   {filteredConflicts.slice(0, conflictVisibleCount).map((conflict) => {
                     const isShared = conflict.conflictKind === 'identical_shared';
+                    const isDismissed = dismissedSet.has(conflict.resourceKey);
                     return (
                       <div
                         key={conflict.resourceKey}
                         className={`rounded-lg border p-3 space-y-2 ${
-                          isShared
-                            ? 'border-sky-500/25 bg-sky-950/10'
-                            : 'border-rose-500/25 bg-rose-950/15'
+                          isDismissed
+                            ? 'border-emerald-500/25 bg-emerald-950/10'
+                            : isShared
+                              ? 'border-sky-500/25 bg-sky-950/10'
+                              : 'border-rose-500/25 bg-rose-950/15'
                         }`}
                       >
                         <div className="flex items-center justify-between gap-2 text-xs flex-wrap">
                           <div className="flex items-center gap-2 flex-wrap">
                             <span
                               className={`font-semibold ${
-                                isShared ? 'text-sky-200' : 'text-rose-200'
+                                isDismissed
+                                  ? 'text-emerald-200'
+                                  : isShared
+                                    ? 'text-sky-200'
+                                    : 'text-rose-200'
                               }`}
                             >
                               {conflict.typeName}
                             </span>
-                            {isShared ? (
+                            {isDismissed ? (
+                              <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 font-medium">
+                                Marked Expected Override
+                              </span>
+                            ) : isShared ? (
                               <span className="text-[10px] px-2 py-0.5 rounded-full bg-sky-500/15 border border-sky-500/35 text-sky-300 font-medium">
                                 Identical Bytes (Harmless)
                               </span>
@@ -595,9 +677,34 @@ export const HealthToolsView: React.FC<HealthToolsViewProps> = ({
                               {conflict.files.length} files
                             </span>
                           </div>
-                          <span className="font-mono text-[11px] text-slate-400">
-                            {conflict.resourceKey}
-                          </span>
+                          <div className="flex items-center gap-2">
+                            <span className="font-mono text-[11px] text-slate-400">
+                              {conflict.resourceKey}
+                            </span>
+                            {isDismissed ? (
+                              <button
+                                type="button"
+                                onClick={() => onRestoreConflict(conflict.resourceKey)}
+                                title="Restore this override to active Real Overrides warnings"
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-[11px] cursor-pointer"
+                              >
+                                <Eye className="w-3 h-3" />
+                                Restore
+                              </button>
+                            ) : (
+                              !isShared && (
+                                <button
+                                  type="button"
+                                  onClick={() => onDismissConflict(conflict.resourceKey)}
+                                  title="Mark this as an intentional addon override (hides it from active warnings; reversible anytime)"
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 hover:text-emerald-200 text-[11px] cursor-pointer"
+                                >
+                                  <EyeOff className="w-3 h-3" />
+                                  Mark Expected
+                                </button>
+                              )
+                            )}
+                          </div>
                         </div>
 
                         {conflict.hint && (
@@ -617,14 +724,29 @@ export const HealthToolsView: React.FC<HealthToolsViewProps> = ({
                           {conflict.files.map((f) => (
                             <div
                               key={f.fileId}
-                              className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded bg-slate-950/80 text-xs"
+                              className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded text-xs ${
+                                f.isLoadOrderWinner && !isShared
+                                  ? 'bg-emerald-950/40 border border-emerald-500/30'
+                                  : 'bg-slate-950/80'
+                              }`}
                             >
-                              <span
-                                className="font-mono text-[11px] text-slate-200 truncate"
-                                title={f.relPath}
-                              >
-                                {f.relPath}
-                              </span>
+                              <div className="flex items-center gap-2 min-w-0">
+                                <span
+                                  className="font-mono text-[11px] text-slate-200 truncate"
+                                  title={f.relPath}
+                                >
+                                  {f.relPath}
+                                </span>
+                                {f.isLoadOrderWinner && !isShared && (
+                                  <span
+                                    title="The Sims 4 loads .package files alphabetically by path, and the last file loaded wins this resource override (Z beats A)."
+                                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 text-[10px] font-medium shrink-0"
+                                  >
+                                    <Crown className="w-2.5 h-2.5" />
+                                    Load Order Winner
+                                  </span>
+                                )}
+                              </div>
                               <button
                                 type="button"
                                 onClick={() => onDisableFile(f.fileId)}

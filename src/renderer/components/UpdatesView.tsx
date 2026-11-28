@@ -24,6 +24,7 @@ import {
   CheckSquare,
   Square,
   AlertTriangle,
+  ListChecks,
 } from 'lucide-react';
 import type { SourceSite, TrackedModRecord, UpdateHistoryRecord } from '../../shared/types';
 
@@ -52,6 +53,7 @@ interface UpdatesViewProps {
   onTestCurseForgeKey: () => void;
   onDirectUpdateCurseForge: (mod: TrackedModRecord) => void;
   onOpenInBrowser: (mod: TrackedModRecord) => void;
+  onStartBrowserQueue: (mods: TrackedModRecord[]) => void;
   onUpdateFromArchive: (mod: TrackedModRecord) => void;
   onToggleModDisabled: (mod: TrackedModRecord) => void;
   onMarkUpToDate: (mods: TrackedModRecord[]) => void;
@@ -118,6 +120,7 @@ export const UpdatesView: React.FC<UpdatesViewProps> = ({
   onTestCurseForgeKey,
   onDirectUpdateCurseForge,
   onOpenInBrowser,
+  onStartBrowserQueue,
   onUpdateFromArchive,
   onToggleModDisabled,
   onMarkUpToDate,
@@ -235,6 +238,30 @@ export const UpdatesView: React.FC<UpdatesViewProps> = ({
     [sortedFilteredMods, selectedIds]
   );
 
+  const browserQueueCandidates = useMemo(
+    () =>
+      trackedMods.filter((m) => {
+        if (!m.sourceUrl.trim() || m.filesCount === 0) return false;
+        if (m.updateStatus === 'needs_browser_check') return true;
+        if (
+          m.updateStatus === 'update_available' &&
+          (m.sourceSite !== 'curseforge' || m.directDownloadStatus !== 'allowed')
+        ) {
+          return true;
+        }
+        if (
+          m.updateStatus === 'unknown' &&
+          (m.sourceSite === 'patreon' ||
+            m.sourceSite === 'loverslab' ||
+            m.sourceSite === 'wickedcc')
+        ) {
+          return true;
+        }
+        return false;
+      }),
+    [trackedMods]
+  );
+
   const toggleSelect = (id: number) => {
     setSelectedIds((prev) => {
       const next = new Set(prev);
@@ -295,6 +322,17 @@ export const UpdatesView: React.FC<UpdatesViewProps> = ({
               <RefreshCw className={`w-3.5 h-3.5 ${checkingAll ? 'animate-spin text-emerald-400' : ''}`} />
               Check All
             </button>
+            {browserQueueCandidates.length > 0 && (
+              <button
+                type="button"
+                onClick={() => onStartBrowserQueue(browserQueueCandidates)}
+                title="Step sequentially through Patreon, LoversLab, wicked.cc, and Browser-Only CurseForge mods inside the In-App Browser"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/40 text-sky-200 font-medium text-xs cursor-pointer"
+              >
+                <ListChecks className="w-3.5 h-3.5 text-sky-400" />
+                Browser Queue ({browserQueueCandidates.length})
+              </button>
+            )}
             <button
               type="button"
               onClick={onTrackNew}
@@ -493,6 +531,20 @@ export const UpdatesView: React.FC<UpdatesViewProps> = ({
                   {selectedMods.length} tracked mod{selectedMods.length === 1 ? '' : 's'} selected
                 </span>
                 <div className="flex items-center gap-1.5 flex-wrap">
+                  {selectedMods.some((m) => m.sourceUrl.trim()) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onStartBrowserQueue(selectedMods.filter((m) => m.sourceUrl.trim()));
+                        setSelectedIds(new Set());
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-sky-500/20 hover:bg-sky-500/30 text-sky-200 cursor-pointer"
+                      title="Open selected mods one-by-one in the In-App Browser Update Queue"
+                    >
+                      <ListChecks className="w-3 h-3" /> Queue in Browser (
+                      {selectedMods.filter((m) => m.sourceUrl.trim()).length})
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => {
