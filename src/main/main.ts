@@ -1,0 +1,745 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {
+  app,
+  BrowserWindow,
+  dialog,
+  ipcMain,
+  session,
+  shell,
+  webContents,
+} from 'electron';
+import type {
+  AdBlockerStatus,
+  ApplyUpdateInput,
+  AppSettings,
+  BrowserPageMetadata,
+  CurseForgeMatchCandidate,
+  DownloadEvent,
+  ModCategory,
+  ScanProgressEvent,
+  TrackModInput,
+  TrackedModRecord,
+} from '../shared/types';
+import { AppDatabase } from './db';
+import { BrowserAdBlocker } from './adblocker';
+import {
+  toggleFolderDisabledOnDisk,
+  toggleModFileOnDisk,
+  toggleTrackedModDisabledOnDisk,
+} from './scanner';
+import { generateSandboxEnvironment } from './sandbox';
+import { UpdateEngine } from './updater';
+import { cleanEmptyFoldersOnDisk, fixDepthIssueOnDisk } from './health';
+import {
+  previewModsFolderAsync,
+  runHealthScanAsync,
+  scanModsDirectoryAsync,
+} from './worker-runner';
+import { cleanGameCache, inspectGameCache, resolveGameDataDir } from './cache-cleaner';
+import {
+  applyCurseForgeMatches,
+  downloadCurseForgeLatestUpdate,
+  matchInstalledModsOnCurseForge,
+  testCurseForgeApiConnection,
+} from './curseforge-matcher';
+import {
+  applyMetadataToMod,
+  BROWSER_PAGE_INSPECT_SCRIPT,
+  checkTrackedModUpdate,
+} from './adapters';
+import {
+  canonicalSourceUrlKey,
+  doesPageMetaMatchArchive,
+  normalizeModSourceUrl,
+  parseModFileName,
+} from '../shared/normalize';
+import { ThumbnailService } from './thumbnails';
+
+const BROWSER_PARTITION = 'persist:mod-browser';
+
+let mainWindow: BrowserWindow | null = null;
+let db: AppDatabase;
+let updater: UpdateEngine;
+let thumbnails: ThumbnailService;
+let adBlocker: BrowserAdBlocker;
+let activeBrowserTrackedModId: number | null = null;
+let adBlockEmitTimer: NodeJS.Timeout | null = null;
+
+function requireModsDir(): string {
+  const modsDir = db.getSettings().modsDir;
+  if (!modsDir) {
+    throw new Error('No Sims 4 Mods folder is configured yet.');
+  }
+  return modsDir;
+}
+
+function sendDownloadEvent(evt: DownloadEvent): void {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('download:event', evt);
+  }
+}
+
+function sendScanProgress(evt: ScanProgressEvent): void {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('scan:progress', evt);
+  }
+}
+
+function sendAdBlockerStatus(status: AdBlockerStatus, immediate = false): void {
+  const emit = (payload: AdBlockerStatus) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('browser:adblock-status', payload);
+    }
+  };
+  if (immediate) {
+    if (adBlockEmitTimer) {
+      clearTimeout(adBlockEmitTimer);
+      adBlockEmitTimer = null;
+    }
+    emit(status);
+    return;
+  }
+  if (!adBlockEmitTimer) {
+    adBlockEmitTimer = setTimeout(() => {
+      adBlockEmitTimer = null;
+      emit(adBlocker.getStatus());
+    }, 150);
+  }
+}
+
+function setupBrowserSession(): void {
+  const modSession = session.fromPartition(BROWSER_PARTITION);
+  const downloadsRoot = path.join(app.getPath('userData'), 'intercepted-downloads');
+  fs.mkdirSync(downloadsRoot, { recursive: true });
+
+  modSession.on('will-download', (_event, item, wc) => {
+    const rawName = item.getFilename() || `download-${Date.now()}.zip`;
+    const safeName = rawName.replace(/[<>:"/\\|?*]+/g, '_');
+    const id = crypto.randomUUID();
+    // Isolate each download inside its own UUID subfolder so the file itself keeps
+    // its exact original filename (no timestamp numbers prepended to filenames/folders).
+    const itemDir = path.join(downloadsRoot, id);
+    fs.mkdirSync(itemDir, { recursive: true });
+    const savePath = path.join(itemDir, safeName);
+    const sourcePageUrl = normalizeModSourceUrl(wc.getURL());
+    const urlChain = item.getURLChain();
+    const downloadOriginUrl = normalizeModSourceUrl(urlChain[0] || item.getURL());
+
+    // Resolve target tracked mod: prefer explicit dropdown selection; otherwise safely
+    // auto-link if this exact page URL is already tracked AND the downloaded filename
+    // matches that tracked mod (avoiding accidental overwrites when downloading external
+    // required CC/dependencies like SimFileShare links from an animation page).
+    let linkedTrackedModId = activeBrowserTrackedModId;
+    if (linkedTrackedModId == null && sourcePageUrl) {
+      const pageKey = canonicalSourceUrlKey(sourcePageUrl);
+      const urlMatches = db
+        .listTrackedMods()
+        .filter((m) => m.sourceUrl && canonicalSourceUrlKey(m.sourceUrl) === pageKey);
+      if (urlMatches.length === 1) {
+        const candidate = urlMatches[0];
+        const parsedDirect = parseModFileName(safeName);
+        if (parsedDirect) {
+          const existingFiles = db.listFilesForTrackedMod(candidate.id);
+          const hasMatch = existingFiles.some(
+            (f) =>
+              f.fileType === parsedDirect.fileType &&
+              f.canonicalName === parsedDirect.canonicalName
+          );
+          if (hasMatch) {
+            linkedTrackedModId = candidate.id;
+          }
+        } else {
+          const matchCheck = doesPageMetaMatchArchive({
+            archiveFileName: safeName,
+            pageTitle: candidate.name,
+            pageAuthor: candidate.author,
+            pageUrl: candidate.sourceUrl,
+            downloadUrl: downloadOriginUrl,
+          });
+          if (matchCheck.matches) {
+            linkedTrackedModId = candidate.id;
+          }
+        }
+      }
+    }
+
+    // Snapshot open page title/author/version in the background so new installs
+    // automatically prefill clean metadata in the Install Preview modal.
+    const pageMetaPromise: Promise<BrowserPageMetadata | null> = !wc.isDestroyed()
+      ? Promise.race([
+          wc
+            .executeJavaScript(BROWSER_PAGE_INSPECT_SCRIPT, true)
+            .then((m) => m as BrowserPageMetadata)
+            .catch(() => null),
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), 1500)),
+        ])
+      : Promise.resolve(null);
+
+    item.setSavePath(savePath);
+
+    sendDownloadEvent({
+      id,
+      fileName: rawName,
+      url: item.getURL(),
+      downloadOriginUrl,
+      sourcePageUrl,
+      receivedBytes: item.getReceivedBytes(),
+      totalBytes: item.getTotalBytes(),
+      state: 'progressing',
+      savePath,
+      linkedTrackedModId,
+    });
+
+    item.on('updated', (_evt, state) => {
+      sendDownloadEvent({
+        id,
+        fileName: rawName,
+        url: item.getURL(),
+        downloadOriginUrl,
+        sourcePageUrl,
+        receivedBytes: item.getReceivedBytes(),
+        totalBytes: item.getTotalBytes(),
+        state: state === 'interrupted' ? 'interrupted' : 'progressing',
+        savePath,
+        linkedTrackedModId,
+      });
+    });
+
+    item.once('done', async (_evt, state) => {
+      const pageMeta = await pageMetaPromise;
+      sendDownloadEvent({
+        id,
+        fileName: rawName,
+        url: item.getURL(),
+        downloadOriginUrl,
+        sourcePageUrl,
+        receivedBytes: item.getReceivedBytes(),
+        totalBytes: item.getTotalBytes(),
+        state:
+          state === 'completed'
+            ? 'completed'
+            : state === 'cancelled'
+              ? 'cancelled'
+              : 'interrupted',
+        savePath: state === 'completed' ? savePath : undefined,
+        linkedTrackedModId,
+        pageMeta,
+      });
+    });
+  });
+
+  // Network-level Ad & Popunder Blocker (built-in adult-ad rules + Ghostery EasyList/Tracking)
+  modSession.webRequest.onBeforeRequest((details, callback) => {
+    let sourceUrl = details.referrer || '';
+    if (!sourceUrl && typeof details.webContentsId === 'number') {
+      const wc = webContents.fromId(details.webContentsId);
+      if (wc && !wc.isDestroyed()) {
+        sourceUrl = wc.getURL();
+      }
+    }
+    const decision = adBlocker.shouldBlockRequest({
+      url: details.url,
+      sourceUrl,
+      resourceType: details.resourceType,
+    });
+    if (decision.block) {
+      if (decision.redirectUrl) {
+        callback({ redirectURL: decision.redirectUrl });
+      } else {
+        callback({ cancel: true });
+      }
+      return;
+    }
+    callback({});
+  });
+
+  // Strict Popup, Redirect, and Cosmetic Ad Shield for the embedded <webview>:
+  // - Never allows ad/popunder scripts to hijack the current page or address bar.
+  // - Only opens trusted same-site / mod-mirror target="_blank" links inline.
+  // - Unknown cross-origin popups are blocked by default with a 1-click "Open Anyway" banner.
+  app.on('web-contents-created', (_event, contents) => {
+    if (contents.getType() === 'webview') {
+      contents.setWindowOpenHandler(({ url }) => {
+        const currentUrl = contents.getURL();
+        const decision = adBlocker.evaluatePopup(url, currentUrl);
+        if (decision.action === 'allow') {
+          void contents.loadURL(url);
+        }
+        return { action: 'deny' };
+      });
+
+      contents.on('will-navigate', (navEvent, url) => {
+        const decision = adBlocker.shouldBlockNavigation(url, contents.getURL());
+        if (decision.block) {
+          navEvent.preventDefault();
+        }
+      });
+
+      contents.on('will-redirect', (navEvent, url) => {
+        const decision = adBlocker.shouldBlockNavigation(url, contents.getURL());
+        if (decision.block) {
+          navEvent.preventDefault();
+        }
+      });
+
+      contents.on('dom-ready', () => {
+        if (contents.isDestroyed() || !adBlocker.isEnabled()) return;
+        const css = adBlocker.getCosmeticCssForPage(contents.getURL());
+        if (css) {
+          void contents.insertCSS(css).catch(() => {});
+        }
+      });
+    }
+  });
+}
+
+function registerIpcHandlers(): void {
+  // -------------------- Settings & Setup --------------------
+  ipcMain.handle('settings:get', () => db.getSettings());
+
+  ipcMain.handle('settings:update', (_e, partial: Partial<AppSettings>) => {
+    const updated = db.updateSettings(partial);
+    if (partial.adBlockerEnabled !== undefined && adBlocker) {
+      adBlocker.setEnabled(partial.adBlockerEnabled);
+    }
+    return updated;
+  });
+
+  ipcMain.handle('settings:detect-default-mods', () => {
+    const docs = path.join(os.homedir(), 'Documents');
+    const gameDataDir = path.join(docs, 'Electronic Arts', 'The Sims 4');
+    const modsDir = path.join(gameDataDir, 'Mods');
+    return {
+      modsDir: fs.existsSync(modsDir) ? modsDir : null,
+      gameDataDir: fs.existsSync(gameDataDir) ? gameDataDir : null,
+    };
+  });
+
+  ipcMain.handle('dialog:pick-dir', async (_e, title?: string) => {
+    const res = await dialog.showOpenDialog({
+      title: title || 'Select Folder',
+      properties: ['openDirectory', 'createDirectory'],
+    });
+    return res.canceled || res.filePaths.length === 0 ? null : res.filePaths[0];
+  });
+
+  ipcMain.handle('dialog:pick-archive', async () => {
+    const res = await dialog.showOpenDialog({
+      title: 'Select Mod Archive or Package File',
+      properties: ['openFile'],
+      filters: [
+        {
+          name: 'Sims 4 Mod Archives & Files',
+          extensions: ['zip', 'rar', '7z', 'package', 'ts4script'],
+        },
+        { name: 'All Files', extensions: ['*'] },
+      ],
+    });
+    return res.canceled || res.filePaths.length === 0 ? null : res.filePaths[0];
+  });
+
+  ipcMain.handle('sandbox:create', (_e, customDir?: string) => {
+    const baseDir = customDir || path.join(app.getPath('userData'), 'sandbox');
+    return generateSandboxEnvironment(baseDir, db);
+  });
+
+  // -------------------- Scanning & Library --------------------
+  ipcMain.handle('mods:scan', () =>
+    scanModsDirectoryAsync(db, requireModsDir(), sendScanProgress)
+  );
+
+  ipcMain.handle('mods:preview-folder', (_e, targetDir: string) =>
+    previewModsFolderAsync(targetDir, sendScanProgress)
+  );
+
+  ipcMain.handle('mods:toggle-file', (_e, fileId: number, disable?: boolean) =>
+    toggleModFileOnDisk(db, requireModsDir(), fileId, disable)
+  );
+
+  ipcMain.handle('mods:toggle-files', (_e, fileIds: number[], disable: boolean) => {
+    const modsDir = requireModsDir();
+    return fileIds.map((id) => toggleModFileOnDisk(db, modsDir, id, disable));
+  });
+
+  ipcMain.handle('mods:toggle-tracked-mod', (_e, trackedModId: number, disable: boolean) => {
+    toggleTrackedModDisabledOnDisk(db, requireModsDir(), trackedModId, disable);
+    return db.getTrackedMod(trackedModId)!;
+  });
+
+  ipcMain.handle('mods:toggle-folder', (_e, folderRelPath: string, disable: boolean) =>
+    toggleFolderDisabledOnDisk(db, requireModsDir(), folderRelPath, disable)
+  );
+
+  ipcMain.handle('mods:trash-files', async (_e, fileIds: number[]) => {
+    const modsDir = requireModsDir();
+    let count = 0;
+    for (const id of fileIds) {
+      const file = db.getModFile(id);
+      if (!file) continue;
+      const abs = path.join(modsDir, file.relPath);
+      if (fs.existsSync(abs)) {
+        await shell.trashItem(abs);
+      }
+      db.deleteModFileRecord(id);
+      count += 1;
+    }
+    return count;
+  });
+
+  ipcMain.handle('mods:set-category', (_e, fileIds: number[], category: ModCategory | null) =>
+    db.setFilesCategoryOverride(fileIds, category)
+  );
+
+  ipcMain.handle('mods:open-in-explorer', async (_e, relPath?: string) => {
+    const modsDir = requireModsDir();
+    if (!relPath) {
+      await shell.openPath(modsDir);
+      return;
+    }
+    const target = path.join(modsDir, relPath);
+    if (fs.existsSync(target) && fs.statSync(target).isFile()) {
+      shell.showItemInFolder(target);
+    } else if (fs.existsSync(target)) {
+      await shell.openPath(target);
+    } else {
+      await shell.openPath(modsDir);
+    }
+  });
+
+  ipcMain.handle('mods:get-thumbnail', (_e, fileId: number) => {
+    const settings = db.getSettings();
+    if (!settings.modsDir) return null;
+    return thumbnails.getThumbnailDataUrl(settings.modsDir, settings.gameDataDir, fileId);
+  });
+
+  // -------------------- Tracked Mods & Updates --------------------
+  ipcMain.handle('tracked:list', () => db.listTrackedMods());
+
+  ipcMain.handle('tracked:create', (_e, input: TrackModInput) => db.createTrackedMod(input));
+
+  ipcMain.handle(
+    'tracked:update-meta',
+    (
+      _e,
+      id: number,
+      patch: Partial<Omit<TrackedModRecord, 'id' | 'filesCount' | 'disabledFilesCount'>>
+    ) => db.updateTrackedMod(id, patch)
+  );
+
+  ipcMain.handle('tracked:delete', (_e, id: number) => db.deleteTrackedMod(id));
+
+  ipcMain.handle('updates:check-one', (_e, trackedModId: number) =>
+    checkTrackedModUpdate(db, trackedModId)
+  );
+
+  ipcMain.handle('updates:check-all', async () => {
+    const mods = db.listTrackedMods();
+    const results = [];
+    for (const m of mods) {
+      results.push(await checkTrackedModUpdate(db, m.id));
+    }
+    return results;
+  });
+
+  ipcMain.handle('curseforge:match-installed', async () => {
+    const settings = db.getSettings();
+    return matchInstalledModsOnCurseForge(
+      db,
+      requireModsDir(),
+      settings.curseforgeApiKey,
+      sendScanProgress
+    );
+  });
+
+  ipcMain.handle(
+    'curseforge:apply-matches',
+    (_e, matches: CurseForgeMatchCandidate[]) => applyCurseForgeMatches(db, matches)
+  );
+
+  ipcMain.handle('curseforge:download-update', async (_e, trackedModId: number) => {
+    const settings = db.getSettings();
+    const downloadsRoot = path.join(app.getPath('userData'), 'intercepted-downloads');
+    fs.mkdirSync(downloadsRoot, { recursive: true });
+    return downloadCurseForgeLatestUpdate(
+      db,
+      trackedModId,
+      downloadsRoot,
+      settings.curseforgeApiKey
+    );
+  });
+
+  ipcMain.handle('curseforge:test-api-key', async (_e, apiKeyOverride?: string) => {
+    const key =
+      apiKeyOverride !== undefined ? apiKeyOverride : db.getSettings().curseforgeApiKey;
+    return testCurseForgeApiConnection(db, key);
+  });
+
+  ipcMain.handle(
+    'updates:apply-browser-check',
+    (_e, trackedModId: number, meta: BrowserPageMetadata) => {
+      const mod = db.getTrackedMod(trackedModId);
+      if (!mod) throw new Error(`Tracked mod ${trackedModId} not found`);
+      return applyMetadataToMod(db, mod, meta);
+    }
+  );
+
+  ipcMain.handle(
+    'updates:prepare-preview',
+    (_e, archivePath: string, trackedModId: number | null, targetRelDir?: string) =>
+      updater.preparePreview(requireModsDir(), archivePath, trackedModId, targetRelDir)
+  );
+
+  ipcMain.handle('updates:apply', (_e, input: ApplyUpdateInput) =>
+    updater.applyPreview(requireModsDir(), input)
+  );
+
+  ipcMain.handle('updates:discard-preview', (_e, previewId: string) =>
+    updater.discardPreview(previewId)
+  );
+
+  ipcMain.handle('updates:history', () => db.listUpdateHistory());
+
+  ipcMain.handle('updates:rollback', (_e, historyId: number) =>
+    updater.rollbackHistory(requireModsDir(), historyId)
+  );
+
+  // -------------------- In-App Browser Controls --------------------
+  ipcMain.handle('browser:set-active-mod', (_e, trackedModId: number | null) => {
+    activeBrowserTrackedModId = trackedModId;
+  });
+
+  ipcMain.handle('browser:inspect-page', async (_e, webContentsId: number) => {
+    const wc = webContents.fromId(webContentsId);
+    if (!wc || wc.isDestroyed()) {
+      throw new Error('In-app browser tab is not ready yet.');
+    }
+    const meta = (await wc.executeJavaScript(
+      BROWSER_PAGE_INSPECT_SCRIPT,
+      true
+    )) as BrowserPageMetadata;
+    return meta;
+  });
+
+  ipcMain.handle('browser:clear-session', async () => {
+    const modSession = session.fromPartition(BROWSER_PARTITION);
+    await modSession.clearStorageData();
+  });
+
+  ipcMain.handle('browser:adblock-status', () => adBlocker.getStatus());
+
+  ipcMain.handle('browser:adblock-set-enabled', (_e, enabled: boolean) => {
+    db.updateSettings({ adBlockerEnabled: enabled });
+    return adBlocker.setEnabled(enabled);
+  });
+
+  ipcMain.handle('browser:adblock-allow-popup-host', (_e, url: string) => {
+    adBlocker.allowHostForSession(url);
+  });
+
+  ipcMain.handle('browser:adblock-dismiss-popup', () => {
+    adBlocker.dismissLastBlockedPopup();
+  });
+
+  // -------------------- Health Tools --------------------
+  ipcMain.handle('health:scan', () =>
+    runHealthScanAsync(db, requireModsDir(), sendScanProgress)
+  );
+
+  ipcMain.handle('health:fix-depth', (_e, fileId: number) =>
+    fixDepthIssueOnDisk(db, requireModsDir(), fileId)
+  );
+
+  ipcMain.handle('health:clean-empty-folders', () => cleanEmptyFoldersOnDisk(requireModsDir()));
+
+  ipcMain.handle('health:inspect-cache', () => {
+    const settings = db.getSettings();
+    const gameDataDir = resolveGameDataDir(settings.gameDataDir, settings.modsDir);
+    return inspectGameCache(gameDataDir);
+  });
+
+  ipcMain.handle(
+    'health:clean-cache',
+    (_e, options: { includeExceptionLogs: boolean }) => {
+      const settings = db.getSettings();
+      const gameDataDir = resolveGameDataDir(settings.gameDataDir, settings.modsDir);
+      return cleanGameCache(gameDataDir, options, (absPath) => shell.trashItem(absPath));
+    }
+  );
+}
+
+function createWindow(): void {
+  const isSmokeTest = process.argv.includes('--smoke-test');
+
+  mainWindow = new BrowserWindow({
+    width: 1400,
+    height: 880,
+    minWidth: 1080,
+    minHeight: 680,
+    show: !isSmokeTest,
+    backgroundColor: '#020617',
+    title: 'Plumbob Vault',
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      webviewTag: true,
+    },
+  });
+
+  mainWindow.setMenuBarVisibility(false);
+
+  if (isSmokeTest) {
+    const smokeLogArg = process.argv.find((a) => a.startsWith('--smoke-log='));
+    const smokeLogPath = smokeLogArg ? smokeLogArg.slice('--smoke-log='.length) : null;
+    const writeSmoke = (payload: unknown) => {
+      const text = JSON.stringify(payload, null, 2);
+      console.log('SMOKE_RESULT:', text);
+      if (smokeLogPath) fs.writeFileSync(smokeLogPath, text);
+    };
+
+    const errors: string[] = [];
+    mainWindow.webContents.on('console-message', (_e, level, msg) => {
+      if (level >= 3) errors.push(msg);
+    });
+    mainWindow.webContents.once('did-finish-load', async () => {
+      // Wait briefly for React initial effect + getSettings IPC to render SetupWizard
+      await new Promise((r) => setTimeout(r, 400));
+      try {
+        const result = (await mainWindow!.webContents.executeJavaScript(`
+          (async () => {
+            const hasApi = typeof window.api === 'object' && typeof window.api.getSettings === 'function';
+            const settings = hasApi ? await window.api.getSettings() : null;
+            const rootText = document.getElementById('root')?.innerText || '';
+            return {
+              hasApi,
+              hasSettings: settings !== null,
+              renderedTitle: rootText.includes('Plumbob Vault'),
+              rootTextLen: rootText.length
+            };
+          })()
+        `)) as {
+          hasApi: boolean;
+          hasSettings: boolean;
+          renderedTitle: boolean;
+          rootTextLen: number;
+        };
+        const ok =
+          result.hasApi &&
+          result.hasSettings &&
+          result.renderedTitle &&
+          result.rootTextLen > 50 &&
+          errors.length === 0;
+        writeSmoke({ ok, ...result, errors });
+        app.exit(ok ? 0 : 1);
+      } catch (err) {
+        writeSmoke({ ok: false, error: String(err), errors });
+        app.exit(1);
+      }
+    });
+  }
+
+  const isDev = !app.isPackaged && process.env.VITE_DEV_SERVER_URL !== 'off';
+  const devUrl = process.env.VITE_DEV_SERVER_URL || 'http://localhost:5173';
+
+  if (isDev && process.env.NODE_ENV !== 'production' && !fs.existsSync(path.join(__dirname, '..', 'dist-renderer', 'index.html'))) {
+    void mainWindow.loadURL(devUrl);
+  } else {
+    const indexHtml = path.join(__dirname, '..', 'dist-renderer', 'index.html');
+    if (fs.existsSync(indexHtml)) {
+      void mainWindow.loadFile(indexHtml);
+    } else {
+      void mainWindow.loadURL(devUrl);
+    }
+  }
+}
+
+/**
+ * One-time seamless migration from the earlier "sims4-mod-manager" AppData directory
+ * to "plumbob-vault" so saved settings, SQLite DB, and LoversLab / wicked.cc cookies
+ * carry over automatically with zero re-login.
+ */
+function migrateLegacyUserDataIfNeeded(userData: string): string | null {
+  const newDbPath = path.join(userData, 'plumbob-vault.sqlite');
+  if (fs.existsSync(newDbPath)) return null;
+  if (process.argv.some((a) => a.startsWith('--user-data-dir='))) return null;
+
+  const legacyDir = path.join(path.dirname(userData), 'sims4-mod-manager');
+  if (
+    path.resolve(legacyDir).toLowerCase() === path.resolve(userData).toLowerCase() ||
+    !fs.existsSync(path.join(legacyDir, 'plumbob-vault.sqlite'))
+  ) {
+    return null;
+  }
+
+  try {
+    fs.mkdirSync(userData, { recursive: true });
+    for (const item of [
+      'plumbob-vault.sqlite',
+      'Partitions',
+      'thumb-cache',
+      'adblock-cache',
+      'sandbox',
+    ]) {
+      const src = path.join(legacyDir, item);
+      const dst = path.join(userData, item);
+      if (fs.existsSync(src) && !fs.existsSync(dst)) {
+        fs.cpSync(src, dst, { recursive: true });
+      }
+    }
+    return legacyDir;
+  } catch {
+    return null;
+  }
+}
+
+app.whenReady().then(async () => {
+  const userData = app.getPath('userData');
+  const migratedFrom = migrateLegacyUserDataIfNeeded(userData);
+  db = await AppDatabase.open(path.join(userData, 'plumbob-vault.sqlite'));
+
+  // If sandbox modsDir pointed inside the migrated legacy folder, update it to the new path
+  if (migratedFrom) {
+    const curMods = db.getSettings().modsDir;
+    if (curMods && curMods.toLowerCase().startsWith(migratedFrom.toLowerCase())) {
+      const newMods = path.join(userData, curMods.slice(migratedFrom.length));
+      if (fs.existsSync(newMods)) {
+        db.updateSettings({ modsDir: newMods });
+      }
+    }
+  }
+
+  // Auto-detect an existing sandbox folder on disk if sandboxModsDir wasn't saved yet
+  if (!db.getSettings().sandboxModsDir) {
+    const defaultSandboxMods = path.join(userData, 'sandbox', 'Sandbox_Mods');
+    if (fs.existsSync(defaultSandboxMods)) {
+      db.updateSettings({ sandboxModsDir: defaultSandboxMods });
+    }
+  }
+
+  updater = new UpdateEngine(db);
+  thumbnails = new ThumbnailService(db, path.join(userData, 'thumb-cache'));
+  adBlocker = new BrowserAdBlocker({
+    enabled: db.getSettings().adBlockerEnabled,
+    onChange: sendAdBlockerStatus,
+  });
+
+  setupBrowserSession();
+  registerIpcHandlers();
+  createWindow();
+
+  if (!process.argv.includes('--smoke-test')) {
+    void adBlocker.initPrebuiltEngine(path.join(userData, 'adblock-cache'));
+  }
+
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+  });
+});
+
+app.on('window-all-closed', () => {
+  if (db) db.close();
+  if (process.platform !== 'darwin') app.quit();
+});

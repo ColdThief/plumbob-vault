@@ -1,0 +1,498 @@
+import React, { useEffect, useState } from 'react';
+import {
+  X,
+  FolderOpen,
+  FlaskConical,
+  KeyRound,
+  Trash2,
+  Search,
+  ShieldCheck,
+  AlertTriangle,
+  HardDrive,
+  CheckCircle2,
+  XCircle,
+  RefreshCw,
+} from 'lucide-react';
+import type {
+  AppSettings,
+  CurseForgeApiTestResult,
+  ModsFolderPreview,
+} from '../../shared/types';
+
+interface SettingsModalProps {
+  settings: AppSettings;
+  onSave: (partial: Partial<AppSettings>) => Promise<void>;
+  onCreateSandbox: () => Promise<void>;
+  onClearBrowserSession: () => Promise<void>;
+  onCurseForgeTested?: () => Promise<void>;
+  onClose: () => void;
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+export const SettingsModal: React.FC<SettingsModalProps> = ({
+  settings,
+  onSave,
+  onCreateSandbox,
+  onClearBrowserSession,
+  onCurseForgeTested,
+  onClose,
+}) => {
+  const [modsDir, setModsDir] = useState(settings.modsDir ?? '');
+  const [curseforgeApiKey, setCurseforgeApiKey] = useState(settings.curseforgeApiKey);
+  const [cfTesting, setCfTesting] = useState(false);
+  const [cfTestResult, setCfTestResult] = useState<CurseForgeApiTestResult | null>(null);
+  const [autoFlattenArchives, setAutoFlattenArchives] = useState(settings.autoFlattenArchives);
+  const [adBlockerEnabled, setAdBlockerEnabled] = useState(settings.adBlockerEnabled);
+  const [detectedRealModsDir, setDetectedRealModsDir] = useState<string | null>(null);
+  const [preview, setPreview] = useState<ModsFolderPreview | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewError, setPreviewError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    window.api
+      .detectDefaultModsDir()
+      .then((res) => setDetectedRealModsDir(res.modsDir))
+      .catch(() => {});
+  }, []);
+
+  const runDryRunPreview = async (dir: string) => {
+    const clean = dir.trim();
+    if (!clean) return;
+    setPreviewLoading(true);
+    setPreviewError(null);
+    try {
+      const res = await window.api.previewModsFolder(clean);
+      setPreview(res);
+    } catch (err) {
+      setPreview(null);
+      setPreviewError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setPreviewLoading(false);
+    }
+  };
+
+  const handlePickModsDir = async () => {
+    const dir = await window.api.pickDirectory('Select Sims 4 Mods Folder');
+    if (dir) {
+      setModsDir(dir);
+      void runDryRunPreview(dir);
+    }
+  };
+
+  const handleSelectRealFolder = () => {
+    if (!detectedRealModsDir) return;
+    setModsDir(detectedRealModsDir);
+    void runDryRunPreview(detectedRealModsDir);
+  };
+
+  const handleSelectSavedSandbox = () => {
+    if (!settings.sandboxModsDir) return;
+    setModsDir(settings.sandboxModsDir);
+    void runDryRunPreview(settings.sandboxModsDir);
+  };
+
+  const isSwitchingDir =
+    modsDir.trim().toLowerCase() !== (settings.modsDir ?? '').trim().toLowerCase();
+  const isTargetSandbox = Boolean(
+    settings.sandboxModsDir &&
+      modsDir.trim().toLowerCase() === settings.sandboxModsDir.trim().toLowerCase()
+  );
+
+  const handleTestCurseForgeKey = async () => {
+    setCfTesting(true);
+    setCfTestResult(null);
+    try {
+      const res = await window.api.testCurseForgeApiKey(curseforgeApiKey.trim());
+      setCfTestResult(res);
+      if (res.ok && res.trackedChecked > 0 && onCurseForgeTested) {
+        await onCurseForgeTested();
+      }
+    } catch (err) {
+      setCfTestResult({
+        ok: false,
+        statusCode: 0,
+        trackedChecked: 0,
+        directAllowedCount: 0,
+        optOutCount: 0,
+        sampleDirectAllowedNames: [],
+        message: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setCfTesting(false);
+    }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    try {
+      const nextModsDir = modsDir.trim() || null;
+      const nextSandboxMode = isSwitchingDir ? isTargetSandbox : settings.sandboxMode;
+      const nextGameDataDir =
+        preview && preview.modsDir.toLowerCase() === (nextModsDir ?? '').toLowerCase()
+          ? preview.gameDataDir
+          : isSwitchingDir
+            ? null
+            : settings.gameDataDir;
+
+      await onSave({
+        modsDir: nextModsDir,
+        gameDataDir: nextGameDataDir,
+        curseforgeApiKey: curseforgeApiKey.trim(),
+        autoFlattenArchives,
+        adBlockerEnabled,
+        sandboxMode: nextSandboxMode,
+      });
+      onClose();
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-6">
+      <form
+        onSubmit={handleSubmit}
+        className="w-full max-w-2xl max-h-[90vh] rounded-2xl border border-slate-700 bg-slate-900 shadow-2xl flex flex-col overflow-hidden"
+      >
+        <div className="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between shrink-0">
+          <h2 className="text-sm font-bold text-slate-100">Settings &amp; Mods Folder Switcher</h2>
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-1 rounded hover:bg-slate-800 text-slate-400 cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="flex-1 overflow-y-auto p-5 space-y-4 text-xs">
+          {/* Safe Mods Directory Switcher */}
+          <div className="space-y-2.5 p-3.5 rounded-xl bg-slate-950/70 border border-slate-800">
+            <div className="flex items-center justify-between gap-2">
+              <label className="text-slate-200 font-semibold">Active Sims 4 Mods Directory</label>
+              <span
+                className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border ${
+                  settings.sandboxMode
+                    ? 'bg-amber-500/15 border-amber-500/35 text-amber-300'
+                    : 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+                }`}
+              >
+                {settings.sandboxMode ? 'Currently: Sandbox Mode' : 'Currently: Real Mods Folder'}
+              </span>
+            </div>
+
+            <div className="flex gap-2">
+              <input
+                value={modsDir}
+                onChange={(e) => {
+                  setModsDir(e.target.value);
+                  setPreview(null);
+                  setPreviewError(null);
+                }}
+                className="flex-1 px-2.5 py-1.5 rounded-md bg-slate-900 border border-slate-700 text-slate-100"
+              />
+              <button
+                type="button"
+                onClick={handlePickModsDir}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 cursor-pointer"
+              >
+                <FolderOpen className="w-3.5 h-3.5" />
+                Browse
+              </button>
+              <button
+                type="button"
+                disabled={!modsDir.trim() || previewLoading}
+                onClick={() => void runDryRunPreview(modsDir)}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md bg-sky-500/15 hover:bg-sky-500/25 disabled:opacity-40 border border-sky-500/35 text-sky-200 cursor-pointer"
+                title="Run a read-only dry-run preview before connecting"
+              >
+                <Search className="w-3.5 h-3.5" />
+                {previewLoading ? 'Inspecting...' : 'Preview'}
+              </button>
+            </div>
+
+            {/* Quick Switch Buttons */}
+            <div className="flex items-center gap-2 flex-wrap">
+              {detectedRealModsDir &&
+                detectedRealModsDir.toLowerCase() !== modsDir.trim().toLowerCase() && (
+                  <button
+                    type="button"
+                    onClick={handleSelectRealFolder}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-200 text-[11px] font-medium cursor-pointer"
+                  >
+                    <HardDrive className="w-3.5 h-3.5" />
+                    Preview Real Sims 4 Mods Folder
+                  </button>
+                )}
+
+              {settings.sandboxModsDir &&
+                settings.sandboxModsDir.toLowerCase() !== modsDir.trim().toLowerCase() && (
+                  <button
+                    type="button"
+                    onClick={handleSelectSavedSandbox}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-amber-200 text-[11px] font-medium cursor-pointer"
+                  >
+                    <FlaskConical className="w-3.5 h-3.5" />
+                    Switch Back to Sandbox
+                  </button>
+                )}
+
+              <button
+                type="button"
+                onClick={async () => {
+                  await onCreateSandbox();
+                  onClose();
+                }}
+                className="inline-flex items-center gap-1 text-[11px] text-amber-300/90 hover:text-amber-200 cursor-pointer ml-auto"
+              >
+                <FlaskConical className="w-3.5 h-3.5" />
+                Generate Fresh Sandbox
+              </button>
+            </div>
+
+            {previewError && (
+              <div className="rounded-lg border border-rose-500/40 bg-rose-950/40 px-3 py-2 text-[11px] text-rose-200">
+                {previewError}
+              </div>
+            )}
+
+            {/* Read-Only Pre-Scan Dry-Run Summary Card */}
+            {preview && (
+              <div className="rounded-lg border border-emerald-500/30 bg-emerald-950/20 p-3 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-emerald-300 font-semibold text-[11px]">
+                    <ShieldCheck className="w-4 h-4 shrink-0" />
+                    Read-Only Dry-Run Preview Complete
+                  </div>
+                  <span className="text-[11px] text-slate-400 tabular-nums">
+                    {formatBytes(preview.totalSizeBytes)}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center">
+                  <div className="rounded bg-slate-900/90 border border-slate-800 px-2 py-1.5">
+                    <div className="text-sm font-bold text-slate-100 tabular-nums">
+                      {preview.totalFiles.toLocaleString()}
+                    </div>
+                    <div className="text-[10px] text-slate-400">Total Files</div>
+                  </div>
+                  <div className="rounded bg-slate-900/90 border border-slate-800 px-2 py-1.5">
+                    <div className="text-sm font-bold text-violet-300 tabular-nums">
+                      {preview.disabledFiles.toLocaleString()}
+                    </div>
+                    <div className="text-[10px] text-slate-400">Already *OFF</div>
+                  </div>
+                  <div className="rounded bg-slate-900/90 border border-slate-800 px-2 py-1.5">
+                    <div className="text-sm font-bold text-sky-300 tabular-nums">
+                      {preview.scriptFiles.toLocaleString()}
+                    </div>
+                    <div className="text-[10px] text-slate-400">Script Mods</div>
+                  </div>
+                  <div className="rounded bg-slate-900/90 border border-slate-800 px-2 py-1.5">
+                    <div
+                      className={`text-sm font-bold tabular-nums ${
+                        preview.depthWarnings > 0 ? 'text-amber-300' : 'text-emerald-300'
+                      }`}
+                    >
+                      {preview.depthWarnings.toLocaleString()}
+                    </div>
+                    <div className="text-[10px] text-slate-400">Depth Warnings</div>
+                  </div>
+                </div>
+
+                {preview.sampleFolders.length > 0 && (
+                  <div className="text-[11px] text-slate-400">
+                    Top-level folders ({preview.topLevelFolders}):{' '}
+                    <span className="text-slate-300">
+                      {preview.sampleFolders.join(', ')}
+                      {preview.topLevelFolders > preview.sampleFolders.length ? ', …' : ''}
+                    </span>
+                  </div>
+                )}
+
+                {preview.depthWarnings > 0 && (
+                  <div className="flex items-center gap-1.5 text-[11px] text-amber-300">
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                    <span>
+                      Found {preview.depthWarnings} file(s) exceeding Sims 4 depth limits — you can
+                      fix them in Health &amp; Tools after connecting.
+                    </span>
+                  </div>
+                )}
+
+                <p className="text-[11px] text-emerald-200/80">
+                  Connecting only indexes your folder into Plumbob Vault — no files will be renamed,
+                  moved, or deleted.
+                </p>
+              </div>
+            )}
+          </div>
+
+          {/* Archive Flattening */}
+          <label className="flex items-start gap-2.5 p-3 rounded-lg bg-slate-950/70 border border-slate-800 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={autoFlattenArchives}
+              onChange={(e) => setAutoFlattenArchives(e.target.checked)}
+              className="mt-0.5 accent-emerald-500"
+            />
+            <div>
+              <div className="text-slate-200 font-medium">
+                Auto-flatten redundant wrapper folders in archives
+              </div>
+              <div className="text-[11px] text-slate-500">
+                Strips extra top-level folders like <code>ModName_v2.4/</code> when extracting so{' '}
+                <code>.ts4script</code> files don&apos;t accidentally end up nested &gt; 1 folder
+                deep.
+              </div>
+            </div>
+          </label>
+
+          {/* In-App Browser Ad & Popup Shield */}
+          <label className="flex items-start gap-2.5 p-3 rounded-lg bg-slate-950/70 border border-slate-800 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={adBlockerEnabled}
+              onChange={(e) => setAdBlockerEnabled(e.target.checked)}
+              className="mt-0.5 accent-emerald-500"
+            />
+            <div>
+              <div className="text-slate-200 font-medium">
+                In-App Browser Ad &amp; Popup Shield (EasyList + Popunder Guard)
+              </div>
+              <div className="text-[11px] text-slate-500">
+                Blocks popunder ads, ad redirect hijacks, and ad networks on LoversLab and other
+                sites while keeping sign-in challenges and mod download mirrors working.
+              </div>
+            </div>
+          </label>
+
+          {/* Optional CurseForge API Key */}
+          <div className="space-y-2 p-3 rounded-lg bg-slate-950/70 border border-slate-800">
+            <label className="flex items-center gap-1.5 text-slate-200 font-medium">
+              <KeyRound className="w-3.5 h-3.5 text-amber-400" />
+              CurseForge Core API Key (Optional)
+            </label>
+            <div className="flex gap-2">
+              <input
+                type="password"
+                value={curseforgeApiKey}
+                onChange={(e) => {
+                  setCurseforgeApiKey(e.target.value);
+                  setCfTestResult(null);
+                }}
+                placeholder="Paste personal x-api-key from console.curseforge.com (leave blank to use browser)"
+                className="flex-1 px-2.5 py-1.5 rounded-md bg-slate-900 border border-slate-700 text-slate-100"
+              />
+              <button
+                type="button"
+                disabled={!curseforgeApiKey.trim() || cfTesting}
+                onClick={() => void handleTestCurseForgeKey()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-amber-500/15 hover:bg-amber-500/25 disabled:opacity-40 border border-amber-500/35 text-amber-200 font-medium cursor-pointer shrink-0"
+                title="Verify your x-api-key against CurseForge and check which tracked mods allow Direct API downloads"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${cfTesting ? 'animate-spin' : ''}`} />
+                {cfTesting ? 'Testing...' : 'Test Key'}
+              </button>
+            </div>
+            {cfTestResult && (
+              <div
+                className={`rounded-lg border px-3 py-2.5 space-y-1.5 text-[11px] ${
+                  cfTestResult.ok
+                    ? 'border-emerald-500/35 bg-emerald-950/30 text-emerald-200'
+                    : 'border-rose-500/40 bg-rose-950/40 text-rose-200'
+                }`}
+              >
+                <div className="flex items-start gap-2 font-medium">
+                  {cfTestResult.ok ? (
+                    <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                  ) : (
+                    <XCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                  )}
+                  <span>{cfTestResult.message}</span>
+                </div>
+                {cfTestResult.ok && cfTestResult.trackedChecked > 0 && (
+                  <div className="pl-6 space-y-1 text-[11px]">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 font-semibold">
+                        {cfTestResult.directAllowedCount} Direct API
+                      </span>
+                      <span className="px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/35 text-amber-200 font-semibold">
+                        {cfTestResult.optOutCount} Browser-Only (Creator Opt-Out)
+                      </span>
+                    </div>
+                    {cfTestResult.sampleDirectAllowedNames.length > 0 ? (
+                      <p className="text-emerald-200/80">
+                        Good mods to test 1-click Direct Update on:{' '}
+                        <strong className="text-emerald-100">
+                          {cfTestResult.sampleDirectAllowedNames.join(', ')}
+                        </strong>
+                      </p>
+                    ) : (
+                      <p className="text-amber-200/80">
+                        Your API key is working fine — all currently tracked CurseForge mods have
+                        3rd-party distribution disabled by their creators on CurseForge.
+                      </p>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+            <p className="text-[11px] text-slate-500">
+              No ads are required for personal tools. Note that individual CurseForge creators can
+              opt out of 3rd-party API downloads — those mods automatically open in the In-App
+              Browser instead.
+            </p>
+          </div>
+
+          {/* Browser Session */}
+          <div className="flex items-center justify-between p-3 rounded-lg bg-slate-950/70 border border-slate-800">
+            <div>
+              <div className="text-slate-200 font-medium">In-App Browser Session Cookies</div>
+              <div className="text-[11px] text-slate-500">
+                Clears saved logins (LoversLab / CurseForge) and 18+ age-gate consents.
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={onClearBrowserSession}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-rose-200 cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              Clear Cookies
+            </button>
+          </div>
+        </div>
+
+        <div className="px-5 py-3 border-t border-slate-800 bg-slate-950/60 flex justify-end gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-3.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs cursor-pointer"
+          >
+            Cancel
+          </button>
+          <button
+            type="submit"
+            disabled={saving}
+            className="px-4 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs cursor-pointer"
+          >
+            {saving
+              ? 'Applying...'
+              : isSwitchingDir
+                ? 'Connect & Index Folder'
+                : 'Save Settings'}
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+};

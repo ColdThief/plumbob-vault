@@ -1,0 +1,197 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { AppDatabase } from '../src/main/db';
+import {
+  buildDbpfPackage,
+  classifyModFileCategory,
+  extractPackageThumbnail,
+  readDbpfIndex,
+} from '../src/main/dbpf';
+import { generateSandboxEnvironment } from '../src/main/sandbox';
+import { cleanEmptyFoldersOnDisk, fixDepthIssueOnDisk, runHealthScan } from '../src/main/health';
+import { parseLoversLabHtml, parseWickedCcHtml } from '../src/main/adapters';
+import { scanModsDirectory, toggleModFileOnDisk } from '../src/main/scanner';
+import { ThumbnailService } from '../src/main/thumbnails';
+
+describe('DBPF Thumbnails, Categories, Health Tools, and Site Parsers', () => {
+  let tmpRoot: string;
+  let db: AppDatabase;
+  let modsDir: string;
+
+  beforeEach(async () => {
+    tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'plumbob-vault-health-'));
+    db = await AppDatabase.open(path.join(tmpRoot, 'test.sqlite'));
+    const sb = generateSandboxEnvironment(tmpRoot, db);
+    modsDir = sb.modsDir;
+  });
+
+  afterEach(() => {
+    db.close();
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  });
+
+  it('reads DBPF entries and extracts cached PNG thumbnails from .package files', () => {
+    const pkgPath = path.join(modsDir, 'Noir/Hair/Noir_WavyHair_01.package');
+    const entries = readDbpfIndex(pkgPath);
+    expect(entries.length).toBe(2);
+
+    const img = extractPackageThumbnail(pkgPath);
+    expect(img).not.toBeNull();
+    expect(img?.mimeType).toBe('image/png');
+
+    const thumbSvc = new ThumbnailService(db, path.join(tmpRoot, 'thumbs'));
+    const fileRec = db.getModFileByRelPath('Noir/Hair/Noir_WavyHair_01.package')!;
+    const dataUrl = thumbSvc.getThumbnailDataUrl(modsDir, null, fileRec.id);
+    expect(dataUrl).toMatch(/^data:image\/png;base64,/);
+
+    // Second lookup hits SQLite thumbnail cache
+    const cachedUrl = thumbSvc.getThumbnailDataUrl(modsDir, null, fileRec.id);
+    expect(cachedUrl).toBe(dataUrl);
+  });
+
+  it('detects script depth warnings, duplicates, DBPF conflicts, and empty folders — and fixes them', () => {
+    const report = runHealthScan(db, modsDir);
+
+    // 1. Script depth guard detects Gameplay/TooDeepMod/DeepUtility.ts4script (depth 2 > 1)
+    expect(report.depthIssues.length).toBe(1);
+    expect(report.depthIssues[0].relPath).toBe('Gameplay/TooDeepMod/DeepUtility.ts4script');
+    expect(report.depthIssues[0].pairedRelPaths).toContain('Gameplay/TooDeepMod/DeepUtility.package');
+
+    // 2. Duplicate finder detects renamed Noir_WavyHair_01_COPY.package
+    expect(report.duplicateGroups.length).toBe(1);
+    expect(report.duplicateGroups[0].files.map((f) => f.relPath).sort()).toEqual([
+      'Noir/Hair/Noir_WavyHair_01.package',
+      'Unsorted/Noir_WavyHair_01_COPY.package',
+    ]);
+
+    // 3. DBPF conflict scanner detects shared tuning TGI between LMS_BetterButler and DeepUtility
+    expect(report.conflictGroups.length).toBe(1);
+    expect(report.conflictGroups[0].files.map((f) => f.relPath).sort()).toEqual([
+      'Gameplay/TooDeepMod/DeepUtility.package',
+      'LittleMsSam/LMS_BetterButler_v2.4.package',
+    ]);
+
+    // 4. Empty folder cleaner detects OldDeletedCC/EmptySubfolder
+    expect(report.emptyFolders).toContain('OldDeletedCC/EmptySubfolder');
+
+    // Fix depth issue -> moves both .ts4script AND paired .package up to TooDeepMod/ (depth 1)
+    fixDepthIssueOnDisk(db, modsDir, report.depthIssues[0].fileId);
+    expect(fs.existsSync(path.join(modsDir, 'TooDeepMod/DeepUtility.ts4script'))).toBe(true);
+    expect(fs.existsSync(path.join(modsDir, 'TooDeepMod/DeepUtility.package'))).toBe(true);
+    expect(fs.existsSync(path.join(modsDir, 'Gameplay/TooDeepMod/DeepUtility.ts4script'))).toBe(
+      false
+    );
+
+    // Clean empty folders
+    const removed = cleanEmptyFoldersOnDisk(modsDir);
+    expect(removed).toContain('OldDeletedCC/EmptySubfolder');
+    expect(removed).toContain('OldDeletedCC');
+
+    const after = runHealthScan(db, modsDir);
+    expect(after.depthIssues.length).toBe(0);
+    expect(after.emptyFolders.length).toBe(0);
+  });
+
+  it('parses LoversLab and wicked.cc metadata and flags age/challenge gates cleanly', () => {
+    const llHtml = `
+      <html><head><title>Anarcis Animations - LoversLab</title></head>
+      <body>
+        <h1 class="ipsType_pageTitle">Anarcis Animations <span class="ipsType_light">v4.5</span></h1>
+        <div>Last Updated <time datetime="2026-11-20T14:00:00Z" title="Nov 20">Nov 20</time></div>
+      </body></html>
+    `;
+    const llMeta = parseLoversLabHtml(llHtml, 'https://www.loverslab.com/files/file/1-anarcis/');
+    expect(llMeta.site).toBe('loverslab');
+    expect(llMeta.version).toBe('v4.5');
+    expect(llMeta.updatedAt).toBe('2026-11-20T14:00:00Z');
+    expect(llMeta.isAuthOrChallengePage).toBe(false);
+
+    const cfGate = parseLoversLabHtml(
+      '<html><title>Just a moment...</title><div id="cf-browser-verification"></div></html>',
+      'https://www.loverslab.com/files/file/1-anarcis/'
+    );
+    expect(cfGate.isAuthOrChallengePage).toBe(true);
+
+    const wcHtml = `
+      <html><head><meta property="og:title" content="WickedWhims v185k | Wicked.CC"/></head>
+      <body><h1>WickedWhims</h1><div>Version: v185k</div><a href="/download">Download</a>
+      <time datetime="2026-11-25T10:00:00Z">Nov 25</time></body></html>
+    `;
+    const wcMeta = parseWickedCcHtml(wcHtml, 'https://wicked.cc/mods/wickedwhims');
+    expect(wcMeta.site).toBe('wickedcc');
+    expect(wcMeta.version).toBe('v185k');
+    expect(wcMeta.isAuthOrChallengePage).toBe(false);
+
+    const wcAgeGate = parseWickedCcHtml(
+      '<html><body><h1>18+ Age Verification</h1><button>Enter</button></body></html>',
+      'https://wicked.cc/'
+    );
+    expect(wcAgeGate.isAuthOrChallengePage).toBe(true);
+
+    // Strips embedded <style> tags, decorative emojis, and Unicode fancy math fonts
+    const styledHtml = `
+      <html><body>
+        <h1><style>.title { font-family: cursive; }</style>💕 𝐒𝐢𝐦𝐩𝐨𝐬𝐬𝐢𝐛𝐥𝐞 Animations v2</h1>
+        <a href="/download">Download</a>
+      </body></html>
+    `;
+    const styledMeta = parseWickedCcHtml(styledHtml, 'https://wicked.cc/animations/simpossible');
+    expect(styledMeta.title).toBe('Simpossible Animations v2');
+    expect(styledMeta.title).not.toContain('font-family');
+  });
+
+  it('auto-classifies mods by DBPF resources and persists manual category overrides across toggles & rescans', () => {
+    // Verify sandbox auto-categories
+    const initialScan = scanModsDirectory(db, modsDir);
+    const byRel = new Map(initialScan.files.map((f) => [f.relPath, f]));
+
+    expect(byRel.get('TURBODRIVER/TURBODRIVER_WickedWhims_Scripts.ts4script')?.category).toBe(
+      'script'
+    );
+    expect(byRel.get('TURBODRIVER/TURBODRIVER_WickedWhims_Tuning.package')?.category).toBe(
+      'gameplay'
+    );
+    expect(byRel.get('Noir/Hair/Noir_WavyHair_01.package')?.category).toBe('cas');
+    expect(byRel.get('Anarcis_Animations/Anarcis_MainPack_v4.2.package')?.category).toBe(
+      'animations'
+    );
+
+    // Verify Build/Buy (COBJ) and CLIP animation DBPF classification directly
+    const chairPath = path.join(modsDir, 'DecorChair.package');
+    fs.writeFileSync(
+      chairPath,
+      buildDbpfPackage([
+        { type: 0x319e4f1d, group: 0, instance: 0x99900001n, data: Buffer.from('CHAIR_COBJ') },
+      ])
+    );
+    expect(classifyModFileCategory(chairPath, 'package', 'DecorChair.package')).toBe('build_buy');
+
+    const clipPath = path.join(modsDir, 'CustomPose.package');
+    fs.writeFileSync(
+      clipPath,
+      buildDbpfPackage([
+        { type: 0x6b20c4f3, group: 0, instance: 0x99900002n, data: Buffer.from('CLIP_DATA') },
+      ])
+    );
+    expect(classifyModFileCategory(clipPath, 'package', 'CustomPose.package')).toBe('animations');
+
+    // Manual override persists across .package <-> .packageOFF toggles and full rescans
+    const hairFile = byRel.get('Noir/Hair/Noir_WavyHair_01.package')!;
+    db.setFilesCategoryOverride([hairFile.id], 'overrides');
+    toggleModFileOnDisk(db, modsDir, hairFile.id, true);
+
+    const afterScan = scanModsDirectory(db, modsDir);
+    const toggledHair = afterScan.files.find(
+      (f) => f.relPath === 'Noir/Hair/Noir_WavyHair_01.packageOFF'
+    )!;
+    expect(toggledHair.category).toBe('overrides');
+    expect(toggledHair.categoryOverridden).toBe(true);
+
+    // Resetting override back to null restores DBPF auto-detected category ("cas")
+    db.setFilesCategoryOverride([toggledHair.id], null);
+    expect(db.getModFile(toggledHair.id)?.category).toBe('cas');
+    expect(db.getModFile(toggledHair.id)?.categoryOverridden).toBe(false);
+  });
+});

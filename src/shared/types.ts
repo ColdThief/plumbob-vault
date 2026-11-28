@@ -1,0 +1,461 @@
+export type SourceSite = 'loverslab' | 'wickedcc' | 'curseforge' | 'generic';
+
+export type ModFileType = 'package' | 'ts4script';
+
+export type ModCategory =
+  | 'script'
+  | 'cas'
+  | 'build_buy'
+  | 'animations'
+  | 'gameplay'
+  | 'overrides'
+  | 'other';
+
+export type OwnershipMode = 'folder' | 'manifest';
+
+export type UpdateStatus =
+  | 'unknown'
+  | 'up_to_date'
+  | 'update_available'
+  | 'needs_browser_check'
+  | 'error';
+
+export type DirectDownloadStatus = 'unknown' | 'allowed' | 'opt_out';
+
+export interface ModFileRecord {
+  id: number;
+  trackedModId: number | null;
+  relPath: string;
+  activeRelPath: string;
+  fileName: string;
+  canonicalName: string;
+  folderRelPath: string;
+  fileType: ModFileType;
+  isDisabled: boolean;
+  sizeBytes: number;
+  sha256: string | null;
+  mtimeMs: number;
+  depth: number;
+  depthExceeded: boolean;
+  dbpfFingerprint: string[];
+  cfFingerprint?: number | null;
+  category: ModCategory;
+  categoryOverridden: boolean;
+  thumbnailUrl?: string | null;
+}
+
+export interface TrackedModRecord {
+  id: number;
+  name: string;
+  author: string;
+  installRelDir: string;
+  ownershipMode: OwnershipMode;
+  sourceSite: SourceSite;
+  sourceUrl: string;
+  sourceExternalId: string | null;
+  installedVersion: string | null;
+  remoteVersion: string | null;
+  remoteUpdatedAt: string | null;
+  lastCheckedAt: string | null;
+  updateStatus: UpdateStatus;
+  directDownloadStatus: DirectDownloadStatus;
+  lastError: string | null;
+  isDisabled: boolean;
+  notes: string;
+  filesCount: number;
+  disabledFilesCount: number;
+}
+
+export interface FolderNode {
+  relPath: string;
+  name: string;
+  depth: number;
+  fileCount: number;
+  disabledCount: number;
+  warningCount: number;
+  children: FolderNode[];
+}
+
+export interface UpdateDiffSummary {
+  replaced: number;
+  keptDisabled: number;
+  added: number;
+  removed: number;
+  depthWarnings: number;
+}
+
+export type MatchReason =
+  | 'exact_path'
+  | 'canonical_name'
+  | 'dbpf_fingerprint'
+  | 'mod_disabled'
+  | 'user_override';
+
+export interface UpdateDiffItem {
+  id: string;
+  action: 'replace' | 'keep_disabled' | 'add' | 'remove';
+  stagedAbsPath?: string;
+  targetActiveRelPath: string;
+  finalRelPath: string;
+  fileType: ModFileType;
+  willBeDisabled: boolean;
+  matchedFromRelPath?: string;
+  matchReason?: MatchReason;
+  depth: number;
+  depthWarning: boolean;
+  sizeBytes: number;
+}
+
+export interface UpdatePreview {
+  previewId: string;
+  trackedModId: number | null;
+  modName: string;
+  author: string;
+  targetRelDir: string;
+  ownershipMode: OwnershipMode;
+  archivePath: string;
+  archiveFileName: string;
+  stagingDir: string;
+  detectedVersion: string | null;
+  flattenedFrom: string | null;
+  items: UpdateDiffItem[];
+  warnings: string[];
+  summary: UpdateDiffSummary;
+}
+
+export interface ApplyUpdateInput {
+  previewId: string;
+  targetRelDir?: string;
+  modName?: string;
+  author?: string;
+  sourceUrl?: string;
+  sourceSite?: SourceSite;
+  newVersion?: string | null;
+  ownershipMode?: OwnershipMode;
+  /** Map of UpdateDiffItem.id -> willBeDisabled override */
+  disabledOverrides?: Record<string, boolean>;
+  /** Optional list of UpdateDiffItem.id to skip installing */
+  excludedIds?: string[];
+}
+
+export interface UpdateHistoryRecord {
+  id: number;
+  trackedModId: number;
+  modName: string;
+  fromVersion: string | null;
+  toVersion: string | null;
+  appliedAt: string;
+  backupDir: string;
+  canRollback: boolean;
+  summary: UpdateDiffSummary;
+}
+
+export interface DepthIssue {
+  fileId: number;
+  relPath: string;
+  fileName: string;
+  fileType: ModFileType;
+  isDisabled: boolean;
+  currentDepth: number;
+  maxAllowedDepth: number;
+  suggestedRelPath: string;
+  pairedRelPaths: string[];
+}
+
+export interface DuplicateGroup {
+  sha256: string;
+  sizeBytes: number;
+  files: ModFileRecord[];
+}
+
+export interface ConflictGroup {
+  resourceKey: string;
+  typeHex: string;
+  typeName: string;
+  files: Array<{
+    fileId: number;
+    relPath: string;
+    isDisabled: boolean;
+  }>;
+}
+
+export interface HealthReport {
+  depthIssues: DepthIssue[];
+  duplicateGroups: DuplicateGroup[];
+  conflictGroups: ConflictGroup[];
+  emptyFolders: string[];
+  maxScriptDepth: number;
+  maxPackageDepth: number;
+  scannedAt: string;
+}
+
+export interface AppSettings {
+  modsDir: string | null;
+  gameDataDir: string | null;
+  sandboxModsDir?: string | null;
+  curseforgeApiKey: string;
+  autoFlattenArchives: boolean;
+  sandboxMode: boolean;
+  adBlockerEnabled: boolean;
+}
+
+export interface ScanProgressEvent {
+  job: 'scan' | 'health' | 'preview' | 'curseforge';
+  phase: string;
+  current: number;
+  total: number;
+  detail?: string;
+}
+
+export interface CurseForgeMatchCandidate {
+  cfModId: number;
+  name: string;
+  author: string;
+  slug: string;
+  websiteUrl: string;
+  summary: string;
+  logoUrl: string | null;
+  matchType: 'exact' | 'partial';
+  installedVersion: string | null;
+  remoteVersion: string | null;
+  remoteUpdatedAt: string | null;
+  hasUpdate: boolean;
+  directDownloadUrl: string | null;
+  directDownloadStatus: DirectDownloadStatus;
+  installRelDir: string;
+  ownershipMode: OwnershipMode;
+  alreadyTrackedModId: number | null;
+  matchedFiles: Array<{
+    fileId: number;
+    relPath: string;
+    fileName: string;
+    isDisabled: boolean;
+  }>;
+}
+
+export interface CurseForgeScanResult {
+  scannedFiles: number;
+  fingerprintedNow: number;
+  matches: CurseForgeMatchCandidate[];
+  unmatchedCount: number;
+}
+
+export interface CurseForgeDirectDownloadResult {
+  status: 'downloaded' | 'author_opt_out';
+  trackedModId: number;
+  reason?: 'downloaded' | 'allow_mod_distribution_false' | 'no_download_url' | 'mod_not_found' | 'missing_api_key';
+  fileName?: string;
+  savePath?: string;
+  version?: string | null;
+  websiteUrl?: string;
+  message: string;
+}
+
+export interface CurseForgeApiTestResult {
+  ok: boolean;
+  statusCode: number;
+  gameName?: string;
+  trackedChecked: number;
+  directAllowedCount: number;
+  optOutCount: number;
+  sampleDirectAllowedNames: string[];
+  message: string;
+}
+
+export interface ModsFolderPreview {
+  modsDir: string;
+  gameDataDir: string | null;
+  totalFiles: number;
+  enabledFiles: number;
+  disabledFiles: number;
+  scriptFiles: number;
+  packageFiles: number;
+  depthWarnings: number;
+  totalSizeBytes: number;
+  topLevelFolders: number;
+  sampleFolders: string[];
+  hasResourceCfg: boolean;
+  maxScriptDepth: number;
+  maxPackageDepth: number;
+}
+
+export interface GameCacheItem {
+  id: string;
+  label: string;
+  description: string;
+  relPath: string;
+  absPath: string;
+  kind: 'cache' | 'exception_log';
+  fileCount: number;
+  sizeBytes: number;
+  exists: boolean;
+}
+
+export interface GameCacheReport {
+  gameDataDir: string | null;
+  items: GameCacheItem[];
+  totalCacheBytes: number;
+  totalExceptionBytes: number;
+}
+
+export interface BlockedPopupInfo {
+  url: string;
+  host: string;
+  isKnownAd: boolean;
+  timestamp: number;
+}
+
+export interface AdBlockerStatus {
+  enabled: boolean;
+  engineReady: boolean;
+  rulesSource: 'builtin' | 'easylist_cached' | 'easylist_live';
+  blockedRequests: number;
+  blockedPopups: number;
+  lastBlockedPopup: BlockedPopupInfo | null;
+}
+
+export interface SiteCheckResult {
+  trackedModId: number;
+  status: UpdateStatus;
+  remoteVersion: string | null;
+  remoteUpdatedAt: string | null;
+  detectedTitle?: string | null;
+  directDownloadUrl?: string | null;
+  message: string;
+}
+
+export interface BrowserPageMetadata {
+  url: string;
+  site: SourceSite;
+  title: string | null;
+  author: string | null;
+  version: string | null;
+  updatedAt: string | null;
+  isAuthOrChallengePage: boolean;
+}
+
+export interface DownloadEvent {
+  id: string;
+  fileName: string;
+  url: string;
+  downloadOriginUrl?: string;
+  sourcePageUrl: string;
+  receivedBytes: number;
+  totalBytes: number;
+  state: 'progressing' | 'completed' | 'cancelled' | 'interrupted';
+  savePath?: string;
+  linkedTrackedModId?: number | null;
+  pageMeta?: BrowserPageMetadata | null;
+}
+
+export interface TrackModInput {
+  name: string;
+  author: string;
+  installRelDir: string;
+  ownershipMode: OwnershipMode;
+  sourceSite: SourceSite;
+  sourceUrl: string;
+  installedVersion?: string | null;
+  notes?: string;
+  /** File IDs to associate when ownershipMode === 'manifest' */
+  fileIds?: number[];
+}
+
+export interface ScanResult {
+  files: ModFileRecord[];
+  folders: FolderNode[];
+  trackedMods: TrackedModRecord[];
+  maxScriptDepth: number;
+  maxPackageDepth: number;
+  stats: {
+    totalFiles: number;
+    enabledFiles: number;
+    disabledFiles: number;
+    scriptFiles: number;
+    packageFiles: number;
+    depthWarnings: number;
+    trackedCount: number;
+    updatesAvailable: number;
+    categoryCounts: Record<ModCategory, number>;
+  };
+}
+
+export interface ElectronAPI {
+  // Setup & settings
+  getSettings: () => Promise<AppSettings>;
+  updateSettings: (partial: Partial<AppSettings>) => Promise<AppSettings>;
+  pickDirectory: (title?: string) => Promise<string | null>;
+  pickArchiveFile: () => Promise<string | null>;
+  createSandboxMods: (customDir?: string) => Promise<{
+    modsDir: string;
+    sampleArchivesDir: string;
+    createdFiles: number;
+  }>;
+  detectDefaultModsDir: () => Promise<{ modsDir: string | null; gameDataDir: string | null }>;
+
+  // Scanning & library
+  scanMods: () => Promise<ScanResult>;
+  previewModsFolder: (modsDir: string) => Promise<ModsFolderPreview>;
+  onScanProgress: (callback: (evt: ScanProgressEvent) => void) => () => void;
+  toggleFileDisabled: (fileId: number, disable?: boolean) => Promise<ModFileRecord>;
+  toggleFilesDisabled: (fileIds: number[], disable: boolean) => Promise<ModFileRecord[]>;
+  toggleTrackedModDisabled: (trackedModId: number, disable: boolean) => Promise<TrackedModRecord>;
+  toggleFolderDisabled: (folderRelPath: string, disable: boolean) => Promise<number>;
+  trashFiles: (fileIds: number[]) => Promise<number>;
+  setFilesCategory: (fileIds: number[], category: ModCategory | null) => Promise<number>;
+  openInExplorer: (relPath?: string) => Promise<void>;
+  getThumbnail: (fileId: number) => Promise<string | null>;
+
+  // Tracked mods & updates
+  listTrackedMods: () => Promise<TrackedModRecord[]>;
+  createTrackedMod: (input: TrackModInput) => Promise<TrackedModRecord>;
+  updateTrackedModMeta: (
+    id: number,
+    patch: Partial<Omit<TrackedModRecord, 'id' | 'filesCount' | 'disabledFilesCount'>>
+  ) => Promise<TrackedModRecord>;
+  deleteTrackedMod: (id: number) => Promise<void>;
+  checkModUpdate: (trackedModId: number) => Promise<SiteCheckResult>;
+  checkAllModUpdates: () => Promise<SiteCheckResult[]>;
+  matchCurseForgeInstalled: () => Promise<CurseForgeScanResult>;
+  applyCurseForgeMatches: (matches: CurseForgeMatchCandidate[]) => Promise<TrackedModRecord[]>;
+  downloadCurseForgeUpdate: (trackedModId: number) => Promise<CurseForgeDirectDownloadResult>;
+  testCurseForgeApiKey: (apiKeyOverride?: string) => Promise<CurseForgeApiTestResult>;
+  applyBrowserPageCheck: (
+    trackedModId: number,
+    meta: BrowserPageMetadata
+  ) => Promise<SiteCheckResult>;
+  prepareUpdateFromArchive: (
+    archivePath: string,
+    trackedModId: number | null,
+    targetRelDir?: string
+  ) => Promise<UpdatePreview>;
+  applyUpdate: (input: ApplyUpdateInput) => Promise<{
+    history: UpdateHistoryRecord;
+    trackedMod: TrackedModRecord;
+  }>;
+  discardPreview: (previewId: string) => Promise<void>;
+  listUpdateHistory: () => Promise<UpdateHistoryRecord[]>;
+  rollbackUpdate: (historyId: number) => Promise<void>;
+
+  // Browser session & downloads
+  setActiveBrowserMod: (trackedModId: number | null) => Promise<void>;
+  inspectBrowserPage: (webContentsId: number) => Promise<BrowserPageMetadata>;
+  clearBrowserSession: () => Promise<void>;
+  onDownloadEvent: (callback: (evt: DownloadEvent) => void) => () => void;
+  getAdBlockerStatus: () => Promise<AdBlockerStatus>;
+  setAdBlockerEnabled: (enabled: boolean) => Promise<AdBlockerStatus>;
+  allowPopupHostOnce: (url: string) => Promise<void>;
+  dismissBlockedPopup: () => Promise<void>;
+  onAdBlockerStatus: (callback: (status: AdBlockerStatus) => void) => () => void;
+
+  // Health tools
+  runHealthScan: () => Promise<HealthReport>;
+  fixDepthIssue: (fileId: number) => Promise<void>;
+  cleanEmptyFolders: () => Promise<string[]>;
+  inspectGameCache: () => Promise<GameCacheReport>;
+  cleanGameCache: (options: { includeExceptionLogs: boolean }) => Promise<{
+    removedCount: number;
+    freedBytes: number;
+    report: GameCacheReport;
+  }>;
+}

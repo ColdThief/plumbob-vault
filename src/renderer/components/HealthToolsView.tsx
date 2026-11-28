@@ -1,0 +1,517 @@
+import React, { useState } from 'react';
+import {
+  ShieldAlert,
+  RefreshCw,
+  AlertTriangle,
+  Copy,
+  Layers,
+  FolderMinus,
+  CheckCircle2,
+  Wrench,
+  Trash2,
+  PowerOff,
+  Sparkles,
+  HardDrive,
+} from 'lucide-react';
+import type { GameCacheReport, HealthReport, ScanProgressEvent } from '../../shared/types';
+
+interface HealthToolsViewProps {
+  report: HealthReport | null;
+  cacheReport: GameCacheReport | null;
+  scanning: boolean;
+  cleaningCache: boolean;
+  scanProgress: ScanProgressEvent | null;
+  onRunScan: () => void;
+  onFixDepth: (fileId: number) => void;
+  onTrashFile: (fileId: number) => void;
+  onDisableFile: (fileId: number) => void;
+  onCleanEmptyFolders: () => void;
+  onRefreshCache: () => void;
+  onCleanCache: (includeExceptionLogs: boolean) => void;
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+export const HealthToolsView: React.FC<HealthToolsViewProps> = ({
+  report,
+  cacheReport,
+  scanning,
+  cleaningCache,
+  scanProgress,
+  onRunScan,
+  onFixDepth,
+  onTrashFile,
+  onDisableFile,
+  onCleanEmptyFolders,
+  onRefreshCache,
+  onCleanCache,
+}) => {
+  const [includeExceptionLogs, setIncludeExceptionLogs] = useState(false);
+
+  const showProgress = scanning && scanProgress && scanProgress.job === 'health';
+  const progressPct =
+    showProgress && scanProgress.total > 0
+      ? Math.min(100, Math.round((scanProgress.current / scanProgress.total) * 100))
+      : null;
+
+  const cacheItems = cacheReport?.items.filter((i) => i.kind === 'cache') ?? [];
+  const exceptionItems = cacheReport?.items.filter((i) => i.kind === 'exception_log') ?? [];
+  const cleanableBytes =
+    (cacheReport?.totalCacheBytes ?? 0) +
+    (includeExceptionLogs ? cacheReport?.totalExceptionBytes ?? 0 : 0);
+  const hasAnythingToClean =
+    cacheItems.some((i) => i.exists) || (includeExceptionLogs && exceptionItems.length > 0);
+
+  return (
+    <div className="flex-1 flex flex-col h-screen overflow-hidden">
+      <header className="px-5 py-3.5 border-b border-slate-800 bg-slate-900/50 space-y-2.5 shrink-0">
+        <div className="flex items-center justify-between gap-4">
+          <div>
+            <h1 className="text-base font-semibold text-slate-100">Mod Health &amp; Cleanup Tools</h1>
+            <p className="text-xs text-slate-400">
+              Game cache cleaner, script depth guard, SHA-256 duplicate finder, DBPF TGI conflict
+              scanner, and empty folder cleaner.
+            </p>
+          </div>
+
+          <button
+            type="button"
+            onClick={onRunScan}
+            disabled={scanning}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 font-semibold text-xs cursor-pointer"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${scanning ? 'animate-spin' : ''}`} />
+            {scanning ? 'Scanning Mods...' : 'Run Full Health Scan'}
+          </button>
+        </div>
+
+        {/* Live Worker Health Scan Progress */}
+        {showProgress && (
+          <div className="rounded-lg bg-slate-950/90 border border-emerald-500/30 px-3 py-2 space-y-1.5">
+            <div className="flex items-center justify-between text-[11px] text-emerald-200 gap-2">
+              <span className="truncate font-medium">
+                {scanProgress.phase}
+                {scanProgress.detail ? ` — ${scanProgress.detail}` : ''}
+              </span>
+              <span className="tabular-nums text-emerald-300 shrink-0">
+                {progressPct !== null
+                  ? `${scanProgress.current.toLocaleString()} / ${scanProgress.total.toLocaleString()} (${progressPct}%)`
+                  : 'Working...'}
+              </span>
+            </div>
+            <div className="h-1.5 rounded-full bg-slate-800 overflow-hidden">
+              <div
+                className="h-full bg-emerald-400 transition-all duration-150"
+                style={{ width: `${progressPct ?? 30}%` }}
+              />
+            </div>
+          </div>
+        )}
+      </header>
+
+      <div className="flex-1 overflow-y-auto p-5 space-y-5">
+        {/* Safe Sims 4 Game Cache Cleaner (always accessible) */}
+        <section className="rounded-xl border border-emerald-500/25 bg-slate-900/70 p-4 space-y-3">
+          <div className="flex items-start justify-between gap-4 flex-wrap">
+            <div>
+              <h2 className="text-sm font-semibold text-slate-100 flex items-center gap-2">
+                <Sparkles className="w-4 h-4 text-emerald-400" />
+                Sims 4 Game Cache Cleaner
+              </h2>
+              <p className="text-[11px] text-slate-400 mt-0.5">
+                Clear <code>localthumbcache.package</code> and temporary caches after updating or
+                removing mods. Moves files safely to the Windows Recycle Bin — never touches{' '}
+                <code>saves/</code>, <code>Tray/</code>, <code>Mods/</code>, or{' '}
+                <code>Options.ini</code>.
+              </p>
+              {cacheReport?.gameDataDir && (
+                <div className="text-[11px] text-slate-500 mt-1 flex items-center gap-1.5">
+                  <HardDrive className="w-3 h-3" />
+                  <span className="truncate">{cacheReport.gameDataDir}</span>
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={onRefreshCache}
+                className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 cursor-pointer"
+                title="Refresh cache sizes"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                disabled={!hasAnythingToClean || cleaningCache}
+                onClick={() => onCleanCache(includeExceptionLogs)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 text-slate-950 font-semibold text-xs cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                {cleaningCache
+                  ? 'Cleaning...'
+                  : hasAnythingToClean
+                    ? `Clean Cache (${formatBytes(cleanableBytes)})`
+                    : 'Cache Already Clean'}
+              </button>
+            </div>
+          </div>
+
+          {!cacheReport?.gameDataDir ? (
+            <p className="text-xs text-slate-500">
+              No Sims 4 user-data folder detected yet (usually{' '}
+              <code>Documents\Electronic Arts\The Sims 4</code>).
+            </p>
+          ) : (
+            <div className="space-y-2.5">
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2">
+                {cacheItems.map((item) => (
+                  <div
+                    key={item.id}
+                    className={`px-3 py-2 rounded-lg border text-xs flex items-center justify-between gap-2 ${
+                      item.exists
+                        ? 'bg-slate-950/70 border-slate-800 text-slate-200'
+                        : 'bg-slate-950/30 border-slate-800/50 text-slate-500'
+                    }`}
+                    title={item.description}
+                  >
+                    <div className="min-w-0">
+                      <div className="font-mono text-[11px] truncate">{item.label}</div>
+                      <div className="text-[10px] text-slate-500">
+                        {item.exists
+                          ? `${item.fileCount} file${item.fileCount === 1 ? '' : 's'}`
+                          : 'Clean'}
+                      </div>
+                    </div>
+                    <span
+                      className={`text-[11px] tabular-nums shrink-0 ${
+                        item.exists ? 'text-emerald-300 font-medium' : 'text-slate-600'
+                      }`}
+                    >
+                      {item.exists ? formatBytes(item.sizeBytes) : '0 B'}
+                    </span>
+                  </div>
+                ))}
+              </div>
+
+              {exceptionItems.length > 0 && (
+                <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer select-none pt-0.5">
+                  <input
+                    type="checkbox"
+                    checked={includeExceptionLogs}
+                    onChange={(e) => setIncludeExceptionLogs(e.target.checked)}
+                    className="accent-emerald-500"
+                  />
+                  <span>
+                    Also clear <strong>{exceptionItems.length}</strong> old{' '}
+                    <code>lastException*.txt</code> log{exceptionItems.length === 1 ? '' : 's'} (
+                    {formatBytes(cacheReport.totalExceptionBytes)})
+                  </span>
+                </label>
+              )}
+            </div>
+          )}
+        </section>
+
+        {!report ? (
+          <div className="rounded-xl border border-dashed border-slate-800 p-12 text-center space-y-3">
+            <ShieldAlert className="w-10 h-10 text-slate-600 mx-auto" />
+            <p className="text-sm text-slate-300 font-medium">Run a Full Health Scan</p>
+            <p className="text-xs text-slate-500 max-w-md mx-auto">
+              Checks for script mods buried too deep, byte-identical duplicate CC files, active DBPF
+              resource ID conflicts, and leftover empty folders in a background worker thread.
+            </p>
+          </div>
+        ) : (
+          <>
+            {/* Summary Cards */}
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+              <StatCard
+                label="Depth Warnings"
+                value={report.depthIssues.length}
+                tone={report.depthIssues.length > 0 ? 'amber' : 'emerald'}
+                icon={<AlertTriangle className="w-4 h-4" />}
+              />
+              <StatCard
+                label="Duplicate Groups"
+                value={report.duplicateGroups.length}
+                tone={report.duplicateGroups.length > 0 ? 'sky' : 'emerald'}
+                icon={<Copy className="w-4 h-4" />}
+              />
+              <StatCard
+                label="DBPF TGI Conflicts"
+                value={report.conflictGroups.length}
+                tone={report.conflictGroups.length > 0 ? 'rose' : 'emerald'}
+                icon={<Layers className="w-4 h-4" />}
+              />
+              <StatCard
+                label="Empty Folders"
+                value={report.emptyFolders.length}
+                tone={report.emptyFolders.length > 0 ? 'slate' : 'emerald'}
+                icon={<FolderMinus className="w-4 h-4" />}
+              />
+            </div>
+
+            {/* 1. Script & Package Depth Guard */}
+            <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 space-y-3">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h2 className="text-sm font-semibold text-slate-100 flex items-center gap-2">
+                    <AlertTriangle className="w-4 h-4 text-amber-400" />
+                    Script &amp; Package Subfolder Depth Guard
+                  </h2>
+                  <p className="text-[11px] text-slate-400">
+                    Limits from Resource.cfg: <code>.ts4script</code> max {report.maxScriptDepth}{' '}
+                    subfolder deep, <code>.package</code> max {report.maxPackageDepth} subfolders
+                    deep.
+                  </p>
+                </div>
+              </div>
+
+              {report.depthIssues.length === 0 ? (
+                <AllClear label="Every script mod and package file is within safe subfolder depth." />
+              ) : (
+                <div className="space-y-2">
+                  {report.depthIssues.map((issue) => (
+                    <div
+                      key={issue.fileId}
+                      className="flex items-center justify-between gap-3 p-3 rounded-lg bg-amber-950/20 border border-amber-500/30 text-xs"
+                    >
+                      <div className="space-y-0.5 min-w-0">
+                        <div className="font-mono text-amber-200 break-all">{issue.relPath}</div>
+                        <div className="text-[11px] text-slate-400">
+                          Depth <strong className="text-amber-300">{issue.currentDepth}</strong>{' '}
+                          (max {issue.maxAllowedDepth}) → Suggested:{' '}
+                          <code className="text-emerald-300">{issue.suggestedRelPath}</code>
+                          {issue.pairedRelPaths.length > 0 && (
+                            <span>
+                              {' '}
+                              (will also move {issue.pairedRelPaths.length} paired file
+                              {issue.pairedRelPaths.length === 1 ? '' : 's'} together)
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => onFixDepth(issue.fileId)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-xs cursor-pointer shrink-0"
+                      >
+                        <Wrench className="w-3.5 h-3.5" />
+                        1-Click Fix
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+
+            {/* 2. Duplicate Finder */}
+            <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 space-y-3">
+              <div>
+                <h2 className="text-sm font-semibold text-slate-100 flex items-center gap-2">
+                  <Copy className="w-4 h-4 text-sky-400" />
+                  SHA-256 Duplicate Finder
+                </h2>
+                <p className="text-[11px] text-slate-400">
+                  Compares actual file contents so renamed duplicates and duplicate{' '}
+                  <code>*OFF</code> copies are caught automatically.
+                </p>
+              </div>
+
+              {report.duplicateGroups.length === 0 ? (
+                <AllClear label="No duplicate files detected." />
+              ) : (
+                <div className="space-y-3">
+                  {report.duplicateGroups.map((group) => (
+                    <div
+                      key={group.sha256}
+                      className="rounded-lg border border-slate-800 bg-slate-950/60 p-3 space-y-2"
+                    >
+                      <div className="flex items-center justify-between text-[11px] text-slate-400">
+                        <span>
+                          {group.files.length} identical copies • {formatBytes(group.sizeBytes)}{' '}
+                          each
+                        </span>
+                        <span className="font-mono text-[10px] text-slate-600">
+                          SHA-256: {group.sha256.slice(0, 12)}…
+                        </span>
+                      </div>
+                      <div className="space-y-1.5">
+                        {group.files.map((f, idx) => (
+                          <div
+                            key={f.id}
+                            className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded bg-slate-900 text-xs"
+                          >
+                            <div className="font-mono text-[11px] text-slate-200 truncate flex items-center gap-2">
+                              {idx === 0 && (
+                                <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 font-sans text-[10px]">
+                                  Keep?
+                                </span>
+                              )}
+                              <span>{f.relPath}</span>
+                              {f.isDisabled && (
+                                <span className="px-1.5 py-0.5 rounded bg-violet-500/20 text-violet-300 font-sans text-[10px]">
+                                  OFF
+                                </span>
+                              )}
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => onTrashFile(f.id)}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-rose-200 text-[11px] cursor-pointer shrink-0"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                              Recycle
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+
+            {/* 3. DBPF TGI Conflict Scanner */}
+            <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 space-y-3">
+              <div>
+                <h2 className="text-sm font-semibold text-slate-100 flex items-center gap-2">
+                  <Layers className="w-4 h-4 text-rose-400" />
+                  DBPF Resource ID Conflict Scanner
+                </h2>
+                <p className="text-[11px] text-slate-400">
+                  Active <code>.package</code> files overriding the exact same Sims 4 tuning or
+                  catalog TGI key.
+                </p>
+              </div>
+
+              {report.conflictGroups.length === 0 ? (
+                <AllClear label="No active DBPF resource ID conflicts found." />
+              ) : (
+                <div className="space-y-2.5">
+                  {report.conflictGroups.slice(0, 100).map((conflict) => (
+                    <div
+                      key={conflict.resourceKey}
+                      className="rounded-lg border border-rose-500/25 bg-rose-950/15 p-3 space-y-2"
+                    >
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="font-semibold text-rose-200">{conflict.typeName}</span>
+                        <span className="font-mono text-[11px] text-slate-400">
+                          {conflict.resourceKey}
+                        </span>
+                      </div>
+                      <div className="space-y-1.5">
+                        {conflict.files.map((f) => (
+                          <div
+                            key={f.fileId}
+                            className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded bg-slate-950/80 text-xs"
+                          >
+                            <span className="font-mono text-[11px] text-slate-200 truncate">
+                              {f.relPath}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => onDisableFile(f.fileId)}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded bg-violet-500/20 hover:bg-violet-500/30 border border-violet-500/40 text-violet-200 text-[11px] cursor-pointer shrink-0"
+                            >
+                              <PowerOff className="w-3 h-3" />
+                              Disable (*OFF)
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                  {report.conflictGroups.length > 100 && (
+                    <p className="text-[11px] text-slate-400">
+                      Showing first 100 of {report.conflictGroups.length.toLocaleString()} conflict
+                      groups.
+                    </p>
+                  )}
+                </div>
+              )}
+            </section>
+
+            {/* 4. Empty Folder Cleaner */}
+            <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 space-y-3">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h2 className="text-sm font-semibold text-slate-100 flex items-center gap-2">
+                    <FolderMinus className="w-4 h-4 text-slate-300" />
+                    Empty Folder Cleaner
+                  </h2>
+                  <p className="text-[11px] text-slate-400">
+                    Removes leftover empty subdirectories after deleting or reorganizing mods.
+                  </p>
+                </div>
+                {report.emptyFolders.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={onCleanEmptyFolders}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 text-xs font-medium cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    Remove All ({report.emptyFolders.length})
+                  </button>
+                )}
+              </div>
+
+              {report.emptyFolders.length === 0 ? (
+                <AllClear label="No empty folders in your Mods directory." />
+              ) : (
+                <div className="flex flex-wrap gap-1.5">
+                  {report.emptyFolders.map((dir) => (
+                    <span
+                      key={dir}
+                      className="px-2 py-1 rounded bg-slate-950 border border-slate-800 font-mono text-[11px] text-slate-300"
+                    >
+                      {dir}/
+                    </span>
+                  ))}
+                </div>
+              )}
+            </section>
+          </>
+        )}
+      </div>
+    </div>
+  );
+};
+
+const StatCard: React.FC<{
+  label: string;
+  value: number;
+  tone: 'emerald' | 'amber' | 'sky' | 'rose' | 'slate';
+  icon: React.ReactNode;
+}> = ({ label, value, tone, icon }) => {
+  const styles = {
+    emerald: 'border-emerald-500/30 text-emerald-300 bg-emerald-500/5',
+    amber: 'border-amber-500/40 text-amber-300 bg-amber-500/10',
+    sky: 'border-sky-500/30 text-sky-300 bg-sky-500/10',
+    rose: 'border-rose-500/30 text-rose-300 bg-rose-500/10',
+    slate: 'border-slate-700 text-slate-300 bg-slate-900',
+  }[tone];
+
+  return (
+    <div className={`rounded-xl border p-3.5 flex items-center justify-between ${styles}`}>
+      <div>
+        <div className="text-[11px] uppercase tracking-wider opacity-80">{label}</div>
+        <div className="text-2xl font-bold tabular-nums mt-0.5">{value.toLocaleString()}</div>
+      </div>
+      <div className="opacity-80">{icon}</div>
+    </div>
+  );
+};
+
+const AllClear: React.FC<{ label: string }> = ({ label }) => (
+  <div className="flex items-center gap-2 text-xs text-emerald-400/90 py-1">
+    <CheckCircle2 className="w-4 h-4 shrink-0" />
+    <span>{label}</span>
+  </div>
+);

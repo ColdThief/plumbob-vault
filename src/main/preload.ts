@@ -1,0 +1,120 @@
+import { contextBridge, ipcRenderer } from 'electron';
+import type {
+  AdBlockerStatus,
+  ApplyUpdateInput,
+  AppSettings,
+  BrowserPageMetadata,
+  CurseForgeMatchCandidate,
+  DownloadEvent,
+  ElectronAPI,
+  ModCategory,
+  ScanProgressEvent,
+  TrackModInput,
+  TrackedModRecord,
+} from '../shared/types';
+
+const api: ElectronAPI = {
+  // Setup & settings
+  getSettings: () => ipcRenderer.invoke('settings:get'),
+  updateSettings: (partial: Partial<AppSettings>) => ipcRenderer.invoke('settings:update', partial),
+  pickDirectory: (title?: string) => ipcRenderer.invoke('dialog:pick-dir', title),
+  pickArchiveFile: () => ipcRenderer.invoke('dialog:pick-archive'),
+  createSandboxMods: (customDir?: string) => ipcRenderer.invoke('sandbox:create', customDir),
+  detectDefaultModsDir: () => ipcRenderer.invoke('settings:detect-default-mods'),
+
+  // Scanning & library
+  scanMods: () => ipcRenderer.invoke('mods:scan'),
+  previewModsFolder: (modsDir: string) => ipcRenderer.invoke('mods:preview-folder', modsDir),
+  onScanProgress: (callback: (evt: ScanProgressEvent) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, payload: ScanProgressEvent) => {
+      callback(payload);
+    };
+    ipcRenderer.on('scan:progress', listener);
+    return () => {
+      ipcRenderer.removeListener('scan:progress', listener);
+    };
+  },
+  toggleFileDisabled: (fileId: number, disable?: boolean) =>
+    ipcRenderer.invoke('mods:toggle-file', fileId, disable),
+  toggleFilesDisabled: (fileIds: number[], disable: boolean) =>
+    ipcRenderer.invoke('mods:toggle-files', fileIds, disable),
+  toggleTrackedModDisabled: (trackedModId: number, disable: boolean) =>
+    ipcRenderer.invoke('mods:toggle-tracked-mod', trackedModId, disable),
+  toggleFolderDisabled: (folderRelPath: string, disable: boolean) =>
+    ipcRenderer.invoke('mods:toggle-folder', folderRelPath, disable),
+  trashFiles: (fileIds: number[]) => ipcRenderer.invoke('mods:trash-files', fileIds),
+  setFilesCategory: (fileIds: number[], category: ModCategory | null) =>
+    ipcRenderer.invoke('mods:set-category', fileIds, category),
+  openInExplorer: (relPath?: string) => ipcRenderer.invoke('mods:open-in-explorer', relPath),
+  getThumbnail: (fileId: number) => ipcRenderer.invoke('mods:get-thumbnail', fileId),
+
+  // Tracked mods & updates
+  listTrackedMods: () => ipcRenderer.invoke('tracked:list'),
+  createTrackedMod: (input: TrackModInput) => ipcRenderer.invoke('tracked:create', input),
+  updateTrackedModMeta: (
+    id: number,
+    patch: Partial<Omit<TrackedModRecord, 'id' | 'filesCount' | 'disabledFilesCount'>>
+  ) => ipcRenderer.invoke('tracked:update-meta', id, patch),
+  deleteTrackedMod: (id: number) => ipcRenderer.invoke('tracked:delete', id),
+  checkModUpdate: (trackedModId: number) => ipcRenderer.invoke('updates:check-one', trackedModId),
+  checkAllModUpdates: () => ipcRenderer.invoke('updates:check-all'),
+  matchCurseForgeInstalled: () => ipcRenderer.invoke('curseforge:match-installed'),
+  applyCurseForgeMatches: (matches: CurseForgeMatchCandidate[]) =>
+    ipcRenderer.invoke('curseforge:apply-matches', matches),
+  downloadCurseForgeUpdate: (trackedModId: number) =>
+    ipcRenderer.invoke('curseforge:download-update', trackedModId),
+  testCurseForgeApiKey: (apiKeyOverride?: string) =>
+    ipcRenderer.invoke('curseforge:test-api-key', apiKeyOverride),
+  applyBrowserPageCheck: (trackedModId: number, meta: BrowserPageMetadata) =>
+    ipcRenderer.invoke('updates:apply-browser-check', trackedModId, meta),
+  prepareUpdateFromArchive: (
+    archivePath: string,
+    trackedModId: number | null,
+    targetRelDir?: string
+  ) => ipcRenderer.invoke('updates:prepare-preview', archivePath, trackedModId, targetRelDir),
+  applyUpdate: (input: ApplyUpdateInput) => ipcRenderer.invoke('updates:apply', input),
+  discardPreview: (previewId: string) => ipcRenderer.invoke('updates:discard-preview', previewId),
+  listUpdateHistory: () => ipcRenderer.invoke('updates:history'),
+  rollbackUpdate: (historyId: number) => ipcRenderer.invoke('updates:rollback', historyId),
+
+  // Browser session & downloads
+  setActiveBrowserMod: (trackedModId: number | null) =>
+    ipcRenderer.invoke('browser:set-active-mod', trackedModId),
+  inspectBrowserPage: (webContentsId: number) =>
+    ipcRenderer.invoke('browser:inspect-page', webContentsId),
+  clearBrowserSession: () => ipcRenderer.invoke('browser:clear-session'),
+  onDownloadEvent: (callback: (evt: DownloadEvent) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, payload: DownloadEvent) => {
+      callback(payload);
+    };
+    ipcRenderer.on('download:event', listener);
+    return () => {
+      ipcRenderer.removeListener('download:event', listener);
+    };
+  },
+  getAdBlockerStatus: () => ipcRenderer.invoke('browser:adblock-status'),
+  setAdBlockerEnabled: (enabled: boolean) =>
+    ipcRenderer.invoke('browser:adblock-set-enabled', enabled),
+  allowPopupHostOnce: (url: string) =>
+    ipcRenderer.invoke('browser:adblock-allow-popup-host', url),
+  dismissBlockedPopup: () => ipcRenderer.invoke('browser:adblock-dismiss-popup'),
+  onAdBlockerStatus: (callback: (status: AdBlockerStatus) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, payload: AdBlockerStatus) => {
+      callback(payload);
+    };
+    ipcRenderer.on('browser:adblock-status', listener);
+    return () => {
+      ipcRenderer.removeListener('browser:adblock-status', listener);
+    };
+  },
+
+  // Health tools
+  runHealthScan: () => ipcRenderer.invoke('health:scan'),
+  fixDepthIssue: (fileId: number) => ipcRenderer.invoke('health:fix-depth', fileId),
+  cleanEmptyFolders: () => ipcRenderer.invoke('health:clean-empty-folders'),
+  inspectGameCache: () => ipcRenderer.invoke('health:inspect-cache'),
+  cleanGameCache: (options: { includeExceptionLogs: boolean }) =>
+    ipcRenderer.invoke('health:clean-cache', options),
+};
+
+contextBridge.exposeInMainWorld('api', api);
