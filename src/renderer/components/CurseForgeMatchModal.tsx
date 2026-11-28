@@ -258,6 +258,15 @@ export const CurseForgeMatchModal: React.FC<CurseForgeMatchModalProps> = ({
                       {directAllowedCount} Direct API · {optOutCount} Browser-Only
                     </span>
                   )}
+                  {(result.filteredFalseMatches ?? 0) > 0 && (
+                    <span
+                      title="Skipped CurseForge Sim/Lot/Room Tray packs and weak multi-creator CC bundle partial collisions"
+                      className="px-2.5 py-1 rounded-full bg-slate-800/80 border border-slate-700/80 text-slate-400 text-[11px]"
+                    >
+                      {result.filteredFalseMatches} Tray/Bundle False Match
+                      {result.filteredFalseMatches === 1 ? '' : 'es'} Ignored
+                    </span>
+                  )}
                   <span className="text-[11px] text-slate-400">
                     Scanned {result.scannedFiles.toLocaleString()} files (
                     {result.unmatchedCount.toLocaleString()} non-CurseForge / LoversLab / wicked.cc

@@ -18,6 +18,7 @@ import type {
   CurseForgeApiTestResult,
   ModsFolderPreview,
 } from '../../shared/types';
+import { APP_VERSION_LABEL } from '../../shared/version';
 
 interface SettingsModalProps {
   settings: AppSettings;
@@ -163,7 +164,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         className="w-full max-w-2xl max-h-[90vh] rounded-2xl border border-slate-700 bg-slate-900 shadow-2xl flex flex-col overflow-hidden"
       >
         <div className="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between shrink-0">
-          <h2 className="text-sm font-bold text-slate-100">Settings &amp; Mods Folder Switcher</h2>
+          <div className="flex items-center gap-2">
+            <h2 className="text-sm font-bold text-slate-100">Settings &amp; Mods Folder Switcher</h2>
+            <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-400">
+              {APP_VERSION_LABEL}
+            </span>
+          </div>
           <button
             type="button"
             onClick={onClose}

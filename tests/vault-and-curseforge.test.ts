@@ -692,4 +692,195 @@ describe('Vault Isolation & CurseForge MurmurHash2 Auto-Matcher', () => {
     expect(llProbe.requiresBrowser).toBe(true);
     expect(llProbe.canonicalUrl).toBe('https://www.loverslab.com/files/file/12345-gated/');
   });
+
+  it('filters out CurseForge Sim/Tray projects, Tray-only files, and weak CC-bundle partial collisions', async () => {
+    const modsDir = path.join(tmpRoot, 'ModsTrayFilter');
+    fs.mkdirSync(path.join(modsDir, 'WickedWhimsMod', 'Animations', 'CC for animations'), {
+      recursive: true,
+    });
+    fs.mkdirSync(path.join(modsDir, 'LegitCreator'), { recursive: true });
+
+    const ccBytes = Buffer.from('AZMODAN_CC_PACKAGE_BYTES');
+    const legitBytes = Buffer.from('LEGIT_MOD_PACKAGE_BYTES');
+    const ccFp = calculateCurseForgeFingerprintBuffer(ccBytes);
+    const legitFp = calculateCurseForgeFingerprintBuffer(legitBytes);
+
+    fs.writeFileSync(
+      path.join(
+        modsDir,
+        'WickedWhimsMod',
+        'Animations',
+        'CC for animations',
+        'Azmodan22_Female_Strapon.package'
+      ),
+      ccBytes
+    );
+    fs.writeFileSync(path.join(modsDir, 'LegitCreator', 'LegitMod.package'), legitBytes);
+
+    const db = await AppDatabase.open(path.join(tmpRoot, 'tray-filter.sqlite'));
+    try {
+      db.updateSettings({ modsDir, sandboxMode: false, curseforgeApiKey: 'valid-key' });
+      scanModsDirectory(db, modsDir);
+
+      const mockFetch = (async (input: string | URL | Request) => {
+        const url = String(input);
+        if (url.includes('/v1/fingerprints/78062')) {
+          return new Response(
+            JSON.stringify({
+              data: {
+                exactMatches: [
+                  {
+                    id: 880001,
+                    file: {
+                      id: 5001,
+                      modId: 880001,
+                      displayName: 'Legit Mod v1.0',
+                      fileName: 'LegitMod_v1.0.package',
+                      fileDate: '2026-11-01T00:00:00Z',
+                      fileFingerprint: legitFp,
+                    },
+                    latestFiles: [
+                      {
+                        id: 5002,
+                        modId: 880001,
+                        displayName: 'Legit Mod v1.2',
+                        fileName: 'LegitMod_v1.2.package',
+                        fileDate: '2026-11-20T00:00:00Z',
+                        downloadUrl: 'https://edge.forgecdn.net/files/5002/LegitMod_v1.2.package',
+                        modules: [{ name: 'LegitMod_v1.2.package', fingerprint: 9999 }],
+                      },
+                      {
+                        id: 5003,
+                        modId: 880001,
+                        displayName: 'Bonus Lot (tray files).zip',
+                        fileName: 'BonusLot (tray files).zip',
+                        fileDate: '2026-11-25T00:00:00Z',
+                        downloadUrl: 'https://edge.forgecdn.net/files/5003/tray.zip',
+                        modules: [
+                          { name: '0x00000001!0x0001.trayitem', fingerprint: 111 },
+                          { name: '0x00000001!0x0002.blueprint', fingerprint: 222 },
+                        ],
+                      },
+                    ],
+                  },
+                ],
+                partialMatches: [
+                  {
+                    id: 990001,
+                    file: {
+                      id: 6001,
+                      modId: 990001,
+                      displayName: '[KaylaArise-sims]JulleanSatana.zip',
+                      fileName: '[KaylaArise-sims]JulleanSatana.zip',
+                      fileDate: '2026-11-10T00:00:00Z',
+                      modules: [
+                        { name: 'Azmodan22_Female_Strapon.package', fingerprint: ccFp },
+                        { name: 'OtherCC_1.package', fingerprint: 1 },
+                        { name: 'OtherCC_2.package', fingerprint: 2 },
+                        { name: 'OtherCC_3.package', fingerprint: 3 },
+                        { name: 'OtherCC_4.package', fingerprint: 4 },
+                        { name: 'OtherCC_5.package', fingerprint: 5 },
+                        { name: 'OtherCC_6.package', fingerprint: 6 },
+                      ],
+                    },
+                    latestFiles: [
+                      {
+                        id: 6002,
+                        modId: 990001,
+                        displayName: '[KaylaArise-sims]JulleanSatana (tray files).zip',
+                        fileName: '[KaylaArise-sims]JulleanSatana (tray files).zip',
+                        fileDate: '2026-11-15T00:00:00Z',
+                        modules: [{ name: '0x0000!0x001.householdbinary', fingerprint: 333 }],
+                      },
+                    ],
+                  },
+                ],
+                partialMatchFingerprints: {
+                  '990001': [ccFp],
+                },
+              },
+            }),
+            { status: 200 }
+          );
+        }
+        if (url === 'https://api.curseforge.com/v1/mods') {
+          return new Response(
+            JSON.stringify({
+              data: [
+                {
+                  id: 880001,
+                  name: 'Legit Mod',
+                  slug: 'legit-mod',
+                  allowModDistribution: true,
+                  authors: [{ name: 'LegitCreator' }],
+                  links: { websiteUrl: 'https://www.curseforge.com/sims4/mods/legit-mod' },
+                  latestFiles: [
+                    {
+                      id: 5002,
+                      modId: 880001,
+                      displayName: 'Legit Mod v1.2',
+                      fileName: 'LegitMod_v1.2.package',
+                      fileDate: '2026-11-20T00:00:00Z',
+                      downloadUrl: 'https://edge.forgecdn.net/files/5002/LegitMod_v1.2.package',
+                      modules: [{ name: 'LegitMod_v1.2.package', fingerprint: 9999 }],
+                    },
+                    {
+                      id: 5003,
+                      modId: 880001,
+                      displayName: 'Bonus Lot (tray files).zip',
+                      fileName: 'BonusLot (tray files).zip',
+                      fileDate: '2026-11-25T00:00:00Z',
+                      downloadUrl: 'https://edge.forgecdn.net/files/5003/tray.zip',
+                      modules: [
+                        { name: '0x00000001!0x0001.trayitem', fingerprint: 111 },
+                        { name: '0x00000001!0x0002.blueprint', fingerprint: 222 },
+                      ],
+                    },
+                  ],
+                },
+                {
+                  id: 990001,
+                  name: 'Jullean | sim(gothic/alt/pagan)',
+                  slug: 'jullean-sim',
+                  allowModDistribution: true,
+                  authors: [{ name: 'KaylaArise' }],
+                  categories: [{ slug: 'sims', name: 'Sims' }],
+                  links: { websiteUrl: 'https://www.curseforge.com/sims4/sims/jullean-sim' },
+                  latestFiles: [
+                    {
+                      id: 6002,
+                      modId: 990001,
+                      displayName: '[KaylaArise-sims]JulleanSatana (tray files).zip',
+                      fileName: '[KaylaArise-sims]JulleanSatana (tray files).zip',
+                      fileDate: '2026-11-15T00:00:00Z',
+                      modules: [{ name: '0x0000!0x001.householdbinary', fingerprint: 333 }],
+                    },
+                  ],
+                },
+              ],
+            }),
+            { status: 200 }
+          );
+        }
+        return new Response('Not found', { status: 404 });
+      }) as typeof fetch;
+
+      const scanRes = await matchInstalledModsOnCurseForge(
+        db,
+        modsDir,
+        'valid-key',
+        undefined,
+        mockFetch
+      );
+
+      // The Sim/Tray CC bundle match MUST be filtered out!
+      expect(scanRes.filteredFalseMatches).toBe(1);
+      expect(scanRes.matches.length).toBe(1);
+      expect(scanRes.matches[0].cfModId).toBe(880001);
+      // And on the legitimate mod, pickNewestFile skips the newer (tray files).zip in favor of v1.2!
+      expect(scanRes.matches[0].remoteVersion).toBe('v1.2');
+    } finally {
+      db.close();
+    }
+  });
 });

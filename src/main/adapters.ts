@@ -11,9 +11,31 @@ import {
   isVersionDifferent,
   normalizeModSourceUrl,
 } from '../shared/normalize';
+import { APP_VERSION } from '../shared/version';
 import type { AppDatabase } from './db';
 
 const SIMS4_CURSEFORGE_GAME_ID = 78062;
+const TRAY_FILE_NAME_RE = /\btray(?:\s+files?|\s+only|files?)?\b/i;
+const TRAY_EXT_RE = /\.(trayitem|blueprint|bpi|householdbinary|hhi|sgi|room|rmi)$/i;
+const MOD_EXT_RE = /\.(package|ts4script)$/i;
+
+function isTrayOnlyCfFile(file: {
+  displayName?: string;
+  fileName?: string;
+  modules?: Array<{ name?: string }>;
+}): boolean {
+  const mods = file.modules ?? [];
+  if (mods.length > 0) {
+    const hasModFile = mods.some((m) => m.name && MOD_EXT_RE.test(m.name));
+    const hasTrayFile = mods.some((m) => m.name && TRAY_EXT_RE.test(m.name));
+    if (!hasModFile && hasTrayFile) return true;
+    if (!hasModFile && TRAY_FILE_NAME_RE.test(`${file.displayName ?? ''} ${file.fileName ?? ''}`)) {
+      return true;
+    }
+    return false;
+  }
+  return TRAY_FILE_NAME_RE.test(`${file.displayName ?? ''} ${file.fileName ?? ''}`);
+}
 
 /**
  * Parse LoversLab (Invision Community / IPS) HTML for mod title, version, and last-updated timestamp.
@@ -201,7 +223,7 @@ export async function checkTrackedModUpdate(
         {
           headers: {
             Accept: 'application/vnd.github+json',
-            'User-Agent': 'PlumbobVault/0.1',
+            'User-Agent': `PlumbobVault/${APP_VERSION}`,
           },
         }
       );
@@ -317,6 +339,7 @@ interface CurseForgeModDto {
     fileDate?: string;
     isAvailable?: boolean;
     downloadUrl?: string | null;
+    modules?: Array<{ name?: string }>;
   }>;
 }
 
@@ -391,7 +414,13 @@ async function checkCurseForgeApi(
     }
 
     const availableFiles = (cfMod.latestFiles ?? []).filter((f) => f.isAvailable !== false);
-    const pool = availableFiles.length > 0 ? availableFiles : (cfMod.latestFiles ?? []);
+    const nonTrayFiles = availableFiles.filter((f) => !isTrayOnlyCfFile(f));
+    const pool =
+      nonTrayFiles.length > 0
+        ? nonTrayFiles
+        : availableFiles.length > 0
+          ? availableFiles
+          : (cfMod.latestFiles ?? []);
     const latestFile = [...pool].sort((a, b) => {
       const ta = a.fileDate ? Date.parse(a.fileDate) : 0;
       const tb = b.fileDate ? Date.parse(b.fileDate) : 0;
@@ -622,7 +651,13 @@ export async function probeModSourceUrl(
         const cfMod = json.data?.[0];
         if (cfMod) {
           const availableFiles = (cfMod.latestFiles ?? []).filter((f) => f.isAvailable !== false);
-          const pool = availableFiles.length > 0 ? availableFiles : (cfMod.latestFiles ?? []);
+          const nonTrayFiles = availableFiles.filter((f) => !isTrayOnlyCfFile(f));
+          const pool =
+            nonTrayFiles.length > 0
+              ? nonTrayFiles
+              : availableFiles.length > 0
+                ? availableFiles
+                : (cfMod.latestFiles ?? []);
           const latestFile = [...pool].sort((a, b) => {
             const ta = a.fileDate ? Date.parse(a.fileDate) : 0;
             const tb = b.fileDate ? Date.parse(b.fileDate) : 0;
@@ -668,7 +703,7 @@ export async function probeModSourceUrl(
         {
           headers: {
             Accept: 'application/vnd.github+json',
-            'User-Agent': 'PlumbobVault/0.1',
+            'User-Agent': `PlumbobVault/${APP_VERSION}`,
           },
         }
       );

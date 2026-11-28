@@ -238,6 +238,7 @@ export interface CurseForgeScanResult {
   fingerprintedNow: number;
   matches: CurseForgeMatchCandidate[];
   unmatchedCount: number;
+  filteredFalseMatches?: number;
 }
 
 export interface CurseForgeDirectDownloadResult {

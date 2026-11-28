@@ -18,6 +18,7 @@ import {
   HardDrive,
 } from 'lucide-react';
 import type { FolderNode, ModCategory, ScanResult } from '../../shared/types';
+import { APP_VERSION_LABEL } from '../../shared/version';
 import { CATEGORY_LIST } from '../categories';
 
 export type ActiveTab = 'library' | 'updates' | 'browser' | 'health';
@@ -176,8 +177,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <div className="w-3 h-3 rotate-45 bg-emerald-400 rounded-[2px]" />
             </div>
             <div>
-              <div className="text-sm font-bold tracking-tight text-slate-100 leading-none">
-                Plumbob Vault
+              <div className="flex items-center gap-1.5">
+                <span className="text-sm font-bold tracking-tight text-slate-100 leading-none">
+                  Plumbob Vault
+                </span>
+                <span className="text-[9px] font-mono px-1.5 py-0.2 rounded bg-slate-800 border border-slate-700 text-slate-400">
+                  {APP_VERSION_LABEL}
+                </span>
               </div>
               <div className="text-[10px] text-slate-400 mt-0.5">Mod &amp; CC Vault</div>
             </div>

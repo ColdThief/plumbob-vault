@@ -60,11 +60,144 @@ interface CfModDetailsDto {
   slug: string;
   summary?: string;
   allowModDistribution?: boolean | null;
+  classId?: number;
+  categories?: Array<{ id?: number; name?: string; slug?: string }>;
   authors?: Array<{ name?: string }>;
   links?: { websiteUrl?: string };
   logo?: { thumbnailUrl?: string; url?: string };
   dateModified?: string;
   latestFiles?: CfFileDto[];
+}
+
+const TRAY_EXT_RE = /\.(trayitem|blueprint|bpi|householdbinary|hhi|sgi|room|rmi)$/i;
+const MOD_EXT_RE = /\.(package|ts4script)$/i;
+const TRAY_NAME_RE = /\btray(?:\s+files?|\s+only|files?)?\b/i;
+const TRAY_URL_PATH_RE = /\/sims4\/(sims|rooms-lots|lots|rooms|pets|households)\//i;
+const TRAY_CATEGORY_SLUGS = new Set(['sims', 'rooms-lots', 'lots', 'rooms', 'pets', 'households']);
+const GENERIC_MATCH_TOKENS = new Set([
+  'sims',
+  'sims4',
+  'ts4',
+  'mod',
+  'mods',
+  'pack',
+  'package',
+  'files',
+  'file',
+  'tray',
+  'beta',
+  'update',
+  'version',
+  'female',
+  'male',
+  'hair',
+  'skin',
+  'eyes',
+  'outfit',
+  'dress',
+  'shoes',
+  'addon',
+  'base',
+  'override',
+  'default',
+  'gothic',
+]);
+
+/**
+ * Returns true if a CurseForge file entry is a Sims 4 Tray-only archive (.trayitem, .blueprint,
+ * .householdbinary, etc.) rather than a Mods/ .package or .ts4script archive.
+ */
+export function isTrayOnlyCurseForgeFile(file: CfFileDto | undefined): boolean {
+  if (!file) return false;
+  const mods = file.modules ?? [];
+  if (mods.length > 0) {
+    const hasModFile = mods.some((m) => m.name && MOD_EXT_RE.test(m.name));
+    const hasTrayFile = mods.some((m) => m.name && TRAY_EXT_RE.test(m.name));
+    if (!hasModFile && hasTrayFile) return true;
+    if (!hasModFile && TRAY_NAME_RE.test(`${file.displayName ?? ''} ${file.fileName ?? ''}`)) {
+      return true;
+    }
+    return false;
+  }
+  return TRAY_NAME_RE.test(`${file.displayName ?? ''} ${file.fileName ?? ''}`);
+}
+
+/**
+ * Returns true if a CurseForge project is a Sims 4 Tray upload (Sim, Household, Lot, Room, or Pet)
+ * — these often bundle dozens of 3rd-party CC .package files inside a zip, causing false partial
+ * fingerprint collisions against unrelated Mods/ CC.
+ */
+export function isTrayCurseForgeProject(
+  details: CfModDetailsDto | undefined,
+  matchedFile: CfFileDto | undefined,
+  latestFiles: CfFileDto[]
+): boolean {
+  if (details?.links?.websiteUrl && TRAY_URL_PATH_RE.test(details.links.websiteUrl)) {
+    return true;
+  }
+  if (
+    details?.categories?.some(
+      (c) => c.slug && TRAY_CATEGORY_SLUGS.has(c.slug.toLowerCase())
+    )
+  ) {
+    return true;
+  }
+  // If the matched file itself contains Sims 4 Tray files (.trayitem/.blueprint/etc.), skip it
+  if (matchedFile?.modules?.some((m) => m.name && TRAY_EXT_RE.test(m.name))) {
+    return true;
+  }
+  // If EVERY latest file on the project is Tray-only (no .package/.ts4script releases), skip it
+  if (latestFiles.length > 0 && latestFiles.every((f) => isTrayOnlyCurseForgeFile(f))) {
+    return true;
+  }
+  return false;
+}
+
+function tokenizeForMatchCheck(text: string): Set<string> {
+  const out = new Set<string>();
+  const parts = text
+    .toLowerCase()
+    .replace(/\.(package|ts4script|zip|rar|7z)(off)?$/i, '')
+    .split(/[^a-z0-9]+/);
+  for (const p of parts) {
+    if (p.length >= 4 && !GENERIC_MATCH_TOKENS.has(p)) {
+      out.add(p);
+    }
+  }
+  return out;
+}
+
+/**
+ * Guard against false partial matches where a CurseForge compilation / Sim-CC zip bundles many
+ * third-party packages and happens to share just 1–2 unrelated files with the user's Mods/ folder.
+ */
+function isWeakBundlePartialMatch(
+  matchType: 'exact' | 'partial',
+  matchedFile: CfFileDto | undefined,
+  localFiles: ModFileRecord[],
+  details: CfModDetailsDto | undefined
+): boolean {
+  if (matchType !== 'partial') return false;
+  const modModules = (matchedFile?.modules ?? []).filter(
+    (m) => m.name && MOD_EXT_RE.test(m.name)
+  );
+  if (modModules.length < 6) return false;
+
+  const coverage = localFiles.length / modModules.length;
+  if (coverage >= 0.25) return false;
+
+  // Low coverage (< 25% of a 6+ file bundle): only accept if local file/folder shares a meaningful
+  // token with the CurseForge project name, slug, or author (e.g. LittleMsSam addon packs)
+  const cfTokens = tokenizeForMatchCheck(
+    `${details?.name ?? ''} ${details?.slug ?? ''} ${(details?.authors ?? []).map((a) => a.name ?? '').join(' ')}`
+  );
+  for (const lf of localFiles) {
+    const localTokens = tokenizeForMatchCheck(`${lf.fileName} ${lf.folderRelPath}`);
+    for (const tok of localTokens) {
+      if (cfTokens.has(tok)) return false;
+    }
+  }
+  return true;
 }
 
 function resolveDirectDownloadStatus(
@@ -92,7 +225,8 @@ function pickVersionLabel(file: CfFileDto | undefined): string | null {
 function pickNewestFile(files: CfFileDto[] | undefined): CfFileDto | undefined {
   if (!files || files.length === 0) return undefined;
   const available = files.filter((f) => f.isAvailable !== false);
-  const pool = available.length > 0 ? available : files;
+  const nonTray = available.filter((f) => !isTrayOnlyCurseForgeFile(f));
+  const pool = nonTray.length > 0 ? nonTray : available.length > 0 ? available : files;
   return [...pool].sort((a, b) => {
     const ta = a.fileDate ? Date.parse(a.fileDate) : 0;
     const tb = b.fileDate ? Date.parse(b.fileDate) : 0;
@@ -305,15 +439,28 @@ export async function matchInstalledModsOnCurseForge(
   const existingTracked = db.listTrackedMods();
   const matchedFileIdSet = new Set<number>();
   const candidates: CurseForgeMatchCandidate[] = [];
+  let filteredFalseMatches = 0;
 
   for (const [cfModId, hit] of modHits.entries()) {
     const localFiles = Array.from(hit.localFiles.values()).sort((a, b) =>
       a.relPath.localeCompare(b.relPath)
     );
     if (localFiles.length === 0) continue;
-    for (const lf of localFiles) matchedFileIdSet.add(lf.id);
 
     const details = modDetailsById.get(cfModId);
+    const allRemoteFiles = details?.latestFiles ?? hit.latestFiles;
+
+    // Filter out Sims/Lots/Rooms/Pets Tray projects (which bundle unrelated 3rd-party CC)
+    // and weak low-coverage partial collisions inside multi-creator CC packs
+    if (
+      isTrayCurseForgeProject(details, hit.matchedFileDto, allRemoteFiles) ||
+      isWeakBundlePartialMatch(hit.matchType, hit.matchedFileDto, localFiles, details)
+    ) {
+      filteredFalseMatches += 1;
+      continue;
+    }
+
+    for (const lf of localFiles) matchedFileIdSet.add(lf.id);
     const installRelDir = computeCommonFolder(localFiles);
 
     // Check if any OTHER local files share this folder (if so, use safe manifest-only mode!)
@@ -404,6 +551,7 @@ export async function matchInstalledModsOnCurseForge(
     fingerprintedNow: fpOut.newlyComputed.length,
     matches: candidates,
     unmatchedCount: allFiles.length - matchedFileIdSet.size,
+    filteredFalseMatches,
   };
 }
 

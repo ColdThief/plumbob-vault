@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { FolderOpen, FlaskConical, ShieldCheck, Sparkles, ArrowRight } from 'lucide-react';
+import { APP_VERSION_LABEL } from '../../shared/version';
 
 interface SetupWizardProps {
   onComplete: (sandboxInfo?: { modsDir: string; sampleArchivesDir: string }) => void;
@@ -76,7 +77,7 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({ onComplete }) => {
         <div className="text-center space-y-2">
           <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 text-xs font-medium">
             <Sparkles className="w-3.5 h-3.5" />
-            Plumbob Vault v0.1 — Ad-Free Mod &amp; CC Vault
+            Plumbob Vault {APP_VERSION_LABEL} — Ad-Free Mod &amp; CC Vault
           </div>
           <h1 className="text-3xl font-bold tracking-tight text-slate-50">
             Welcome to Plumbob Vault
