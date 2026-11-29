@@ -562,10 +562,22 @@ export function canonicalSourceUrlKey(rawUrl: string): string {
 }
 
 /**
+ * Parse a pure numeric dotted version (e.g. "3.2.0", "v2.10", "1.2.1") into an array of
+ * integer segments, returning null for alphanumeric or date versions (e.g. "v185k", "03_21_2026").
+ */
+function parseDottedSemver(raw: string): number[] | null {
+  const cleaned = raw.trim().toLowerCase().replace(/^v/, '');
+  if (!/^\d+(?:\.\d+)+$/.test(cleaned)) return null;
+  return cleaned.split('.').map((n) => Number(n));
+}
+
+/**
  * Simple version comparison helper: returns true if remote looks newer/different from installed.
- * Date-based versions (e.g. "08_17_2024", "03/21/2026", "2026-03-21", ISO timestamps) are
- * compared chronologically so equivalent formats match cleanly and older remote dates never
- * falsely flag an update.
+ * - Date-based versions (e.g. "08_17_2024", "03/21/2026", "2026-03-21", ISO timestamps) are
+ *   compared chronologically so equivalent formats match cleanly and older remote dates never
+ *   falsely flag an update.
+ * - Pure dotted semver versions (e.g. "3.2.0" vs "1.2.1" or "2.10" vs "2.4") are compared
+ *   numerically so older dependency/fallback versions never falsely flag an update.
  */
 export function isVersionDifferent(
   installed: string | null | undefined,
@@ -578,6 +590,22 @@ export function isVersionDifferent(
   const remoteDate = parseDateVersionToIso(remote);
   if (installedDate && remoteDate) {
     return remoteDate > installedDate;
+  }
+
+  const instSem = parseDottedSemver(installed);
+  const remSem = parseDottedSemver(remote);
+  if (instSem && remSem) {
+    // Only compare numerically when both use the same major scheme (avoid year-based 2026.x vs 3.x)
+    const sameScheme = (instSem[0] >= 2000) === (remSem[0] >= 2000);
+    if (sameScheme) {
+      const len = Math.max(instSem.length, remSem.length);
+      for (let i = 0; i < len; i++) {
+        const a = instSem[i] ?? 0;
+        const b = remSem[i] ?? 0;
+        if (b !== a) return b > a;
+      }
+      return false;
+    }
   }
 
   const norm = (v: string) => v.trim().toLowerCase().replace(/^v/, '');

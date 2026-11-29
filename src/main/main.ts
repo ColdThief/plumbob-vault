@@ -569,21 +569,38 @@ function registerIpcHandlers(): void {
     db.unassignFilesFromTrackedMod(fileIds)
   );
 
+  const getBrowserSessionFetch = (): typeof fetch => {
+    const modSession = session.fromPartition(BROWSER_PARTITION);
+    return ((input: string | URL | Request, init?: RequestInit) => {
+      const targetUrl =
+        typeof input === 'string'
+          ? input
+          : input instanceof URL
+            ? input.toString()
+            : input.url;
+      return modSession.fetch(targetUrl, {
+        ...init,
+        credentials: 'include',
+      });
+    }) as typeof fetch;
+  };
+
   ipcMain.handle('updates:check-one', (_e, trackedModId: number) =>
-    checkTrackedModUpdate(db, trackedModId)
+    checkTrackedModUpdate(db, trackedModId, getBrowserSessionFetch())
   );
 
   ipcMain.handle('updates:check-all', async () => {
     const mods = db.listTrackedMods();
+    const sessionFetch = getBrowserSessionFetch();
     const results = [];
     for (const m of mods) {
-      results.push(await checkTrackedModUpdate(db, m.id));
+      results.push(await checkTrackedModUpdate(db, m.id, sessionFetch));
     }
     return results;
   });
 
   ipcMain.handle('updates:probe-url', (_e, url: string) =>
-    probeModSourceUrl(url, db.getSettings().curseforgeApiKey)
+    probeModSourceUrl(url, db.getSettings().curseforgeApiKey, globalThis.fetch, getBrowserSessionFetch())
   );
 
   ipcMain.handle('curseforge:match-installed', async () => {

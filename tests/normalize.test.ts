@@ -95,6 +95,13 @@ describe('normalize helpers', () => {
     expect(isVersionDifferent('03/21/2026', '03_21_2026')).toBe(false);
     // Installed version newer than stale remote timestamp -> must not falsely flag an update
     expect(isVersionDifferent('2026-03-21', '2025-07-31T11:50:19.601Z')).toBe(false);
+
+    // Pure dotted semver numeric comparisons (older dependency/core versions must not flag updates)
+    expect(isVersionDifferent('3.2.0', '3.2.0')).toBe(false);
+    expect(isVersionDifferent('3.2.0', '1.5.0')).toBe(false);
+    expect(isVersionDifferent('3.2.0', '1.2.1')).toBe(false);
+    expect(isVersionDifferent('3.2.0', '3.3.0')).toBe(true);
+    expect(isVersionDifferent('2.4', '2.10')).toBe(true);
   });
 
   it('derives clean version-free folder names and canonicalizes mod source URLs', () => {

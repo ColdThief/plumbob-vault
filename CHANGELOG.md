@@ -8,6 +8,19 @@ Versioning convention:
 
 ---
 
+## [0.6.2] - 2026-11-28
+
+### Fixed
+- **LoversLab (IPS Downloads) version detection (`adapters.ts`):**
+  - Prioritizes authoritative Invision Community version sources — `<h1 class="ipsType_pageTitle"> .ipsType_light` badge, `"What's New in Version X.Y.Z"` heading, and bare semvers directly in the `<h1>` title (e.g., `3.2.0`) — before ever scanning body descriptions (preventing requirement/dependency version strings like `1.5.0` from overriding the mod's real version).
+  - When inspecting multi-file download lists (e.g., `AWE-Core 1.2.1.zip` alongside `AWE-ActorAndProducerCareers 3.2.0.zip`), compares extracted semvers and prefers the highest version instead of stopping at the first file.
+- **Numeric dotted semver comparison (`normalize.ts`):**
+  - `isVersionDifferent` now compares pure dotted semvers (`3.2.0` vs `1.5.0` / `1.2.1` or `2.4` vs `2.10`) numerically so older core/dependency versions never falsely flag an update.
+- **Signed-in session cookies for background update checks (`main.ts` & `adapters.ts`):**
+  - Routes background HTML update checks and URL probes through Electron's persistent `persist:mod-browser` session (`session.fetch`) so active LoversLab, `wicked.cc`, and Patreon sign-in cookies and fresh Cloudflare clearance are reused cleanly (still falling back to **Check in Browser** whenever Cloudflare requires a fresh interactive check).
+
+---
+
 ## [0.6.1] - 2026-11-28
 
 ### Added

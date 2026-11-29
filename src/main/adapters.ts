@@ -48,21 +48,45 @@ export function parseLoversLabHtml(html: string, url: string): BrowserPageMetada
     lower.includes('cf-browser-verification') ||
     lower.includes('just a moment...') ||
     lower.includes('challenges.cloudflare.com') ||
+    lower.includes('enable javascript and cookies to continue') ||
     lower.includes('sign in to continue') ||
     lower.includes('you must be logged in');
 
+  const h1Match =
+    /<h1[^>]*class="[^"]*ipsType_pageTitle[^"]*"[^>]*>([\s\S]*?)<\/h1>/i.exec(html);
   const titleMatch =
-    /<h1[^>]*class="[^"]*ipsType_pageTitle[^"]*"[^>]*>([\s\S]*?)<\/h1>/i.exec(html) ??
+    h1Match ??
     /<meta[^>]+property="og:title"[^>]+content="([^"]+)"/i.exec(html) ??
     /<title>([\s\S]*?)<\/title>/i.exec(html);
 
   const rawTitle = titleMatch ? stripHtml(titleMatch[1]).replace(/\s*-\s*LoversLab.*$/i, '').trim() : null;
 
-  // IPS Downloads typically display "Version X.Y" in a badge, title, or info sidebar
-  const versionMatch =
-    /<span[^>]*class="[^"]*ipsType_light[^"]*"[^>]*>\s*([^<]{1,40})\s*<\/span>\s*<\/h1>/i.exec(html) ??
-    /(?:File\s+Version|Version)\s*<\/strong>\s*(?:<[^>]+>)*\s*([^<\n]{1,40})/i.exec(html) ??
-    /(?:Version|v)\s*[:#]?\s*(\d+(?:\.\d+)*[a-z]?)/i.exec(rawTitle ?? '');
+  // 1. Authoritative IPS Downloads header version badge inside <h1> (e.g. <span class="ipsType_light">3.2.0</span>)
+  let ipsHeaderVersion: string | null = null;
+  if (h1Match) {
+    const badgeMatch =
+      /<span[^>]*class="[^"]*ipsType_light[^"]*"[^>]*>([\s\S]{1,80}?)<\/span>/i.exec(h1Match[1]);
+    if (badgeMatch) {
+      const candidate = stripHtml(badgeMatch[1]).trim();
+      if (candidate && candidate.length <= 40 && /\d/.test(candidate)) {
+        ipsHeaderVersion = candidate;
+      }
+    }
+  }
+
+  // 2. Authoritative IPS Downloads "What's New in Version X.Y.Z" heading
+  const whatsNewMatch =
+    /what(?:'|&#39;|&rsquo;|’)s\s+new\s+in\s+version\s+([a-z0-9._-]*\d[a-z0-9._-]*)/i.exec(
+      stripHtml(html)
+    );
+
+  // 3. Version inside the page title itself (e.g. "Adult Work Enterprises - Pornography Career 3.2.0")
+  const titleVersion = rawTitle ? extractVersionFromText(rawTitle) : null;
+
+  // 4. IPS File Information sidebar fallback (only if none of the authoritative sources matched)
+  const sidebarVersionMatch =
+    /(?:File\s+Version|Version)\s*<\/strong>\s*(?:<[^>]+>)*\s*([^<\n]{1,40})/i.exec(html);
+  const sidebarVersion = sidebarVersionMatch ? stripHtml(sidebarVersionMatch[1]).trim() : null;
 
   const updatedMatch =
     /(?:Updated|Last\s+Updated)[\s\S]{0,160}?<time[^>]+datetime="([^"]+)"/i.exec(html) ??
@@ -71,11 +95,11 @@ export function parseLoversLabHtml(html: string, url: string): BrowserPageMetada
   const authorMatch =
     /(?:By|Submitted\s+by)\s*[\s\S]{0,120}?<a[^>]*>([^<]{1,80})<\/a>/i.exec(html);
 
-  const version = versionMatch
-    ? stripHtml(versionMatch[1]).trim()
-    : rawTitle
-      ? extractVersionFromText(rawTitle)
-      : null;
+  const version =
+    ipsHeaderVersion ??
+    (whatsNewMatch ? whatsNewMatch[1].trim() : null) ??
+    titleVersion ??
+    (sidebarVersion && /\d/.test(sidebarVersion) ? sidebarVersion : null);
 
   return {
     url,
@@ -191,7 +215,8 @@ export function extractGitHubRepo(url: string): { owner: string; repo: string } 
  */
 export async function checkTrackedModUpdate(
   db: AppDatabase,
-  trackedModId: number
+  trackedModId: number,
+  pageFetchImpl: typeof fetch = globalThis.fetch
 ): Promise<SiteCheckResult> {
   const mod = db.getTrackedMod(trackedModId);
   if (!mod) throw new Error(`Tracked mod ${trackedModId} not found`);
@@ -260,11 +285,13 @@ export async function checkTrackedModUpdate(
     }
   }
 
-  // 2. Polite HTTP metadata fetch for LoversLab / wicked.cc / CurseForge (no key) / Generic
+  // 3. Polite HTTP metadata fetch for LoversLab / wicked.cc / Patreon / CurseForge (no key) / Generic
+  //    Uses the authenticated In-App Browser session (persist:mod-browser) when available so
+  //    existing sign-in cookies & Cloudflare clearance are respected cleanly.
   try {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 10_000);
-    const resp = await fetch(mod.sourceUrl, {
+    const timer = setTimeout(() => controller.abort(), 12_000);
+    const resp = await pageFetchImpl(mod.sourceUrl, {
       method: 'GET',
       redirect: 'follow',
       signal: controller.signal,
@@ -278,14 +305,14 @@ export async function checkTrackedModUpdate(
       db.updateTrackedMod(mod.id, {
         lastCheckedAt: now,
         updateStatus: 'needs_browser_check',
-        lastError: `Site requires sign-in or browser verification (HTTP ${resp.status}). Open in In-App Browser to check.`,
+        lastError: `Cloudflare or sign-in verification required (HTTP ${resp.status}). Open in In-App Browser or use Browser Queue to check.`,
       });
       return {
         trackedModId: mod.id,
         status: 'needs_browser_check',
         remoteVersion: mod.remoteVersion,
         remoteUpdatedAt: mod.remoteUpdatedAt,
-        message: `HTTP ${resp.status} — click "Open in Browser" to check via your signed-in session.`,
+        message: `HTTP ${resp.status} — click "Open in Browser" (or Browser Queue) to check via your signed-in session.`,
       };
     }
 
@@ -774,7 +801,8 @@ function parseGenericHtml(html: string, url: string): BrowserPageMetadata {
 export async function probeModSourceUrl(
   rawUrl: string,
   curseforgeApiKey: string,
-  fetchImpl: typeof fetch = globalThis.fetch
+  fetchImpl: typeof fetch = globalThis.fetch,
+  pageFetchImpl: typeof fetch = fetchImpl
 ): Promise<UrlProbeResult> {
   const trimmed = rawUrl.trim();
   const normalized = normalizeModSourceUrl(
@@ -911,8 +939,8 @@ export async function probeModSourceUrl(
   // 3. Polite HTTP GET for LoversLab, wicked.cc, Patreon, Itch.io, Tumblr, creator blogs
   try {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 10_000);
-    const resp = await fetchImpl(normalized, {
+    const timer = setTimeout(() => controller.abort(), 12_000);
+    const resp = await pageFetchImpl(normalized, {
       method: 'GET',
       redirect: 'follow',
       signal: controller.signal,
@@ -1081,9 +1109,10 @@ export const BROWSER_PAGE_INSPECT_SCRIPT = `(() => {
   const isAuthOrChallengePage =
     !!document.querySelector('#challenge-running, #cf-wrapper') ||
     document.title.toLowerCase().includes('just a moment') ||
+    lower.includes('enable javascript and cookies to continue') ||
     (site === 'wickedcc' && lower.includes('18+') && lower.includes('age') && !lower.includes('download'));
 
-  const h1El = document.querySelector('h1');
+  const h1El = document.querySelector('h1.ipsType_pageTitle') || document.querySelector('h1');
   const h1 = h1El ? (h1El.innerText || '').trim() : null;
   const ogTitle = document.querySelector('meta[property="og:title"]')?.getAttribute('content')?.trim() || null;
   let rawTitle = (h1 || ogTitle || document.title || '')
@@ -1124,10 +1153,40 @@ export const BROWSER_PAGE_INSPECT_SCRIPT = `(() => {
     }
     return best;
   };
+  const compareSemverDesc = (a, b) => {
+    const pa = String(a).replace(/^v/i, '').split('.').map((x) => parseInt(x, 10));
+    const pb = String(b).replace(/^v/i, '').split('.').map((x) => parseInt(x, 10));
+    if (pa.some(Number.isNaN) || pb.some(Number.isNaN)) return 0;
+    const len = Math.max(pa.length, pb.length);
+    for (let i = 0; i < len; i++) {
+      const diff = (pb[i] || 0) - (pa[i] || 0);
+      if (diff !== 0) return diff;
+    }
+    return 0;
+  };
+
+  // 0. LoversLab (Invision Community / IPS Downloads) authoritative version sources:
+  //    (a) <h1> version badge (.ipsType_light), (b) "What's New in Version X.Y.Z" heading,
+  //    (c) explicit semver/vX.Y in <h1> title (e.g. "Pornography Career 3.2.0").
+  let loversLabVer = null;
+  if (site === 'loverslab') {
+    const llBadgeEl =
+      document.querySelector('h1.ipsType_pageTitle .ipsType_light') ||
+      document.querySelector('.ipsPageHeader h1 .ipsType_light') ||
+      document.querySelector('h1 .ipsType_light');
+    const badgeTxt = cleanMetaText(llBadgeEl?.innerText || llBadgeEl?.textContent || '');
+    if (badgeTxt && badgeTxt.length <= 40 && /\\d/.test(badgeTxt)) {
+      loversLabVer = badgeTxt;
+    }
+    if (!loversLabVer) {
+      const wn = /what['’]s\\s+new\\s+in\\s+version\\s+([a-z0-9._-]*\\d[a-z0-9._-]*)/i.exec(bodyText);
+      if (wn) loversLabVer = cleanMetaText(wn[1]);
+    }
+  }
 
   // 1. Inspect downloadable attachment links (.zip/.rar/.7z/.package/.ts4script) — highest accuracy on Patreon/LoversLab/wicked.cc!
   const attachmentTexts = [];
-  document.querySelectorAll('a, button, [role="button"], [data-tag*="attachment"]').forEach((el) => {
+  document.querySelectorAll('a, button, [role="button"], [data-tag*="attachment"], .ipsDataItem_title, .ipsDialog h4').forEach((el) => {
     const t = (el.innerText || el.textContent || '').trim();
     if (t && t.length <= 180 && /\\.(zip|rar|7z|package|ts4script)\\b/i.test(t)) {
       attachmentTexts.push(t);
@@ -1136,25 +1195,46 @@ export const BROWSER_PAGE_INSPECT_SCRIPT = `(() => {
   for (const m of bodyText.matchAll(/(?:^|[\\s"'<>|(])([A-Za-z0-9[\\]()_.-]{3,140}\\.(?:zip|rar|7z|package|ts4script))(?=$|[\\s"'<>|),])/gi)) {
     attachmentTexts.push(m[1].trim());
   }
-  let attachmentVer = null;
+  const attachmentVers = [];
   let attachmentDate = null;
   for (const at of attachmentTexts) {
     const vm = /(?:^|[\\s._(\\[-])(v(?:er(?:sion)?)?[\\s._-]*\\d+(?:\\.\\d+)*[a-z]?)(?=$|[\\s._)\\]-])/i.exec(at)
       || /(?:^|[\\s._(\\[-])(\\d+\\.\\d+(?:\\.\\d+)*[a-z]?)(?=$|[\\s._)\\]-])/i.exec(at.replace(/\\.(zip|rar|7z|package|ts4script)$/i, ''));
-    if (vm && !attachmentVer && !findNewestDate(vm[1])) attachmentVer = cleanMetaText(vm[1]);
+    if (vm && !findNewestDate(vm[1])) {
+      const cleanedV = cleanMetaText(vm[1]);
+      if (cleanedV) attachmentVers.push(cleanedV);
+    }
     const ad = findNewestDate(at);
     if (ad && (!attachmentDate || ad > attachmentDate)) attachmentDate = ad;
   }
+  // When multiple files exist (e.g. AWE-Core 1.2.1.zip + AWE-ActorAndProducerCareers 3.2.0.zip), prefer highest version
+  let attachmentVer = null;
+  if (attachmentVers.length > 0) {
+    attachmentVers.sort(compareSemverDesc);
+    attachmentVer = attachmentVers[0];
+  }
 
-  // 2. Inspect explicit Version / vX.Y tags
-  let explicitVer = null;
-  const versionRegexes = [
-    /(?:File\\s+Version|Latest\\s+Version|Version)\\s*[:#]?\\s*(v?\\d+(?:\\.\\d+)*[a-z]?)/i,
-    /\\b(v\\d+(?:\\.\\d+)*[a-z]?)\\b/i
-  ];
-  for (const rx of versionRegexes) {
-    const m = rx.exec(title || '') || rx.exec(bodyText.slice(0, 12000));
-    if (m) { explicitVer = cleanMetaText(m[1]); break; }
+  // 2. Inspect Title version first (including bare semver like "3.2.0"), then explicit Version / vX.Y tags in body
+  let titleVer = null;
+  if (title) {
+    const tm =
+      /(?:^|[\\s._(\\[-])(v(?:er(?:sion)?)?[\\s._-]*\\d+(?:\\.\\d+)*[a-z]?)(?=$|[\\s._)\\]-])/i.exec(title) ||
+      /(?:^|[\\s._(\\[-])(\\d+\\.\\d+(?:\\.\\d+)*[a-z]?)(?=$|[\\s._)\\]-])/i.exec(title);
+    if (tm && !findNewestDate(tm[1])) {
+      titleVer = cleanMetaText(tm[1]);
+    }
+  }
+
+  let explicitVer = titleVer;
+  if (!explicitVer) {
+    const versionRegexes = [
+      /(?:File\\s+Version|Latest\\s+Version|Version)\\s*[:#]?\\s*(v?\\d+(?:\\.\\d+)*[a-z]?)/i,
+      /\\b(v\\d+(?:\\.\\d+)*[a-z]?)\\b/i
+    ];
+    for (const rx of versionRegexes) {
+      const m = rx.exec(bodyText.slice(0, 12000));
+      if (m) { explicitVer = cleanMetaText(m[1]); break; }
+    }
   }
 
   // 3. Inspect ALL heading-style UPDATES / CHANGELOG / LAST UPDATED blocks for newest release date (e.g. "*03/21/2026")
@@ -1188,10 +1268,15 @@ export const BROWSER_PAGE_INSPECT_SCRIPT = `(() => {
   const chosenDates = site === 'patreon' && primaryDates.length > 0 ? primaryDates : fallbackDates;
   const newestDate = chosenDates.length > 0 ? chosenDates[chosenDates.length - 1] : null;
 
-  // Prefer explicit non-date version if found on non-Patreon sites, or attachment version/newest date on Patreon
+  // Prefer authoritative site-specific version:
+  // - LoversLab: IPS header badge / "What's New in Version" / title version -> attachment -> date
+  // - Patreon: attachment version / newest date -> explicit version
+  // - Other sites: title/explicit version -> attachment -> newest date
   const version = site === 'patreon'
     ? (attachmentVer || newestDate || explicitVer)
-    : (explicitVer || attachmentVer || newestDate);
+    : site === 'loverslab'
+      ? (loversLabVer || titleVer || attachmentVer || explicitVer || newestDate)
+      : (explicitVer || attachmentVer || newestDate);
   const updatedAt = newestDate || newestTimeRaw;
 
   let rawAuthor = document.querySelector('meta[name="author"]')?.getAttribute('content')?.trim() || null;

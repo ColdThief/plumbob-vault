@@ -11,7 +11,11 @@ import {
 } from '../src/main/dbpf';
 import { generateSandboxEnvironment } from '../src/main/sandbox';
 import { cleanEmptyFoldersOnDisk, fixDepthIssueOnDisk, runHealthScan } from '../src/main/health';
-import { parseLoversLabHtml, parseWickedCcHtml } from '../src/main/adapters';
+import {
+  BROWSER_PAGE_INSPECT_SCRIPT,
+  parseLoversLabHtml,
+  parseWickedCcHtml,
+} from '../src/main/adapters';
 import { scanModsDirectory, toggleModFileOnDisk } from '../src/main/scanner';
 import { ThumbnailService } from '../src/main/thumbnails';
 
@@ -140,6 +144,85 @@ describe('DBPF Thumbnails, Categories, Health Tools, and Site Parsers', () => {
     const styledMeta = parseWickedCcHtml(styledHtml, 'https://wicked.cc/animations/simpossible');
     expect(styledMeta.title).toBe('Simpossible Animations v2');
     expect(styledMeta.title).not.toContain('font-family');
+
+    // LoversLab IPS Downloads with core dependency mention ("Version 1.5.0") & multi-file modal
+    // (AWE-Core 1.2.1.zip + AWE-ActorAndProducerCareers 3.2.0.zip) MUST read official 3.2.0!
+    const aweUrl = 'https://www.loverslab.com/files/file/22222-adult-work-enterprises/';
+    const aweHtml = `
+      <html>
+        <head><title>Adult Work Enterprises - Pornography Career - LoversLab</title></head>
+        <body>
+          <h1 class="ipsType_pageTitle ipsContained_container">
+            <span class="ipsType_break ipsContained"><span>Adult Work Enterprises - Pornography Career</span></span>
+            <span class="ipsType_large ipsType_light">3.2.0</span>
+          </h1>
+          <div>By <a href="/profile/1-jughandle">JughandleJones</a></div>
+          <p>Requires XML Injector <strong>Version</strong> 1.5.0 and AWE-Core 1.2.1.zip</p>
+          <h2>What's New in Version 3.2.0</h2>
+          <time datetime="2026-09-29T12:00:00Z" title="Sep 29">Sep 29</time>
+        </body>
+      </html>
+    `;
+    const aweMeta = parseLoversLabHtml(aweHtml, aweUrl);
+    expect(aweMeta.version).toBe('3.2.0');
+    expect(aweMeta.author).toBe('JughandleJones');
+
+    // Execute live BROWSER_PAGE_INSPECT_SCRIPT against simulated LoversLab DOM with both zips & body "Version 1.5.0"
+    const mockWin = { location: { href: aweUrl, hostname: 'www.loverslab.com' } };
+    const mockDocWithBadge = {
+      title: 'Adult Work Enterprises - Pornography Career - LoversLab',
+      body: {
+        innerText:
+          'Adult Work Enterprises - Pornography Career 3.2.0\nRequires Dependency Version 1.5.0\nDownload your files\nAWE-Core 1.2.1.zip\nAWE-ActorAndProducerCareers 3.2.0.zip',
+      },
+      querySelector: (sel: string) => {
+        if (sel.includes('ipsType_light')) return { innerText: '3.2.0', textContent: '3.2.0' };
+        if (sel === 'h1.ipsType_pageTitle' || sel === 'h1') {
+          return { innerText: 'Adult Work Enterprises - Pornography Career 3.2.0' };
+        }
+        return null;
+      },
+      querySelectorAll: (sel: string) => {
+        if (sel.includes('attachment') || sel.includes('ipsDataItem_title')) {
+          return [
+            { innerText: 'AWE-Core 1.2.1.zip', textContent: 'AWE-Core 1.2.1.zip' },
+            {
+              innerText: 'AWE-ActorAndProducerCareers 3.2.0.zip',
+              textContent: 'AWE-ActorAndProducerCareers 3.2.0.zip',
+            },
+          ];
+        }
+        return [];
+      },
+    };
+    const inspected = new Function(
+      'window',
+      'document',
+      `return ${BROWSER_PAGE_INSPECT_SCRIPT};`
+    )(mockWin, mockDocWithBadge) as { site: string; version: string };
+    expect(inspected.site).toBe('loverslab');
+    expect(inspected.version).toBe('3.2.0');
+
+    // Even if no badge & no version in title, multi-file modal picks highest version (3.2.0 > 1.2.1)
+    const mockDocMultiFileOnly = {
+      ...mockDocWithBadge,
+      body: {
+        innerText:
+          'Adult Work Enterprises\nDownload your files\nAWE-Core 1.2.1.zip\nAWE-ActorAndProducerCareers 3.2.0.zip',
+      },
+      querySelector: (sel: string) => {
+        if (sel === 'h1.ipsType_pageTitle' || sel === 'h1') {
+          return { innerText: 'Adult Work Enterprises' };
+        }
+        return null;
+      },
+    };
+    const inspectedMulti = new Function(
+      'window',
+      'document',
+      `return ${BROWSER_PAGE_INSPECT_SCRIPT};`
+    )(mockWin, mockDocMultiFileOnly) as { version: string };
+    expect(inspectedMulti.version).toBe('3.2.0');
   });
 
   it('auto-classifies mods by DBPF resources and persists manual category overrides across toggles & rescans', () => {
