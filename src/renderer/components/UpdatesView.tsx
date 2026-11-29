@@ -719,6 +719,14 @@ export const UpdatesView: React.FC<UpdatesViewProps> = ({
                         >
                           {siteInfo.label}
                         </span>
+                        {mod.sourceFilePattern && (
+                          <span
+                            title={`Tracks the specific download matching "${mod.sourceFilePattern}" on this multi-file page`}
+                            className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-sky-500/10 text-sky-300 border border-sky-500/30"
+                          >
+                            File: {mod.sourceFilePattern}
+                          </span>
+                        )}
                         {mod.sourceSite === 'curseforge' &&
                           mod.directDownloadStatus === 'allowed' && (
                             <span

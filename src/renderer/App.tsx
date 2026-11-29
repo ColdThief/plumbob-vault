@@ -719,6 +719,7 @@ export default function App() {
         sourceSite: input.sourceSite,
         sourceUrl: input.sourceUrl,
         sourceExternalId: input.sourceExternalId ?? null,
+        sourceFilePattern: input.sourceFilePattern ?? null,
         installedVersion: input.installedVersion ?? null,
         directDownloadStatus: input.directDownloadStatus ?? 'unknown',
         notes: input.notes ?? '',

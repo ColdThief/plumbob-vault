@@ -61,7 +61,7 @@ import {
   testCurseForgeApiConnection,
 } from './curseforge-matcher';
 import {
-  applyMetadataToMod,
+  applyBrowserMetadataToMatchingMods,
   BROWSER_PAGE_INSPECT_SCRIPT,
   checkTrackedModUpdate,
   probeModSourceUrl,
@@ -71,6 +71,7 @@ import {
   doesPageMetaMatchArchive,
   normalizeModSourceUrl,
   parseModFileName,
+  pickBestTrackedModForDownload,
 } from '../shared/normalize';
 import { ThumbnailService } from './thumbnails';
 
@@ -150,17 +151,32 @@ function setupBrowserSession(): void {
     const urlChain = item.getURLChain();
     const downloadOriginUrl = normalizeModSourceUrl(urlChain[0] || item.getURL());
 
-    // Resolve target tracked mod: prefer explicit dropdown selection; otherwise safely
-    // auto-link if this exact page URL is already tracked AND the downloaded filename
-    // matches that tracked mod (avoiding accidental overwrites when downloading external
-    // required CC/dependencies like SimFileShare links from an animation page).
+    // Resolve target tracked mod:
+    // - If 2+ tracked mods share this exact page URL (e.g. AWE-Core + AWE-Careers on the same
+    //   LoversLab/Patreon page), match the downloaded filename against their sourceFilePattern
+    //   and owned filenames so each file routes to its own tracked mod!
+    // - Otherwise prefer explicit dropdown selection or single-URL safe match.
     let linkedTrackedModId = activeBrowserTrackedModId;
-    if (linkedTrackedModId == null && sourcePageUrl) {
+    if (sourcePageUrl) {
       const pageKey = canonicalSourceUrlKey(sourcePageUrl);
       const urlMatches = db
         .listTrackedMods()
         .filter((m) => m.sourceUrl && canonicalSourceUrlKey(m.sourceUrl) === pageKey);
-      if (urlMatches.length === 1) {
+
+      if (urlMatches.length >= 2) {
+        const bestId = pickBestTrackedModForDownload(
+          safeName,
+          urlMatches.map((m) => ({
+            id: m.id,
+            name: m.name,
+            sourceFilePattern: m.sourceFilePattern,
+            ownedFileNames: db.listFilesForTrackedMod(m.id).map((f) => f.fileName),
+          }))
+        );
+        if (bestId != null) {
+          linkedTrackedModId = bestId;
+        }
+      } else if (linkedTrackedModId == null && urlMatches.length === 1) {
         const candidate = urlMatches[0];
         const parsedDirect = parseModFileName(safeName);
         if (parsedDirect) {
@@ -642,11 +658,8 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle(
     'updates:apply-browser-check',
-    (_e, trackedModId: number, meta: BrowserPageMetadata) => {
-      const mod = db.getTrackedMod(trackedModId);
-      if (!mod) throw new Error(`Tracked mod ${trackedModId} not found`);
-      return applyMetadataToMod(db, mod, meta);
-    }
+    (_e, trackedModId: number, meta: BrowserPageMetadata) =>
+      applyBrowserMetadataToMatchingMods(db, trackedModId, meta)
   );
 
   ipcMain.handle(

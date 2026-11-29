@@ -1,4 +1,4 @@
-import type { ModFileType, SourceSite } from './types';
+import type { ModFileType, RemoteFileCandidate, SourceSite } from './types';
 
 export interface ParsedModFileName {
   fileType: ModFileType;
@@ -610,4 +610,144 @@ export function isVersionDifferent(
 
   const norm = (v: string) => v.trim().toLowerCase().replace(/^v/, '');
   return norm(installed) !== norm(remote);
+}
+
+/**
+ * Normalize a filename or pattern for separator-insensitive multi-file matching
+ * ("AWE-Core 1.2.1.zip" -> "awe core 1 2 1", "AWE_Core" -> "awe core").
+ */
+export function normalizeFileMatchText(raw: string): string {
+  return raw
+    .replace(/\.(zip|rar|7z|package|ts4script)(OFF)?$/gi, '')
+    .replace(/([a-z])([A-Z])/g, '$1 $2')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Score how well a remote/downloaded filename (e.g. "AWE-Core 1.2.1.zip") matches a specific
+ * tracked mod on a shared multi-file page.
+ * Returns -1 when an explicit `sourceFilePattern` is configured and does NOT match.
+ */
+export function scoreFileNameForTrackedMod(
+  fileName: string,
+  target: {
+    name: string;
+    sourceFilePattern?: string | null;
+    ownedFileNames?: string[];
+  }
+): number {
+  const normFile = normalizeFileMatchText(fileName);
+  const fileTokens = new Set(extractMeaningfulTokens(fileName));
+
+  const pattern = (target.sourceFilePattern ?? '').trim();
+  if (pattern) {
+    const normPattern = normalizeFileMatchText(pattern);
+    if (!normPattern) return 0;
+    if (normFile.includes(normPattern) || fileName.toLowerCase().includes(pattern.toLowerCase())) {
+      return 1000 + normPattern.length;
+    }
+    const patTokens = extractMeaningfulTokens(pattern);
+    if (patTokens.length > 0 && patTokens.every((t) => fileTokens.has(t))) {
+      return 700 + patTokens.length * 50;
+    }
+    return -1;
+  }
+
+  // Automatic scoring from owned local filenames + tracked mod name
+  let score = 0;
+  const ownedNames = target.ownedFileNames ?? [];
+  const ownedTokenSet = new Set<string>();
+
+  for (const owned of ownedNames) {
+    const normOwned = normalizeFileMatchText(owned);
+    if (normOwned.length >= 4 && (normFile.includes(normOwned) || normOwned.includes(normFile))) {
+      score = Math.max(score, 250 + Math.min(normOwned.length, normFile.length));
+    }
+    for (const t of extractMeaningfulTokens(owned)) {
+      ownedTokenSet.add(t);
+    }
+  }
+
+  for (const t of fileTokens) {
+    if (ownedTokenSet.has(t)) {
+      score += 30;
+    }
+  }
+
+  const nameTokens = new Set(extractMeaningfulTokens(target.name));
+  for (const t of fileTokens) {
+    if (nameTokens.has(t)) {
+      score += 20;
+    }
+  }
+
+  return score;
+}
+
+/**
+ * Pick the best matching individual download entry from a multi-file page for a given tracked mod.
+ */
+export function pickBestRemoteFileForMod(
+  remoteFiles: RemoteFileCandidate[],
+  target: {
+    name: string;
+    sourceFilePattern?: string | null;
+    ownedFileNames?: string[];
+  },
+  isSharedUrl: boolean
+): RemoteFileCandidate | null {
+  if (remoteFiles.length === 0) return null;
+
+  const hasExplicitPattern = Boolean(target.sourceFilePattern?.trim());
+  const scored = remoteFiles
+    .map((rf) => ({ rf, score: scoreFileNameForTrackedMod(rf.fileName, target) }))
+    .filter((x) => x.score > 0)
+    .sort((a, b) => b.score - a.score);
+
+  if (hasExplicitPattern) {
+    return scored.length > 0 ? scored[0].rf : null;
+  }
+
+  if (remoteFiles.length === 1) {
+    return remoteFiles[0];
+  }
+
+  if (scored.length === 0) return null;
+
+  // Require a clear winner when multiple files exist on a shared page
+  if (isSharedUrl && scored.length > 1 && scored[0].score === scored[1].score) {
+    return null;
+  }
+
+  return scored[0].rf;
+}
+
+/**
+ * Pick the best matching tracked mod from multiple mods sharing the same source page URL
+ * when the user clicks Download on a specific archive/package filename.
+ */
+export function pickBestTrackedModForDownload(
+  fileName: string,
+  candidates: Array<{
+    id: number;
+    name: string;
+    sourceFilePattern?: string | null;
+    ownedFileNames: string[];
+  }>
+): number | null {
+  if (candidates.length === 0) return null;
+
+  const scored = candidates
+    .map((c) => ({ id: c.id, score: scoreFileNameForTrackedMod(fileName, c) }))
+    .filter((x) => x.score > 0)
+    .sort((a, b) => b.score - a.score);
+
+  if (scored.length === 0) return null;
+  if (scored.length > 1 && scored[0].score === scored[1].score) {
+    return null;
+  }
+  return scored[0].id;
 }

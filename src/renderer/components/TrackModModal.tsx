@@ -141,6 +141,9 @@ export const TrackModModal: React.FC<TrackModModalProps> = ({
   const [sourceExternalId, setSourceExternalId] = useState<string | null>(
     editing?.sourceExternalId ?? null
   );
+  const [sourceFilePattern, setSourceFilePattern] = useState(
+    editing?.sourceFilePattern ?? ''
+  );
   const [directDownloadStatus, setDirectDownloadStatus] = useState<DirectDownloadStatus>(
     editing?.directDownloadStatus ?? 'unknown'
   );
@@ -407,7 +410,8 @@ export const TrackModModal: React.FC<TrackModModalProps> = ({
         editing &&
           (canonicalSourceUrlKey(cleanUrl) !== canonicalSourceUrlKey(editing.sourceUrl) ||
             sourceSite !== editing.sourceSite ||
-            sourceExternalId !== editing.sourceExternalId)
+            sourceExternalId !== editing.sourceExternalId ||
+            (sourceFilePattern.trim() || null) !== (editing.sourceFilePattern ?? null))
       );
 
       const originalFileIds = editing
@@ -425,6 +429,7 @@ export const TrackModModal: React.FC<TrackModModalProps> = ({
           sourceSite,
           sourceUrl: cleanUrl,
           sourceExternalId,
+          sourceFilePattern: sourceFilePattern.trim() || null,
           installedVersion: installedVersion.trim() || null,
           remoteVersion,
           remoteUpdatedAt,
@@ -839,6 +844,55 @@ export const TrackModModal: React.FC<TrackModModalProps> = ({
                     />
                   </div>
                 </div>
+
+                {/* Optional Per-File Download Matcher for Multi-File Pages (LoversLab, Patreon, GitHub) */}
+                {sourceSite !== 'curseforge' && (
+                  <div className="space-y-1.5 pt-0.5">
+                    <label className="block text-slate-400">
+                      Target Download Filename Pattern{' '}
+                      <span className="text-[10px] text-slate-500 font-normal">
+                        (optional — for pages with multiple zips like Core + Career)
+                      </span>
+                    </label>
+                    <input
+                      value={sourceFilePattern}
+                      onChange={(e) => setSourceFilePattern(e.target.value)}
+                      placeholder="e.g. AWE-Core or AWE-ActorAndProducerCareers"
+                      className="w-full px-2.5 py-1.5 rounded-md bg-slate-900 border border-slate-700 text-slate-100 font-mono text-[11px]"
+                    />
+                    {((probeResult?.remoteFiles && probeResult.remoteFiles.length > 0) ||
+                      (prefillFromBrowser?.remoteFiles &&
+                        prefillFromBrowser.remoteFiles.length > 0)) && (
+                      <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
+                        <span className="text-[10px] text-slate-500">Detected files:</span>
+                        {(
+                          probeResult?.remoteFiles ??
+                          prefillFromBrowser?.remoteFiles ??
+                          []
+                        ).map((rf) => {
+                          const stem = rf.fileName
+                            .replace(/\.(zip|rar|7z|package|ts4script)$/i, '')
+                            .replace(/[\s._-]+(?:v?\d+(?:\.\d+)*[a-z]?|\d{2,4}[-_./]\d{1,2}[-_./]\d{2,4})$/i, '')
+                            .trim();
+                          return (
+                            <button
+                              key={rf.fileName}
+                              type="button"
+                              onClick={() => {
+                                setSourceFilePattern(stem || rf.fileName);
+                                if (rf.version) setRemoteVersion(rf.version);
+                              }}
+                              className="px-2 py-0.5 rounded-full bg-slate-800 hover:bg-sky-500/20 border border-slate-700 hover:border-sky-500/40 text-[10px] font-mono text-slate-300 hover:text-sky-200 cursor-pointer"
+                              title={`Track specifically "${rf.fileName}"${rf.version ? ` (${rf.version})` : ''}`}
+                            >
+                              {rf.fileName}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
 
               {/* Local Folder & Linked Files Panel */}

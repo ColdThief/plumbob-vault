@@ -8,6 +8,17 @@ Versioning convention:
 
 ---
 
+## [0.6.3] - 2026-11-28
+
+### Added
+- **Multi-File Shared Page Tracking (LoversLab, Patreon, GitHub):**
+  - Multiple tracked mods can now share the exact same mod page URL (for example, `AWE-Core 1.2.1.zip` and `AWE-ActorAndProducerCareers 3.2.0.zip` on the same LoversLab page) while tracking and checking their own individual download files.
+  - Added optional **Target Download Filename Pattern** (`sourceFilePattern`) in **Assign / Fix Match** (`TrackModModal`) with clickable quick-fill chips for detected download files and a `File: <pattern>` badge on **Tracked Updates** cards.
+  - Background checks for multi-file / shared-URL LoversLab mods also inspect `?do=download` via the signed-in `persist:mod-browser` session, while **Read Version from Page** updates every sibling tracked mod on the same page in one click once the file list is visible (and refuses to overwrite a pattern-matched mod with the wrong version if the file list isn't open yet).
+  - Smart In-App Browser `will-download` auto-routing matches each downloaded archive against `sourceFilePattern` and owned local filenames so clicking **Download** on either zip targets the right tracked mod automatically.
+
+---
+
 ## [0.6.2] - 2026-11-28
 
 ### Fixed

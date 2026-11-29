@@ -53,6 +53,7 @@ export interface TrackedModRecord {
   sourceSite: SourceSite;
   sourceUrl: string;
   sourceExternalId: string | null;
+  sourceFilePattern?: string | null;
   installedVersion: string | null;
   remoteVersion: string | null;
   remoteUpdatedAt: string | null;
@@ -361,6 +362,12 @@ export interface CurseForgeSearchItem {
   directDownloadStatus: DirectDownloadStatus;
 }
 
+export interface RemoteFileCandidate {
+  fileName: string;
+  version: string | null;
+  updatedAt?: string | null;
+}
+
 export interface UrlProbeResult {
   ok: boolean;
   canonicalUrl: string;
@@ -370,6 +377,7 @@ export interface UrlProbeResult {
   author: string | null;
   version: string | null;
   updatedAt: string | null;
+  remoteFiles?: RemoteFileCandidate[];
   directDownloadStatus: DirectDownloadStatus;
   requiresBrowser: boolean;
   message: string;
@@ -445,6 +453,7 @@ export interface BrowserPageMetadata {
   version: string | null;
   updatedAt: string | null;
   sourceExternalId?: string | null;
+  remoteFiles?: RemoteFileCandidate[];
   isAuthOrChallengePage: boolean;
 }
 
@@ -475,6 +484,7 @@ export interface TrackModInput {
   sourceSite: SourceSite;
   sourceUrl: string;
   sourceExternalId?: string | null;
+  sourceFilePattern?: string | null;
   installedVersion?: string | null;
   remoteVersion?: string | null;
   remoteUpdatedAt?: string | null;

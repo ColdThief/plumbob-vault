@@ -12,10 +12,14 @@ import {
 import { generateSandboxEnvironment } from '../src/main/sandbox';
 import { cleanEmptyFoldersOnDisk, fixDepthIssueOnDisk, runHealthScan } from '../src/main/health';
 import {
+  applyBrowserMetadataToMatchingMods,
   BROWSER_PAGE_INSPECT_SCRIPT,
+  checkTrackedModUpdate,
+  parseLoversLabDownloadFilesHtml,
   parseLoversLabHtml,
   parseWickedCcHtml,
 } from '../src/main/adapters';
+import { pickBestTrackedModForDownload } from '../src/shared/normalize';
 import { scanModsDirectory, toggleModFileOnDisk } from '../src/main/scanner';
 import { ThumbnailService } from '../src/main/thumbnails';
 
@@ -221,8 +225,143 @@ describe('DBPF Thumbnails, Categories, Health Tools, and Site Parsers', () => {
       'window',
       'document',
       `return ${BROWSER_PAGE_INSPECT_SCRIPT};`
-    )(mockWin, mockDocMultiFileOnly) as { version: string };
+    )(mockWin, mockDocMultiFileOnly) as { version: string; remoteFiles?: Array<{ fileName: string; version: string | null }> };
     expect(inspectedMulti.version).toBe('3.2.0');
+    expect(inspectedMulti.remoteFiles?.map((f) => f.fileName)).toEqual([
+      'AWE-Core 1.2.1.zip',
+      'AWE-ActorAndProducerCareers 3.2.0.zip',
+    ]);
+  });
+
+  it('tracks multiple individual downloads sharing the same LoversLab page URL (e.g. AWE Core + Career)', async () => {
+    const aweUrl = 'https://www.loverslab.com/files/file/22222-adult-work-enterprises/';
+    const mainHtml = `
+      <html>
+        <head><title>Adult Work Enterprises - Pornography Career - LoversLab</title></head>
+        <body>
+          <h1 class="ipsType_pageTitle">
+            <span>Adult Work Enterprises - Pornography Career</span>
+            <span class="ipsType_light">3.2.0</span>
+          </h1>
+          <div>By <a href="/profile/1-jughandle">JughandleJones</a></div>
+        </body>
+      </html>
+    `;
+    const downloadListHtml = `
+      <div class="ipsDialog">
+        <h3>Download your files</h3>
+        <div class="ipsDataItem"><h4>AWE-Core 1.2.1.zip</h4><span>8.51 kB / June 14</span></div>
+        <div class="ipsDataItem"><h4>AWE-ActorAndProducerCareers 3.2.0.zip</h4><span>4 MB / September 29</span></div>
+      </div>
+    `;
+
+    // 1. Parse ?do=download HTML into distinct RemoteFileCandidate entries
+    const dlFiles = parseLoversLabDownloadFilesHtml(downloadListHtml);
+    expect(dlFiles).toEqual([
+      { fileName: 'AWE-Core 1.2.1.zip', version: '1.2.1' },
+      { fileName: 'AWE-ActorAndProducerCareers 3.2.0.zip', version: '3.2.0' },
+    ]);
+
+    // 2. Create two tracked mods pointing to the exact same LoversLab page
+    const coreMod = db.createTrackedMod({
+      name: 'AWE - Core',
+      author: 'JughandleJones',
+      installRelDir: 'awe',
+      ownershipMode: 'manifest',
+      sourceSite: 'loverslab',
+      sourceUrl: aweUrl,
+      sourceFilePattern: 'AWE-Core',
+      installedVersion: '1.2.0',
+    });
+    const careerMod = db.createTrackedMod({
+      name: 'Adult Work Enterprises - Pornography Career',
+      author: 'JughandleJones',
+      installRelDir: 'awe',
+      ownershipMode: 'manifest',
+      sourceSite: 'loverslab',
+      sourceUrl: aweUrl,
+      sourceFilePattern: 'AWE-ActorAndProducerCareers',
+      installedVersion: '3.2.0',
+    });
+
+    // 3. Background check fetches both main page & ?do=download and checks each mod against its own zip!
+    const mockSessionFetch = (async (input: string | URL | Request) => {
+      const u = String(input);
+      if (u.includes('do=download')) {
+        return new Response(downloadListHtml, { status: 200 });
+      }
+      return new Response(mainHtml, { status: 200 });
+    }) as typeof fetch;
+
+    const coreCheck = await checkTrackedModUpdate(db, coreMod.id, mockSessionFetch);
+    expect(coreCheck.status).toBe('update_available');
+    expect(coreCheck.remoteVersion).toBe('1.2.1');
+    expect(coreCheck.message).toContain('AWE-Core 1.2.1.zip');
+
+    const careerCheck = await checkTrackedModUpdate(db, careerMod.id, mockSessionFetch);
+    expect(careerCheck.status).toBe('up_to_date');
+    expect(careerCheck.remoteVersion).toBe('3.2.0');
+    expect(careerCheck.message).toContain('AWE-ActorAndProducerCareers 3.2.0.zip');
+
+    // 4. If user clicks "Read Version from Page" without opening the download modal yet,
+    //    AWE-Core MUST NOT be overwritten with Career's 3.2.0!
+    const noListRes = applyBrowserMetadataToMatchingMods(db, coreMod.id, {
+      url: aweUrl,
+      site: 'loverslab',
+      title: 'Adult Work Enterprises - Pornography Career 3.2.0',
+      author: 'JughandleJones',
+      version: '3.2.0',
+      updatedAt: null,
+      isAuthOrChallengePage: false,
+    });
+    expect(noListRes.status).toBe('needs_browser_check');
+    expect(noListRes.message).toMatch(/Download this file/i);
+
+    // 5. Clicking "Read Version from Page" with the download modal open updates BOTH mods in one shot!
+    const bothRes = applyBrowserMetadataToMatchingMods(db, careerMod.id, {
+      url: aweUrl,
+      site: 'loverslab',
+      title: 'Adult Work Enterprises - Pornography Career 3.2.0',
+      author: 'JughandleJones',
+      version: '3.2.0',
+      updatedAt: null,
+      remoteFiles: dlFiles,
+      isAuthOrChallengePage: false,
+    });
+    expect(bothRes.message).toContain('Checked 2 mods on this page');
+    expect(db.getTrackedMod(coreMod.id)?.remoteVersion).toBe('1.2.1');
+    expect(db.getTrackedMod(careerMod.id)?.remoteVersion).toBe('3.2.0');
+
+    // 6. Smart download auto-routing matches each downloaded zip to its exact tracked mod
+    //    (both with explicit sourceFilePattern AND automatically from owned filenames!)
+    expect(
+      pickBestTrackedModForDownload('AWE-Core 1.2.1.zip', [
+        { id: coreMod.id, name: coreMod.name, sourceFilePattern: 'AWE-Core', ownedFileNames: [] },
+        {
+          id: careerMod.id,
+          name: careerMod.name,
+          sourceFilePattern: 'AWE-ActorAndProducerCareers',
+          ownedFileNames: [],
+        },
+      ])
+    ).toBe(coreMod.id);
+
+    expect(
+      pickBestTrackedModForDownload('AWE-ActorAndProducerCareers 3.2.0.zip', [
+        {
+          id: coreMod.id,
+          name: 'AWE Core',
+          sourceFilePattern: null,
+          ownedFileNames: ['AWE_Core.ts4script'],
+        },
+        {
+          id: careerMod.id,
+          name: 'Pornography Career',
+          sourceFilePattern: null,
+          ownedFileNames: ['AWE_ActorAndProducerCareers.package'],
+        },
+      ])
+    ).toBe(careerMod.id);
   });
 
   it('auto-classifies mods by DBPF resources and persists manual category overrides across toggles & rescans', () => {

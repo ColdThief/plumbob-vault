@@ -92,6 +92,7 @@ export class AppDatabase {
         source_site TEXT NOT NULL DEFAULT 'generic',
         source_url TEXT NOT NULL DEFAULT '',
         source_external_id TEXT,
+        source_file_pattern TEXT,
         installed_version TEXT,
         remote_version TEXT,
         remote_updated_at TEXT,
@@ -202,6 +203,9 @@ export class AppDatabase {
       this.db.run(
         "ALTER TABLE tracked_mods ADD COLUMN direct_download_status TEXT NOT NULL DEFAULT 'unknown'"
       );
+    }
+    if (!trackedCols.has('source_file_pattern')) {
+      this.db.run('ALTER TABLE tracked_mods ADD COLUMN source_file_pattern TEXT');
     }
     // Upgrade any previously saved generic Patreon URLs to first-class 'patreon' source_site
     this.db.run(
@@ -447,6 +451,7 @@ export class AppDatabase {
       sourceSite: (row.source_site as SourceSite) || 'generic',
       sourceUrl: String(row.source_url ?? ''),
       sourceExternalId: row.source_external_id ? String(row.source_external_id) : null,
+      sourceFilePattern: row.source_file_pattern ? String(row.source_file_pattern) : null,
       installedVersion: row.installed_version ? String(row.installed_version) : null,
       remoteVersion: row.remote_version ? String(row.remote_version) : null,
       remoteUpdatedAt: row.remote_updated_at ? String(row.remote_updated_at) : null,
@@ -504,9 +509,9 @@ export class AppDatabase {
       `
       INSERT INTO tracked_mods (
         vault_dir, name, author, install_rel_dir, ownership_mode, source_site, source_url,
-        source_external_id, installed_version, remote_version, remote_updated_at,
+        source_external_id, source_file_pattern, installed_version, remote_version, remote_updated_at,
         direct_download_status, notes
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `,
       [
         vault,
@@ -517,6 +522,7 @@ export class AppDatabase {
         input.sourceSite,
         (input.sourceUrl ?? '').trim(),
         input.sourceExternalId ?? null,
+        input.sourceFilePattern?.trim() || null,
         input.installedVersion ?? null,
         input.remoteVersion ?? null,
         input.remoteUpdatedAt ?? null,
@@ -633,6 +639,7 @@ export class AppDatabase {
       sourceSite: SourceSite;
       sourceUrl: string;
       sourceExternalId: string | null;
+      sourceFilePattern: string | null;
       installedVersion: string | null;
       remoteVersion: string | null;
       remoteUpdatedAt: string | null;
@@ -661,6 +668,9 @@ export class AppDatabase {
     if (patch.sourceSite !== undefined) add('source_site', patch.sourceSite);
     if (patch.sourceUrl !== undefined) add('source_url', patch.sourceUrl);
     if (patch.sourceExternalId !== undefined) add('source_external_id', patch.sourceExternalId);
+    if (patch.sourceFilePattern !== undefined) {
+      add('source_file_pattern', patch.sourceFilePattern?.trim() || null);
+    }
     if (patch.installedVersion !== undefined) add('installed_version', patch.installedVersion);
     if (patch.remoteVersion !== undefined) add('remote_version', patch.remoteVersion);
     if (patch.remoteUpdatedAt !== undefined) add('remote_updated_at', patch.remoteUpdatedAt);
