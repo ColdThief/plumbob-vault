@@ -3,6 +3,9 @@ productName: Plumbob Vault
 copyright: Copyright © 2026 Plumbob Vault
 npmRebuild: false
 asar: true
+compression: maximum
+electronLanguages:
+  - en-US
 
 directories:
   output: release
@@ -39,6 +42,8 @@ win:
   executableName: Plumbob Vault
   files:
     - "!node_modules/7zip-bin/mac/**"
+    - "!node_modules/7zip-bin/win/ia32/**"
+    - "!node_modules/7zip-bin/win/arm64/**"
   target:
     - target: nsis
       arch:

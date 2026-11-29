@@ -45,6 +45,7 @@ jobs:
       - name: Publish Gitea Release with SHA-256 checksums
         env:
           GITEA_SERVER_URL: ${{ github.server_url }}
+          GITEA_INTERNAL_URL: ${{ vars.GITEA_INTERNAL_URL || secrets.GITEA_INTERNAL_URL }}
           GITEA_REPOSITORY: ${{ github.repository }}
           GITEA_SHA: ${{ github.sha }}
           GITEA_TOKEN: ${{ secrets.RELEASE_TOKEN || github.token }}

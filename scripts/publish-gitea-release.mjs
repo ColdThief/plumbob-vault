@@ -90,17 +90,22 @@ async function main() {
   const isDraft = process.env.RELEASE_DRAFT === 'true';
   const targetCommitish = (process.env.GITEA_SHA || '').trim();
 
-  const serverUrl = (process.env.GITEA_SERVER_URL || '').replace(/\/+$/, '');
+  const publicServerUrl = (process.env.GITEA_SERVER_URL || '').replace(/\/+$/, '');
+  const internalServerUrl = (process.env.GITEA_INTERNAL_URL || '').replace(/\/+$/, '');
+  const apiServerUrl = internalServerUrl || publicServerUrl;
   const repoSlug = (process.env.GITEA_REPOSITORY || '').replace(/^\/+|\/+$/g, '');
   const token = (process.env.GITEA_TOKEN || '').trim();
 
-  if (!serverUrl || !repoSlug) {
+  if (!apiServerUrl || !repoSlug) {
     throw new Error('Missing GITEA_SERVER_URL or GITEA_REPOSITORY environment variable.');
   }
   if (!token) {
     throw new Error(
       'Missing GITEA_TOKEN. Ensure Gitea Actions built-in token is available or configure a RELEASE_TOKEN secret in Gitea.'
     );
+  }
+  if (internalServerUrl) {
+    console.log(`Using GITEA_INTERNAL_URL (${internalServerUrl}) for API/asset uploads.`);
   }
 
   const releaseDir = path.join(root, 'release');
@@ -112,11 +117,12 @@ async function main() {
   const changelogPath = path.join(root, 'CHANGELOG.md');
   const changelogText = fs.existsSync(changelogPath) ? fs.readFileSync(changelogPath, 'utf8') : '';
   const extractedNotes = extractChangelogSection(changelogText, version);
+  const linkBaseUrl = publicServerUrl || apiServerUrl;
   const releaseBody =
     extractedNotes ||
-    `Automated Plumbob Vault ${tagName} build.\n\nSee [CHANGELOG.md](${serverUrl}/${repoSlug}/src/branch/main/CHANGELOG.md) for full release notes.`;
+    `Automated Plumbob Vault ${tagName} build.\n\nSee [CHANGELOG.md](${linkBaseUrl}/${repoSlug}/src/branch/main/CHANGELOG.md) for full release notes.`;
 
-  const apiBase = `${serverUrl}/api/v1/repos/${repoSlug}`;
+  const apiBase = `${apiServerUrl}/api/v1/repos/${repoSlug}`;
 
   // 1. Find existing release for this tag or create a new one
   let release = null;
@@ -179,7 +185,12 @@ async function main() {
   );
   if (prevSumsAsset?.browser_download_url) {
     try {
-      const prevRes = await giteaFetch(prevSumsAsset.browser_download_url, token);
+      let sumsUrl = prevSumsAsset.browser_download_url;
+      if (internalServerUrl) {
+        const parsed = new URL(sumsUrl);
+        sumsUrl = `${internalServerUrl}${parsed.pathname}${parsed.search}`;
+      }
+      const prevRes = await giteaFetch(sumsUrl, token);
       if (prevRes.ok) {
         const prevText = await prevRes.text();
         for (const line of prevText.split(/\r?\n/)) {
@@ -235,8 +246,13 @@ async function main() {
       }
     );
     if (!uploadRes.ok) {
+      const bodyText = await uploadRes.text();
+      const hint =
+        uploadRes.status === 413
+          ? '\nHint: HTTP 413 usually means Cloudflare (100 MB upload cap) or a reverse proxy blocked the upload. Set GITEA_INTERNAL_URL (e.g. http://<unraid-ip>:3000) in Gitea Actions Variables/Secrets to upload directly over your LAN.'
+          : '';
       throw new Error(
-        `Failed to upload ${fileName}: HTTP ${uploadRes.status} ${await uploadRes.text()}`
+        `Failed to upload ${fileName}: HTTP ${uploadRes.status} ${bodyText}${hint}`
       );
     }
   }
