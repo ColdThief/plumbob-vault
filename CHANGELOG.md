@@ -8,6 +8,22 @@ Versioning convention:
 
 ---
 
+## [0.7.1] - 2026-11-28
+
+### Added
+- **Automated Gitea Actions CI & Release Workflows (`.gitea/workflows/release.yml`, `.gitea/workflows/ci.yml`, `scripts/publish-gitea-release.mjs`):**
+  - Added `.gitea/workflows/release.yml` to run typecheck, unit tests, production bundle build, and Windows x64 NSIS Installer + Portable `.exe` packaging right on a Linux/Unraid Docker Gitea-Runner using `electronuserland/builder:22-wine` (no Windows VM required).
+  - Triggered automatically when pushing a version tag (`v*`) or manually via **Run workflow** in Gitea Actions.
+  - Added zero-dependency `scripts/publish-gitea-release.mjs` to extract the matching version's notes from `CHANGELOG.md`, generate/merge `SHA256SUMS.txt`, and create/update the Gitea Release idempotently.
+  - Added `.gitea/workflows/ci.yml` to run `typecheck`, `vitest`, and `build` on pushes to `main` and pull requests.
+- **Built-In Plumbob Vault App Update Checker for All Builds (`app-updater.ts`, `AppUpdateModal.tsx`, `SettingsModal.tsx`, `Sidebar.tsx`, `main.ts`, `preload.ts`):**
+  - Checks Gitea Releases (`https://git.trevorstocks.ca/FaroeGames/plumbob-vault` by default) quietly on startup and on demand from **Settings → Plumbob Vault App Updates**.
+  - Works across **all versions and build flavors** (Windows Installer, Windows Portable, macOS Apple Silicon, macOS Intel, and development builds), automatically matching the right installer/DMG asset while also listing every asset in the release.
+  - Supports both public repos (zero config) and private Gitea repos (via an optional masked Personal Access Token in Settings, sent strictly to the configured Gitea origin).
+  - Streams downloads directly into your `Downloads` folder with live progress, automatic **SHA-256 checksum verification** against `SHA256SUMS.txt`, 1-click **Run Installer & Quit** / **Open DMG** / **Show in Downloads**, and **Skip Version** persistence.
+
+---
+
 ## [0.7.0] - 2026-11-28
 
 ### Added

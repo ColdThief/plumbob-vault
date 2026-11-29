@@ -3,6 +3,7 @@ import type {
   AdBlockerStatus,
   ApplyUpdateInput,
   AppSettings,
+  AppUpdateCheckResult,
   BrowserPageMetadata,
   DismissedConflictRecord,
   DownloadEvent,
@@ -33,6 +34,7 @@ import { TrackModModal, type SaveTrackedModOptions } from './components/TrackMod
 import { MoveFilesModal } from './components/MoveFilesModal';
 import { SettingsModal } from './components/SettingsModal';
 import { CurseForgeMatchModal } from './components/CurseForgeMatchModal';
+import { AppUpdateModal } from './components/AppUpdateModal';
 
 interface Toast {
   id: number;
@@ -105,6 +107,8 @@ export default function App() {
   }>({ open: false });
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [cfMatchOpen, setCfMatchOpen] = useState(false);
+  const [appUpdateInfo, setAppUpdateInfo] = useState<AppUpdateCheckResult | null>(null);
+  const [appUpdateModalOpen, setAppUpdateModalOpen] = useState(false);
   const [sandboxArchivesDir, setSandboxArchivesDir] = useState<string | null>(null);
 
   const [toasts, setToasts] = useState<Toast[]>([]);
@@ -180,6 +184,30 @@ export default function App() {
     });
     return unsub;
   }, [pushToast]);
+
+  // Quiet background check for new Plumbob Vault app releases shortly after startup
+  const autoCheckEnabled = settings?.appUpdateAutoCheck ?? false;
+  const appUpdateRepoUrl = settings?.appUpdateRepoUrl ?? '';
+  useEffect(() => {
+    if (!autoCheckEnabled || !appUpdateRepoUrl) return;
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      void window.api
+        .checkAppUpdate()
+        .then((res) => {
+          if (!cancelled && res.status !== 'error') {
+            setAppUpdateInfo(res);
+          }
+        })
+        .catch(() => {
+          // silent fail when offline
+        });
+    }, 2500);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [autoCheckEnabled, appUpdateRepoUrl]);
 
   // Subscribe to intercepted downloads from the persistent in-app browser
   useEffect(() => {
@@ -835,6 +863,14 @@ export default function App() {
         activeDownloadsCount={activeDownloadsCount}
         activeTroubleshootRound={troubleshootSession?.roundNumber ?? null}
         profilesCount={profiles.length}
+        availableAppUpdate={
+          appUpdateInfo?.status === 'update_available' &&
+          appUpdateInfo.latestVersion &&
+          appUpdateInfo.latestVersion !== settings.appUpdateSkippedVersion
+            ? appUpdateInfo
+            : null
+        }
+        onOpenAppUpdate={() => setAppUpdateModalOpen(true)}
         onRescan={() => void refreshAll()}
         onOpenSettings={() => setSettingsOpen(true)}
         onOpenModsFolder={() => void window.api.openInExplorer()}
@@ -1196,6 +1232,12 @@ export default function App() {
       {settingsOpen && (
         <SettingsModal
           settings={settings}
+          lastAppUpdateCheck={appUpdateInfo}
+          onAppUpdateChecked={(res) => setAppUpdateInfo(res)}
+          onOpenAppUpdateModal={(res) => {
+            setAppUpdateInfo(res);
+            setAppUpdateModalOpen(true);
+          }}
           onSave={async (partial) => {
             const dirChanged =
               partial.modsDir !== undefined && partial.modsDir !== settings.modsDir;
@@ -1230,6 +1272,18 @@ export default function App() {
             await refreshAll();
           }}
           onClose={() => setSettingsOpen(false)}
+        />
+      )}
+
+      {appUpdateModalOpen && appUpdateInfo && (
+        <AppUpdateModal
+          update={appUpdateInfo}
+          onSkipVersion={async (ver) => {
+            const updated = await window.api.updateSettings({ appUpdateSkippedVersion: ver });
+            setSettings(updated);
+            pushToast(`Skipped Plumbob Vault v${ver} notification`, 'info');
+          }}
+          onClose={() => setAppUpdateModalOpen(false)}
         />
       )}
     </div>

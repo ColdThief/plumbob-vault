@@ -95,6 +95,16 @@ Outputs in `release/`: `Plumbob-Vault-<version>-arm64.dmg`, `Plumbob-Vault-<vers
 
 > **Note:** Unsigned local builds may trigger Windows SmartScreen ("More info → Run anyway") or macOS Gatekeeper (right-click → Open) until signed with a code-signing certificate.
 
+### Automated Builds on Gitea Actions (Unraid `Gitea-Runner`)
+
+Two workflows are included in [`.gitea/workflows/`](./.gitea/workflows/):
+- **`ci.yml`** — runs `typecheck`, `vitest`, and `build` on pushes to `main` and pull requests.
+- **`release.yml`** — runs on any `v*` tag push (e.g. `v0.7.1`) or manually from **Actions → Release Build & Publish → Run workflow**. It runs inside `electronuserland/builder:22-wine` on your existing Linux/Unraid Docker Gitea-Runner (no Windows VM needed), builds both `Plumbob-Vault-Setup-<version>.exe` and `Plumbob-Vault-Portable-<version>.exe`, generates `SHA256SUMS.txt`, extracts the matching release notes from `CHANGELOG.md`, and publishes them straight to **Gitea Releases**.
+
+If your Gitea instance restricts the default Actions token from creating releases, add a Personal Access Token (with `write:repository` permission) as a repository secret named `RELEASE_TOKEN` in Gitea (**Repository Settings → Actions → Secrets**).
+
+Plumbob Vault also includes a built-in **App Update Checker** (**Settings → Plumbob Vault App Updates**) that checks your Gitea Releases across all build types (Windows Installer, Windows Portable, and macOS), verifies `SHA256SUMS.txt` automatically, and lets you download and run updates in one click.
+
 ## Safe First-Run Sandbox
 
 On first launch (or anytime via **Settings → Generate Fresh Sandbox**), Plumbob Vault can generate an isolated `Sandbox_Mods/` folder plus `SampleUpdateArchives/` so you can safely test `.packageOFF` preservation, updates, and 1-click rollbacks before connecting your real `Documents/Electronic Arts/The Sims 4/Mods` folder.

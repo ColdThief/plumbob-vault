@@ -1,0 +1,31 @@
+name: CI Typecheck & Tests
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+jobs:
+  verify:
+    name: Typecheck, Unit Tests & Bundle Build
+    runs-on: ubuntu-latest
+    container:
+      image: node:22-bookworm
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          npm ci --ignore-scripts
+          chmod +x node_modules/7zip-bin/linux/x64/7za || true
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Run unit tests
+        run: npm test
+
+      - name: Verify production bundle build
+        run: npm run build

@@ -14,7 +14,9 @@ import {
 import type {
   AdBlockerStatus,
   ApplyUpdateInput,
+  AppReleaseAsset,
   AppSettings,
+  AppUpdateDownloadProgress,
   BrowserNoticeEvent,
   BrowserPageMetadata,
   CurseForgeMatchCandidate,
@@ -75,6 +77,7 @@ import {
   pickBestTrackedModForDownload,
 } from '../shared/normalize';
 import { ThumbnailService } from './thumbnails';
+import { checkForAppUpdates, downloadAppUpdateAsset } from './app-updater';
 
 const BROWSER_PARTITION = 'persist:mod-browser';
 
@@ -109,6 +112,12 @@ function sendBrowserNotice(message: string, tone: BrowserNoticeEvent['tone'] = '
 function sendScanProgress(evt: ScanProgressEvent): void {
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send('scan:progress', evt);
+  }
+}
+
+function sendAppUpdateProgress(evt: AppUpdateDownloadProgress): void {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('appUpdate:progress', evt);
   }
 }
 
@@ -827,6 +836,71 @@ function registerIpcHandlers(): void {
     (_e, mode: 'restore_all' | 'keep_culprit_off') =>
       finishTroubleshootSessionOnDisk(db, requireModsDir(), mode)
   );
+
+  // App self-update checker (Gitea Releases — works for all platforms & build flavors)
+  ipcMain.handle(
+    'appUpdate:check',
+    (_e, overrides?: { repoUrl?: string; token?: string }) => {
+      const settings = db.getSettings();
+      return checkForAppUpdates({
+        repoUrl: overrides?.repoUrl !== undefined ? overrides.repoUrl : settings.appUpdateRepoUrl,
+        token: overrides?.token !== undefined ? overrides.token : settings.appUpdateToken,
+        isPackaged: app.isPackaged,
+      });
+    }
+  );
+
+  ipcMain.handle('appUpdate:download', (_e, asset: AppReleaseAsset) => {
+    const settings = db.getSettings();
+    return downloadAppUpdateAsset(asset, {
+      targetDir: app.getPath('downloads'),
+      repoUrl: settings.appUpdateRepoUrl,
+      token: settings.appUpdateToken,
+      onProgress: (evt) => sendAppUpdateProgress(evt),
+    });
+  });
+
+  ipcMain.handle(
+    'appUpdate:install',
+    async (_e, input: { savedPath: string; quitApp: boolean }) => {
+      const downloadsDir = path.resolve(app.getPath('downloads'));
+      const resolved = path.resolve(input.savedPath || '');
+      if (
+        !resolved.startsWith(downloadsDir + path.sep) ||
+        !fs.existsSync(resolved)
+      ) {
+        return { ok: false, error: 'Downloaded update file was not found in Downloads.' };
+      }
+      const openErr = await shell.openPath(resolved);
+      if (openErr) {
+        return { ok: false, error: openErr };
+      }
+      if (input.quitApp) {
+        setTimeout(() => {
+          app.quit();
+        }, 650);
+      }
+      return { ok: true };
+    }
+  );
+
+  ipcMain.handle('appUpdate:reveal', (_e, savedPath: string) => {
+    const resolved = path.resolve(savedPath || '');
+    if (fs.existsSync(resolved)) {
+      shell.showItemInFolder(resolved);
+    }
+  });
+
+  ipcMain.handle('shell:open-external', async (_e, rawUrl: string) => {
+    try {
+      const u = new URL(rawUrl);
+      if (u.protocol === 'http:' || u.protocol === 'https:') {
+        await shell.openExternal(u.toString());
+      }
+    } catch {
+      // ignore invalid URLs
+    }
+  });
 }
 
 function resolveWindowIconPath(): string | undefined {

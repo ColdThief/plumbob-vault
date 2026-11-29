@@ -2,7 +2,9 @@ import { contextBridge, ipcRenderer } from 'electron';
 import type {
   AdBlockerStatus,
   ApplyUpdateInput,
+  AppReleaseAsset,
   AppSettings,
+  AppUpdateDownloadProgress,
   BrowserNoticeEvent,
   BrowserPageMetadata,
   CurseForgeMatchCandidate,
@@ -170,6 +172,29 @@ const api: ElectronAPI = {
   undoTroubleshootStep: () => ipcRenderer.invoke('troubleshoot:undo'),
   finishTroubleshootSession: (mode: 'restore_all' | 'keep_culprit_off') =>
     ipcRenderer.invoke('troubleshoot:finish', mode),
+
+  // App self-update checker
+  checkAppUpdate: (overrides?: { repoUrl?: string; token?: string }) =>
+    ipcRenderer.invoke('appUpdate:check', overrides),
+  downloadAppUpdate: (asset: AppReleaseAsset) =>
+    ipcRenderer.invoke('appUpdate:download', asset),
+  installAppUpdate: (input: { savedPath: string; quitApp: boolean }) =>
+    ipcRenderer.invoke('appUpdate:install', input),
+  revealAppUpdateFile: (savedPath: string) =>
+    ipcRenderer.invoke('appUpdate:reveal', savedPath),
+  openExternalUrl: (url: string) => ipcRenderer.invoke('shell:open-external', url),
+  onAppUpdateProgress: (callback: (evt: AppUpdateDownloadProgress) => void) => {
+    const listener = (
+      _event: Electron.IpcRendererEvent,
+      payload: AppUpdateDownloadProgress
+    ) => {
+      callback(payload);
+    };
+    ipcRenderer.on('appUpdate:progress', listener);
+    return () => {
+      ipcRenderer.removeListener('appUpdate:progress', listener);
+    };
+  },
 };
 
 contextBridge.exposeInMainWorld('api', api);

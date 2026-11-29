@@ -409,6 +409,11 @@ export class AppDatabase {
       autoFlattenArchives: map.get('autoFlattenArchives') !== 'false',
       sandboxMode: map.get('sandboxMode') === 'true',
       adBlockerEnabled: map.get('adBlockerEnabled') !== 'false',
+      appUpdateRepoUrl:
+        map.get('appUpdateRepoUrl') || 'https://git.trevorstocks.ca/FaroeGames/plumbob-vault',
+      appUpdateToken: map.get('appUpdateToken') || '',
+      appUpdateAutoCheck: map.get('appUpdateAutoCheck') !== 'false',
+      appUpdateSkippedVersion: map.get('appUpdateSkippedVersion') || null,
     };
   }
 
@@ -430,6 +435,18 @@ export class AppDatabase {
     }
     if (partial.adBlockerEnabled !== undefined) {
       entries.push(['adBlockerEnabled', String(partial.adBlockerEnabled)]);
+    }
+    if (partial.appUpdateRepoUrl !== undefined) {
+      entries.push(['appUpdateRepoUrl', partial.appUpdateRepoUrl.trim()]);
+    }
+    if (partial.appUpdateToken !== undefined) {
+      entries.push(['appUpdateToken', partial.appUpdateToken.trim()]);
+    }
+    if (partial.appUpdateAutoCheck !== undefined) {
+      entries.push(['appUpdateAutoCheck', String(partial.appUpdateAutoCheck)]);
+    }
+    if (partial.appUpdateSkippedVersion !== undefined) {
+      entries.push(['appUpdateSkippedVersion', partial.appUpdateSkippedVersion ?? '']);
     }
 
     for (const [k, v] of entries) {

@@ -12,9 +12,12 @@ import {
   CheckCircle2,
   XCircle,
   RefreshCw,
+  Download,
+  Sparkles,
 } from 'lucide-react';
 import type {
   AppSettings,
+  AppUpdateCheckResult,
   CurseForgeApiTestResult,
   ModsFolderPreview,
 } from '../../shared/types';
@@ -22,6 +25,9 @@ import { APP_VERSION_LABEL } from '../../shared/version';
 
 interface SettingsModalProps {
   settings: AppSettings;
+  lastAppUpdateCheck?: AppUpdateCheckResult | null;
+  onAppUpdateChecked?: (result: AppUpdateCheckResult) => void;
+  onOpenAppUpdateModal?: (result: AppUpdateCheckResult) => void;
   onSave: (partial: Partial<AppSettings>) => Promise<void>;
   onCreateSandbox: () => Promise<void>;
   onClearBrowserSession: () => Promise<void>;
@@ -38,6 +44,9 @@ function formatBytes(bytes: number): string {
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   settings,
+  lastAppUpdateCheck,
+  onAppUpdateChecked,
+  onOpenAppUpdateModal,
   onSave,
   onCreateSandbox,
   onClearBrowserSession,
@@ -50,6 +59,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [cfTestResult, setCfTestResult] = useState<CurseForgeApiTestResult | null>(null);
   const [autoFlattenArchives, setAutoFlattenArchives] = useState(settings.autoFlattenArchives);
   const [adBlockerEnabled, setAdBlockerEnabled] = useState(settings.adBlockerEnabled);
+  const [appUpdateRepoUrl, setAppUpdateRepoUrl] = useState(settings.appUpdateRepoUrl);
+  const [appUpdateToken, setAppUpdateToken] = useState(settings.appUpdateToken);
+  const [appUpdateAutoCheck, setAppUpdateAutoCheck] = useState(settings.appUpdateAutoCheck);
+  const [checkingAppUpdate, setCheckingAppUpdate] = useState(false);
+  const [appUpdateResult, setAppUpdateResult] = useState<AppUpdateCheckResult | null>(
+    lastAppUpdateCheck ?? null
+  );
   const [detectedRealModsDir, setDetectedRealModsDir] = useState<string | null>(null);
   const [preview, setPreview] = useState<ModsFolderPreview | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
@@ -130,6 +146,38 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
   };
 
+  const handleCheckAppUpdates = async () => {
+    setCheckingAppUpdate(true);
+    try {
+      const res = await window.api.checkAppUpdate({
+        repoUrl: appUpdateRepoUrl.trim(),
+        token: appUpdateToken.trim(),
+      });
+      setAppUpdateResult(res);
+      onAppUpdateChecked?.(res);
+    } catch (err) {
+      setAppUpdateResult({
+        status: 'error',
+        currentVersion: APP_VERSION_LABEL.replace(/^v/i, ''),
+        latestVersion: null,
+        tagName: null,
+        releaseName: null,
+        releaseNotes: null,
+        releaseUrl: null,
+        publishedAt: null,
+        platform: '',
+        arch: '',
+        buildFlavor: 'dev',
+        recommendedAsset: null,
+        allAssets: [],
+        checkedAt: new Date().toISOString(),
+        errorMessage: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setCheckingAppUpdate(false);
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setSaving(true);
@@ -150,6 +198,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         autoFlattenArchives,
         adBlockerEnabled,
         sandboxMode: nextSandboxMode,
+        appUpdateRepoUrl:
+          appUpdateRepoUrl.trim() || 'https://git.trevorstocks.ca/FaroeGames/plumbob-vault',
+        appUpdateToken: appUpdateToken.trim(),
+        appUpdateAutoCheck,
       });
       onClose();
     } finally {
@@ -456,6 +508,109 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               No ads are required for personal tools. Note that individual CurseForge creators can
               opt out of 3rd-party API downloads — those mods automatically open in the In-App
               Browser instead.
+            </p>
+          </div>
+
+          {/* Plumbob Vault App Updates (Gitea Releases) */}
+          <div className="space-y-2.5 p-3.5 rounded-xl bg-slate-950/70 border border-slate-800">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-1.5 text-slate-200 font-semibold">
+                <Download className="w-3.5 h-3.5 text-emerald-400" />
+                <span>Plumbob Vault App Updates</span>
+                <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-slate-800 border border-slate-700 text-slate-400">
+                  {APP_VERSION_LABEL}
+                </span>
+              </div>
+              <button
+                type="button"
+                disabled={checkingAppUpdate}
+                onClick={() => void handleCheckAppUpdates()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-emerald-500/15 hover:bg-emerald-500/25 disabled:opacity-40 border border-emerald-500/35 text-emerald-200 font-medium cursor-pointer shrink-0"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${checkingAppUpdate ? 'animate-spin' : ''}`} />
+                {checkingAppUpdate ? 'Checking...' : 'Check for App Updates'}
+              </button>
+            </div>
+
+            {appUpdateResult && (
+              <div
+                className={`rounded-lg border px-3 py-2.5 text-[11px] flex items-center justify-between gap-2 flex-wrap ${
+                  appUpdateResult.status === 'update_available'
+                    ? 'border-emerald-500/40 bg-emerald-950/30 text-emerald-200'
+                    : appUpdateResult.status === 'up_to_date'
+                      ? 'border-slate-700 bg-slate-900/80 text-slate-300'
+                      : 'border-rose-500/40 bg-rose-950/40 text-rose-200'
+                }`}
+              >
+                <div className="flex items-start gap-2 min-w-0">
+                  {appUpdateResult.status === 'update_available' ? (
+                    <Sparkles className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                  ) : appUpdateResult.status === 'up_to_date' ? (
+                    <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                  ) : (
+                    <XCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                  )}
+                  <span className="leading-snug">
+                    {appUpdateResult.status === 'update_available'
+                      ? `Plumbob Vault v${appUpdateResult.latestVersion} is available! (Installed: v${appUpdateResult.currentVersion})`
+                      : appUpdateResult.status === 'up_to_date'
+                        ? `You are up to date (v${appUpdateResult.currentVersion}).`
+                        : appUpdateResult.errorMessage || 'Could not check for updates.'}
+                  </span>
+                </div>
+                {appUpdateResult.status === 'update_available' && onOpenAppUpdateModal && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onOpenAppUpdateModal(appUpdateResult);
+                      onClose();
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-[11px] cursor-pointer shrink-0"
+                  >
+                    View &amp; Download →
+                  </button>
+                )}
+              </div>
+            )}
+
+            <label className="flex items-center gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={appUpdateAutoCheck}
+                onChange={(e) => setAppUpdateAutoCheck(e.target.checked)}
+                className="accent-emerald-500"
+              />
+              <span className="text-slate-300">
+                Automatically check for new Plumbob Vault releases on startup
+              </span>
+            </label>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <div className="space-y-1">
+                <label className="text-[11px] text-slate-400">Gitea Repository URL</label>
+                <input
+                  value={appUpdateRepoUrl}
+                  onChange={(e) => setAppUpdateRepoUrl(e.target.value)}
+                  placeholder="https://git.trevorstocks.ca/FaroeGames/plumbob-vault"
+                  className="w-full px-2.5 py-1.5 rounded-md bg-slate-900 border border-slate-700 text-slate-100 text-[11px]"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-[11px] text-slate-400">
+                  Gitea Access Token (Optional — private repos only)
+                </label>
+                <input
+                  type="password"
+                  value={appUpdateToken}
+                  onChange={(e) => setAppUpdateToken(e.target.value)}
+                  placeholder="Leave blank if repository is public"
+                  className="w-full px-2.5 py-1.5 rounded-md bg-slate-900 border border-slate-700 text-slate-100 text-[11px]"
+                />
+              </div>
+            </div>
+            <p className="text-[11px] text-slate-500">
+              Checks Gitea Releases across all builds (Windows Installer, Windows Portable, and
+              macOS) and verifies SHA-256 checksums automatically before installing.
             </p>
           </div>
 

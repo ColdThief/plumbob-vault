@@ -18,8 +18,14 @@ import {
   HardDrive,
   Layers,
   FolderInput,
+  Sparkles,
 } from 'lucide-react';
-import type { FolderNode, ModCategory, ScanResult } from '../../shared/types';
+import type {
+  AppUpdateCheckResult,
+  FolderNode,
+  ModCategory,
+  ScanResult,
+} from '../../shared/types';
 import { APP_VERSION_LABEL } from '../../shared/version';
 import { CATEGORY_LIST } from '../categories';
 
@@ -46,6 +52,8 @@ interface SidebarProps {
   activeDownloadsCount: number;
   activeTroubleshootRound?: number | null;
   profilesCount?: number;
+  availableAppUpdate?: AppUpdateCheckResult | null;
+  onOpenAppUpdate?: () => void;
   onRescan: () => void;
   onOpenSettings: () => void;
   onOpenModsFolder: () => void;
@@ -65,6 +73,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   activeDownloadsCount,
   activeTroubleshootRound,
   profilesCount,
+  availableAppUpdate,
+  onOpenAppUpdate,
   onRescan,
   onOpenSettings,
   onOpenModsFolder,
@@ -398,6 +408,26 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </div>
       </div>
 
+      {/* Available App Update Banner */}
+      {availableAppUpdate?.status === 'update_available' &&
+        availableAppUpdate.latestVersion &&
+        onOpenAppUpdate && (
+          <div className="px-2 pt-2 border-t border-slate-800">
+            <button
+              type="button"
+              onClick={onOpenAppUpdate}
+              className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-200 text-xs font-medium transition-colors cursor-pointer"
+              title="A new version of Plumbob Vault is available"
+            >
+              <span className="inline-flex items-center gap-1.5 truncate">
+                <Sparkles className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                <span className="truncate">Update v{availableAppUpdate.latestVersion}</span>
+              </span>
+              <span className="text-[10px] font-semibold text-emerald-300 shrink-0">View →</span>
+            </button>
+          </div>
+        )}
+
       {/* Footer Actions */}
       <div className="p-2 border-t border-slate-800 flex items-center gap-1.5">
         <button
@@ -411,7 +441,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <button
           type="button"
           onClick={onOpenModsFolder}
-          title="Open Mods folder in Windows Explorer"
+          title="Open Mods folder in File Explorer / Finder"
           className="px-2.5 py-1.5 rounded-md bg-slate-800/80 hover:bg-slate-800 text-slate-300 text-xs transition-colors cursor-pointer"
         >
           <ExternalLink className="w-3.5 h-3.5" />

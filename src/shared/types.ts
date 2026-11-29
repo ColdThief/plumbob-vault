@@ -283,6 +283,53 @@ export interface AppSettings {
   autoFlattenArchives: boolean;
   sandboxMode: boolean;
   adBlockerEnabled: boolean;
+  appUpdateRepoUrl: string;
+  appUpdateToken: string;
+  appUpdateAutoCheck: boolean;
+  appUpdateSkippedVersion: string | null;
+}
+
+export type AppBuildFlavor =
+  | 'win-installer'
+  | 'win-portable'
+  | 'mac-arm64'
+  | 'mac-x64'
+  | 'dev';
+
+export interface AppReleaseAsset {
+  id: number;
+  name: string;
+  size: number;
+  downloadUrl: string;
+  sha256?: string | null;
+}
+
+export interface AppUpdateCheckResult {
+  status: 'up_to_date' | 'update_available' | 'error';
+  currentVersion: string;
+  latestVersion: string | null;
+  tagName: string | null;
+  releaseName: string | null;
+  releaseNotes: string | null;
+  releaseUrl: string | null;
+  publishedAt: string | null;
+  platform: string;
+  arch: string;
+  buildFlavor: AppBuildFlavor;
+  recommendedAsset: AppReleaseAsset | null;
+  allAssets: AppReleaseAsset[];
+  checkedAt: string;
+  errorMessage?: string | null;
+}
+
+export interface AppUpdateDownloadProgress {
+  state: 'downloading' | 'verifying' | 'ready' | 'error';
+  fileName: string;
+  receivedBytes: number;
+  totalBytes: number;
+  savedPath?: string;
+  sha256Verified?: boolean;
+  errorMessage?: string;
 }
 
 export interface ScanProgressEvent {
@@ -637,4 +684,20 @@ export interface ElectronAPI {
   finishTroubleshootSession: (
     mode: 'restore_all' | 'keep_culprit_off'
   ) => Promise<FinishTroubleshootResult>;
+
+  // App self-update checker (Gitea Releases — all platforms & build flavors)
+  checkAppUpdate: (overrides?: {
+    repoUrl?: string;
+    token?: string;
+  }) => Promise<AppUpdateCheckResult>;
+  downloadAppUpdate: (
+    asset: AppReleaseAsset
+  ) => Promise<{ savedPath: string; sha256Verified: boolean }>;
+  installAppUpdate: (input: {
+    savedPath: string;
+    quitApp: boolean;
+  }) => Promise<{ ok: boolean; error?: string }>;
+  revealAppUpdateFile: (savedPath: string) => Promise<void>;
+  openExternalUrl: (url: string) => Promise<void>;
+  onAppUpdateProgress: (callback: (evt: AppUpdateDownloadProgress) => void) => () => void;
 }
