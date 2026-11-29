@@ -59,6 +59,42 @@ npm.cmd run typecheck
 npm.cmd test
 ```
 
+## Building Desktop Installers (Windows & macOS)
+
+Packaging is configured via [`electron-builder.yml`](./electron-builder.yml) with custom icons in [`build/`](./build/).
+
+### Windows (`x64` Installer + Portable `.exe`)
+
+```powershell
+# Build NSIS installer + Portable .exe into release/
+npm.cmd run dist:win
+
+# Fast unpacked directory build into release/win-unpacked/
+npm.cmd run dist:win:dir
+
+# Regenerate build/icon.{png,ico,icns} and public/icon.png from build/icon-raw.jpg
+npm.cmd run icons:build
+```
+
+Outputs in `release/` (gitignored):
+- `Plumbob-Vault-Setup-<version>.exe` — NSIS installer (custom install folder, Desktop & Start Menu shortcuts)
+- `Plumbob-Vault-Portable-<version>.exe` — standalone portable executable
+- `win-unpacked/Plumbob Vault.exe` — unpacked desktop build
+
+### macOS (`arm64` Apple Silicon + `x64` Intel `.dmg` & `.zip`)
+
+macOS builds must run on a Mac host (or macOS CI runner) because `.dmg` creation requires macOS tools:
+
+```bash
+npm install
+npm run setup:electron
+npm run dist:mac
+```
+
+Outputs in `release/`: `Plumbob-Vault-<version>-arm64.dmg`, `Plumbob-Vault-<version>-x64.dmg`, and matching `.zip` archives.
+
+> **Note:** Unsigned local builds may trigger Windows SmartScreen ("More info → Run anyway") or macOS Gatekeeper (right-click → Open) until signed with a code-signing certificate.
+
 ## Safe First-Run Sandbox
 
 On first launch (or anytime via **Settings → Generate Fresh Sandbox**), Plumbob Vault can generate an isolated `Sandbox_Mods/` folder plus `SampleUpdateArchives/` so you can safely test `.packageOFF` preservation, updates, and 1-click rollbacks before connecting your real `Documents/Electronic Arts/The Sims 4/Mods` folder.

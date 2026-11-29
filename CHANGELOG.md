@@ -8,6 +8,28 @@ Versioning convention:
 
 ---
 
+## [0.7.0] - 2026-11-28
+
+### Added
+- **Standalone Desktop Packaging for Windows & macOS (`electron-builder.yml`, `package.json`):**
+  - Configured `electron-builder` to package **Plumbob Vault** for Windows x64 as both an **NSIS Installer** (`Plumbob-Vault-Setup-0.7.0.exe`, custom install folder + Desktop & Start Menu shortcuts) and a standalone **Portable `.exe`** (`Plumbob-Vault-Portable-0.7.0.exe`).
+  - Added full **macOS build configuration** (`dmg` + `zip` targets for both Apple Silicon `arm64` and Intel `x64`, `public.app-category.utilities`, Apple HIG Dock icon) ready to build on a macOS host via `npm run dist:mac`.
+  - Added packaging scripts: `npm run dist:win`, `npm run dist:win:dir`, `npm run dist:mac`, and `npm run icons:build`.
+  - Trimmed unused `sql.js` asm/debug/browser bundles, `lucide-react` source files, and non-target OS `7zip-bin` binaries from `app.asar`.
+- **Custom Plumbob Vault App Icon & Branding (`build/`, `public/icon.png`, `scripts/generate-icons.mjs`, `Sidebar.tsx`, `index.html`):**
+  - Added transparent-background custom app icons: multi-resolution Windows `build/icon.ico` (16–256px), macOS `build/icon.icns` (`ic07`–`ic10` with Apple HIG 84% safe area), `build/icon.png` (512px), and `public/icon.png` (256px).
+  - Wired the custom icon into Electron's `BrowserWindow`, the sidebar header, and the HTML favicon.
+
+### Changed
+- **ASAR Unpacked Runtime & Cross-Platform Lifecycle Hardening (`archive.ts`, `db.ts`, `worker-runner.ts`, `main.ts`, `ensure-electron.mjs`):**
+  - Updated `7zip-bin` (`7za`), `node-unrar-js` (`unrar.wasm`), `sql.js` (`sql-wasm.wasm`), and `dist-electron/scan-worker.cjs` loaders to resolve cleanly from `app.asar.unpacked` in packaged builds.
+  - Moved SQLite `db.close()` from `window-all-closed` to `app.on('before-quit')` so macOS Dock reactivation works safely without reopening a closed database.
+  - Updated `scripts/ensure-electron.mjs` to check `node_modules/electron/dist/version` against `electron/package.json` and handle Windows, macOS, and Linux Electron binaries automatically.
+- **Security & Runtime Upgrades (`package.json`, `main.ts`):**
+  - Upgraded `adm-zip` to `^0.6.1` (0 production runtime vulnerabilities via `npm audit --omit=dev`), `electron` to `^45.5.0` (updating the smoke-test `console-message` handler to Electron 45's event-object signature), and `vitest` to `^5.1.2`.
+
+---
+
 ## [0.6.4] - 2026-11-28
 
 ### Added

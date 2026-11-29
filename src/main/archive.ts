@@ -28,12 +28,21 @@ const IGNORED_ENTRIES = new Set(['__MACOSX', '.DS_Store', 'Thumbs.db']);
 
 let unrarWasmCache: ArrayBuffer | null = null;
 
+function toUnpackedAsarPath(filePath: string): string {
+  const unpacked = filePath.replace(/app\.asar([\\/])/i, 'app.asar.unpacked$1');
+  if (unpacked !== filePath && fs.existsSync(unpacked)) {
+    return unpacked;
+  }
+  return filePath;
+}
+
 function loadUnrarWasm(): ArrayBuffer {
   if (unrarWasmCache) return unrarWasmCache;
-  const candidates = [
+  const rawCandidates = [
     path.join(__dirname, '..', 'node_modules', 'node-unrar-js', 'dist', 'js', 'unrar.wasm'),
     path.join(process.cwd(), 'node_modules', 'node-unrar-js', 'dist', 'js', 'unrar.wasm'),
   ];
+  const candidates = rawCandidates.flatMap((c) => [toUnpackedAsarPath(c), c]);
   let wasmPath: string | null = null;
   for (const c of candidates) {
     if (fs.existsSync(c)) {
@@ -42,7 +51,7 @@ function loadUnrarWasm(): ArrayBuffer {
     }
   }
   if (!wasmPath) {
-    wasmPath = require.resolve('node-unrar-js/dist/js/unrar.wasm');
+    wasmPath = toUnpackedAsarPath(require.resolve('node-unrar-js/dist/js/unrar.wasm'));
   }
   const buf = fs.readFileSync(wasmPath);
   unrarWasmCache = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
@@ -93,7 +102,8 @@ function extractZipArchive(archivePath: string, outDir: string): void {
 
 function extract7zArchive(archivePath: string, outDir: string): void {
   fs.mkdirSync(outDir, { recursive: true });
-  execFileSync(path7za, ['x', archivePath, `-o${outDir}`, '-y'], {
+  const binPath = toUnpackedAsarPath(path7za);
+  execFileSync(binPath, ['x', archivePath, `-o${outDir}`, '-y'], {
     stdio: 'pipe',
     windowsHide: true,
   });

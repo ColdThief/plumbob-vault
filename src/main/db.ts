@@ -30,15 +30,18 @@ function getSqlJs(): Promise<SqlJsStatic> {
   if (!sqlJsPromise) {
     sqlJsPromise = initSqlJs({
       locateFile: (file: string) => {
-        // Resolve sql-wasm.wasm reliably in both dev, tests, and packaged Electron
-        const candidates = [
+        // Resolve sql-wasm.wasm reliably in dev, tests, and packaged ASAR Electron builds
+        const toUnpacked = (p: string) => p.replace(/app\.asar([\\/])/i, 'app.asar.unpacked$1');
+        const rawCandidates = [
+          path.join(__dirname, file),
           path.join(__dirname, '..', 'node_modules', 'sql.js', 'dist', file),
           path.join(process.cwd(), 'node_modules', 'sql.js', 'dist', file),
         ];
+        const candidates = rawCandidates.flatMap((c) => [toUnpacked(c), c]);
         for (const candidate of candidates) {
           if (fs.existsSync(candidate)) return candidate;
         }
-        return require.resolve(`sql.js/dist/${file}`);
+        return toUnpacked(require.resolve(`sql.js/dist/${file}`));
       },
     });
   }

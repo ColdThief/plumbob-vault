@@ -1,0 +1,88 @@
+appId: ca.trevorstocks.plumbobvault
+productName: Plumbob Vault
+copyright: Copyright © 2026 Plumbob Vault
+npmRebuild: false
+asar: true
+
+directories:
+  output: release
+  buildResources: build
+
+files:
+  - dist-electron/**/*
+  - dist-renderer/**/*
+  - package.json
+  - "!dist-electron/**/*.map"
+  - "!node_modules/lucide-react/**"
+  - "!node_modules/sql.js/dist/sql-asm*"
+  - "!node_modules/sql.js/dist/*-debug.*"
+  - "!node_modules/sql.js/dist/*-browser*"
+  - "!node_modules/sql.js/dist/*-inline*"
+  - "!node_modules/sql.js/dist/worker.*"
+  - "!node_modules/sql.js/dist/*.zip"
+  - "!node_modules/node-unrar-js/esm/**"
+  - "!node_modules/7zip-bin/linux/**"
+
+asarUnpack:
+  - dist-electron/scan-worker.cjs
+  - "**/node_modules/7zip-bin/**"
+  - "**/*.wasm"
+
+extraResources:
+  - from: build/icon.ico
+    to: icon.ico
+  - from: build/icon.png
+    to: icon.png
+
+win:
+  icon: build/icon.ico
+  executableName: Plumbob Vault
+  files:
+    - "!node_modules/7zip-bin/mac/**"
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: portable
+      arch:
+        - x64
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Plumbob Vault
+  artifactName: Plumbob-Vault-Setup-${version}.${ext}
+
+portable:
+  artifactName: Plumbob-Vault-Portable-${version}.${ext}
+
+mac:
+  icon: build/icon.icns
+  category: public.app-category.utilities
+  hardenedRuntime: true
+  gatekeeperAssess: false
+  artifactName: Plumbob-Vault-${version}-${arch}.${ext}
+  files:
+    - "!node_modules/7zip-bin/win/**"
+  target:
+    - target: dmg
+      arch:
+        - arm64
+        - x64
+    - target: zip
+      arch:
+        - arm64
+        - x64
+
+dmg:
+  title: Plumbob Vault ${version}
+  contents:
+    - x: 130
+      y: 220
+    - x: 410
+      y: 220
+      type: link
+      path: /Applications

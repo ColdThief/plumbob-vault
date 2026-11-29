@@ -1,14 +1,19 @@
 {
   "name": "plumbob-vault",
-  "version": "0.6.4",
+  "version": "0.7.0",
   "private": true,
+  "author": "FaroeGames",
   "description": "Plumbob Vault — an ad-free Sims 4 mod and CC vault with persistent disabled states on update, built-in ad/popup shield, and in-app browser for wicked.cc, LoversLab, and CurseForge.",
   "main": "dist-electron/main.cjs",
   "scripts": {
     "setup:electron": "node scripts/ensure-electron.mjs",
+    "icons:build": "node scripts/generate-icons.mjs",
     "build:electron": "node scripts/build-electron.mjs",
     "build:renderer": "vite build",
     "build": "npm run build:renderer && npm run build:electron",
+    "dist:win:dir": "npm run build && electron-builder --win --dir",
+    "dist:win": "npm run build && electron-builder --win",
+    "dist:mac": "npm run build && electron-builder --mac",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.node.json --noEmit",
     "test": "vitest run",
     "dev": "npm run build:electron && concurrently -k \"vite\" \"wait-on http://localhost:5173 && node scripts/launch-electron.mjs\"",
@@ -17,7 +22,7 @@
   "dependencies": {
     "@ghostery/adblocker": "^2.20.3",
     "7zip-bin": "^5.2.0",
-    "adm-zip": "^0.5.16",
+    "adm-zip": "^0.6.1",
     "lucide-react": "^0.475.0",
     "node-unrar-js": "^2.0.2",
     "sql.js": "^1.12.0"
@@ -31,14 +36,15 @@
     "@types/sql.js": "^1.4.9",
     "@vitejs/plugin-react": "^4.3.4",
     "concurrently": "^9.1.2",
-    "electron": "^35.0.0",
+    "electron": "^45.5.0",
+    "electron-builder": "^26.18.0",
     "esbuild": "^0.25.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "tailwindcss": "^4.0.9",
     "typescript": "^5.7.3",
     "vite": "^6.2.0",
-    "vitest": "^3.0.7",
+    "vitest": "^5.1.2",
     "wait-on": "^8.0.2"
   }
 }

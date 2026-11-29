@@ -829,6 +829,19 @@ function registerIpcHandlers(): void {
   );
 }
 
+function resolveWindowIconPath(): string | undefined {
+  const iconName = process.platform === 'win32' ? 'icon.ico' : 'icon.png';
+  const candidates = [
+    path.join(process.resourcesPath ?? '', iconName),
+    path.join(__dirname, '..', 'build', iconName),
+    path.join(process.cwd(), 'build', iconName),
+  ];
+  for (const c of candidates) {
+    if (c && fs.existsSync(c)) return c;
+  }
+  return undefined;
+}
+
 function createWindow(): void {
   const isSmokeTest = process.argv.includes('--smoke-test');
 
@@ -840,6 +853,7 @@ function createWindow(): void {
     show: !isSmokeTest,
     backgroundColor: '#020617',
     title: 'Plumbob Vault',
+    icon: resolveWindowIconPath(),
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
@@ -860,8 +874,8 @@ function createWindow(): void {
     };
 
     const errors: string[] = [];
-    mainWindow.webContents.on('console-message', (_e, level, msg) => {
-      if (level >= 3) errors.push(msg);
+    mainWindow.webContents.on('console-message', (details) => {
+      if (details.level === 'error') errors.push(details.message);
     });
     mainWindow.webContents.once('did-finish-load', async () => {
       // Wait briefly for React initial effect + getSettings IPC to render SetupWizard
@@ -998,7 +1012,14 @@ app.whenReady().then(async () => {
   });
 });
 
+app.on('before-quit', () => {
+  if (db) {
+    db.close();
+  }
+});
+
 app.on('window-all-closed', () => {
-  if (db) db.close();
-  if (process.platform !== 'darwin') app.quit();
+  if (process.platform !== 'darwin') {
+    app.quit();
+  }
 });

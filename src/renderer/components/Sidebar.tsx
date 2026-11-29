@@ -194,9 +194,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
       <div className="p-3.5 border-b border-slate-800 space-y-2">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
-            <div className="w-7 h-7 rounded-lg bg-emerald-500/20 border border-emerald-500/40 flex items-center justify-center">
-              <div className="w-3 h-3 rotate-45 bg-emerald-400 rounded-[2px]" />
-            </div>
+            <img
+              src="./icon.png"
+              alt="Plumbob Vault"
+              className="w-8 h-8 rounded-lg shrink-0 select-none"
+              draggable={false}
+            />
             <div>
               <div className="flex items-center gap-1.5">
                 <span className="text-sm font-bold tracking-tight text-slate-100 leading-none">

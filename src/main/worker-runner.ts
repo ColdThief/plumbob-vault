@@ -21,10 +21,12 @@ import {
 } from './scan-worker';
 
 function resolveCompiledWorkerPath(): string | null {
-  const candidates = [
+  const toUnpacked = (p: string) => p.replace(/app\.asar([\\/])/i, 'app.asar.unpacked$1');
+  const rawCandidates = [
     path.join(__dirname, 'scan-worker.cjs'),
     path.join(process.cwd(), 'dist-electron', 'scan-worker.cjs'),
   ];
+  const candidates = rawCandidates.flatMap((c) => [toUnpacked(c), c]);
   for (const c of candidates) {
     if (fs.existsSync(c)) return c;
   }
