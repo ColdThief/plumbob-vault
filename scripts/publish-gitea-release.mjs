@@ -249,7 +249,7 @@ async function main() {
       const bodyText = await uploadRes.text();
       const hint =
         uploadRes.status === 413
-          ? '\nHint: HTTP 413 usually means Cloudflare (100 MB upload cap) or a reverse proxy blocked the upload. Set GITEA_INTERNAL_URL (e.g. http://<unraid-ip>:3000) in Gitea Actions Variables/Secrets to upload directly over your LAN.'
+          ? '\nHint: HTTP 413 usually means Cloudflare (100 MB upload cap) or a reverse proxy blocked the upload. Set INTERNAL_GITEA_URL (e.g. http://<unraid-ip>:3000) in Gitea Actions Variables/Secrets to upload directly over your LAN.'
           : '';
       throw new Error(
         `Failed to upload ${fileName}: HTTP ${uploadRes.status} ${bodyText}${hint}`
