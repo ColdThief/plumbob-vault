@@ -1,6 +1,6 @@
 {
   "name": "plumbob-vault",
-  "version": "0.6.3",
+  "version": "0.6.4",
   "private": true,
   "description": "Plumbob Vault — an ad-free Sims 4 mod and CC vault with persistent disabled states on update, built-in ad/popup shield, and in-app browser for wicked.cc, LoversLab, and CurseForge.",
   "main": "dist-electron/main.cjs",

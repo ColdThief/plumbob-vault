@@ -68,6 +68,7 @@ import {
 } from './adapters';
 import {
   canonicalSourceUrlKey,
+  detectSourceSite,
   doesPageMetaMatchArchive,
   normalizeModSourceUrl,
   parseModFileName,
@@ -152,11 +153,28 @@ function setupBrowserSession(): void {
     const downloadOriginUrl = normalizeModSourceUrl(urlChain[0] || item.getURL());
 
     // Resolve target tracked mod:
+    // - If the user navigated to a DIFFERENT mod page on the same platform (e.g. from AWE Core
+    //   to AWE Escort Career on LoversLab), clear the stale activeBrowserTrackedModId so the
+    //   download doesn't accidentally overwrite the previous mod!
     // - If 2+ tracked mods share this exact page URL (e.g. AWE-Core + AWE-Careers on the same
     //   LoversLab/Patreon page), match the downloaded filename against their sourceFilePattern
     //   and owned filenames so each file routes to its own tracked mod!
     // - Otherwise prefer explicit dropdown selection or single-URL safe match.
     let linkedTrackedModId = activeBrowserTrackedModId;
+    if (linkedTrackedModId != null && sourcePageUrl) {
+      const activeMod = db.getTrackedMod(linkedTrackedModId);
+      if (activeMod?.sourceUrl) {
+        const activeSite = detectSourceSite(activeMod.sourceUrl);
+        const pageSite = detectSourceSite(sourcePageUrl);
+        if (
+          activeSite !== 'generic' &&
+          pageSite === activeSite &&
+          canonicalSourceUrlKey(activeMod.sourceUrl) !== canonicalSourceUrlKey(sourcePageUrl)
+        ) {
+          linkedTrackedModId = null;
+        }
+      }
+    }
     if (sourcePageUrl) {
       const pageKey = canonicalSourceUrlKey(sourcePageUrl);
       const urlMatches = db

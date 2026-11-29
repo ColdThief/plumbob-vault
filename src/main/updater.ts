@@ -355,9 +355,17 @@ export class UpdateEngine {
     const writtenRelPaths: string[] = [];
     const finalItems: UpdateDiffItem[] = [];
 
+    // Old files the user explicitly chose to "Keep" on Remove Old rows must NOT be deleted!
+    const keptRemovePaths = new Set<string>(
+      preview.items
+        .filter((it) => it.action === 'remove' && excluded.has(it.id))
+        .map((it) => it.finalRelPath.toLowerCase())
+    );
+
     try {
-      // 1. Back up and remove all old files owned by this tracked mod
+      // 1. Back up and remove old files owned by this tracked mod (respecting any explicitly kept files)
       for (const old of oldFilesSnapshot) {
+        if (keptRemovePaths.has(old.relPath.toLowerCase())) continue;
         const oldAbs = path.join(modsDir, old.relPath);
         if (!fs.existsSync(oldAbs)) continue;
         const backupAbs = path.join(backupFilesRoot, old.relPath);
@@ -373,7 +381,9 @@ export class UpdateEngine {
       // 2. Copy incoming files with disabled states preserved / applied
       for (const item of preview.items) {
         if (item.action === 'remove') {
-          finalItems.push(item);
+          if (!excluded.has(item.id)) {
+            finalItems.push(item);
+          }
           continue;
         }
         if (excluded.has(item.id) || !item.stagedAbsPath) continue;

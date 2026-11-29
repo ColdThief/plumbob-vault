@@ -15,11 +15,12 @@ import {
   applyBrowserMetadataToMatchingMods,
   BROWSER_PAGE_INSPECT_SCRIPT,
   checkTrackedModUpdate,
+  extractRequirementsFromHtml,
   parseLoversLabDownloadFilesHtml,
   parseLoversLabHtml,
   parseWickedCcHtml,
 } from '../src/main/adapters';
-import { pickBestTrackedModForDownload } from '../src/shared/normalize';
+import { checkRequirementInstalled, pickBestTrackedModForDownload } from '../src/shared/normalize';
 import { scanModsDirectory, toggleModFileOnDisk } from '../src/main/scanner';
 import { ThumbnailService } from '../src/main/thumbnails';
 
@@ -478,5 +479,64 @@ describe('DBPF Thumbnails, Categories, Health Tools, and Site Parsers', () => {
       (g) => g.resourceKey === '319E4F1D:00000000:0000000000073174'
     );
     expect(defaultIdx).toBeLessThan(sharedIdx);
+  });
+
+  it('extracts page Requirements links and checks them against installed mods and *OFF files', () => {
+    const escortHtml = `
+      <html>
+        <body>
+          <h3>About This File</h3>
+          <p><strong>Requirements:</strong>
+            <a href="https://lot51.cc/core">Lot51 core library</a>,
+            <a href="https://www.loverslab.com/files/file/22222-awe/">AWE Pornography Career</a>, and
+            <a href="https://wicked.cc/mods/wickedwhims">WickedWhims</a>
+          </p>
+          <p>Thanks to <a href="https://www.loverslab.com/profile/1-ghost">@Ghost</a></p>
+        </body>
+      </html>
+    `;
+
+    const reqs = extractRequirementsFromHtml(escortHtml);
+    expect(reqs).toEqual([
+      { name: 'Lot51 core library', url: 'https://lot51.cc/core' },
+      {
+        name: 'AWE Pornography Career',
+        url: 'https://www.loverslab.com/files/file/22222-awe/',
+      },
+      { name: 'WickedWhims', url: 'https://wicked.cc/mods/wickedwhims' },
+    ]);
+
+    const trackedMods = [
+      {
+        name: 'Adult Work Enterprises - Pornography Career',
+        sourceUrl: 'https://www.loverslab.com/files/file/22222-awe/',
+        installRelDir: 'awe',
+      },
+    ];
+    const installedFiles = [
+      {
+        fileName: 'TURBODRIVER_WickedWhims_Tuning.package',
+        relPath: 'WickedWhimsMod/TURBODRIVER_WickedWhims_Tuning.package',
+        isDisabled: false,
+      },
+      {
+        fileName: 'Lot51_Core_Library.ts4scriptOFF',
+        relPath: 'Lot51/Lot51_Core_Library.ts4scriptOFF',
+        isDisabled: true,
+      },
+    ];
+
+    expect(checkRequirementInstalled(reqs[1], trackedMods, installedFiles).installed).toBe(true);
+    expect(checkRequirementInstalled(reqs[2], trackedMods, installedFiles).installed).toBe(true);
+    const lot51Status = checkRequirementInstalled(reqs[0], trackedMods, installedFiles);
+    expect(lot51Status.installed).toBe(false);
+    expect(lot51Status.disabledOnly).toBe(true);
+    const missing = checkRequirementInstalled(
+      { name: 'XML Injector', url: 'https://scumbumbomods.com/xml-injector' },
+      trackedMods,
+      installedFiles
+    );
+    expect(missing.installed).toBe(false);
+    expect(missing.disabledOnly).toBe(false);
   });
 });

@@ -8,6 +8,22 @@ Versioning convention:
 
 ---
 
+## [0.6.4] - 2026-11-28
+
+### Added
+- **Automatic Page Requirements Check (`adapters.ts`, `normalize.ts`, `UpdatePreviewModal.tsx`):**
+  - Parses `Requirements:` / `Requires:` / `Dependencies:` links from LoversLab, Patreon, and `wicked.cc` mod pages (e.g., `Lot51 core library`, `AWE Pornography Career`, `WickedWhims`).
+  - Checks detected requirements live against your installed `Mods/` folder inside the **Update Preview Modal**, showing **`Installed`**, **`Disabled (*OFF)`**, or **`Not detected`** (with a 1-click link to open missing requirements in the In-App Browser).
+- **Zero-Overlap Wrong-Target Safety Guard & Per-Row `Keep File` Button (`UpdatePreviewModal.tsx`, `updater.ts`):**
+  - When an update preview matches `0` existing files and would delete old files (e.g., an addon/submod accidentally targeted at a Core mod), displays a prominent **Possible Wrong Target Mod** warning banner with a 1-click **`Install as Separate New Mod`** button.
+  - Added a **`Keep File`** toggle on every **`Remove Old`** row so you can protect any existing file from deletion right inside the preview.
+
+### Fixed
+- **Stale Browser Download Target Across Different Mod Pages (`main.ts`):**
+  - If you open one mod page in the In-App Browser (setting the target dropdown) and then navigate to a different mod page on the same platform (e.g., *AWE Core* → *AWE Escort Career* on LoversLab), downloads no longer hijack the previous mod's update target.
+
+---
+
 ## [0.6.3] - 2026-11-28
 
 ### Added

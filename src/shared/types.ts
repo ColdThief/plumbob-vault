@@ -445,6 +445,11 @@ export interface SiteCheckResult {
   message: string;
 }
 
+export interface ModRequirement {
+  name: string;
+  url?: string | null;
+}
+
 export interface BrowserPageMetadata {
   url: string;
   site: SourceSite;
@@ -454,6 +459,7 @@ export interface BrowserPageMetadata {
   updatedAt: string | null;
   sourceExternalId?: string | null;
   remoteFiles?: RemoteFileCandidate[];
+  requirements?: ModRequirement[];
   isAuthOrChallengePage: boolean;
 }
 

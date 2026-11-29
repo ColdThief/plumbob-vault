@@ -234,4 +234,43 @@ describe('Atomic Update Engine — Keep Disabled on Update', () => {
       )
     ).toBe(true);
   });
+
+  it('protects Remove Old files when user marks them Keep via excludedIds', async () => {
+    fs.mkdirSync(path.join(modsDir, 'awe'), { recursive: true });
+    fs.writeFileSync(path.join(modsDir, 'awe', 'AWE-Core.ts4script'), Buffer.from('CORE_SCRIPT'));
+    scanModsDirectory(db, modsDir);
+    const coreFile = db.getModFileByRelPath('awe/AWE-Core.ts4script')!;
+    const trackedCore = db.createTrackedMod({
+      name: 'Adult Work Enterprises Core',
+      author: 'JughandleJones',
+      installRelDir: 'awe',
+      ownershipMode: 'manifest',
+      sourceSite: 'loverslab',
+      sourceUrl: 'https://www.loverslab.com/files/file/22222-awe/',
+      installedVersion: '1.2.1',
+      fileIds: [coreFile.id],
+    });
+
+    const escortZipPath = path.join(tmpRoot, 'AWE-EscortCareer 2.0.0.zip');
+    const zip = new AdmZip();
+    zip.addFile('AWE-EscortCareer.package', Buffer.from('ESCORT_PKG'));
+    zip.addFile('AWE-EscortCareer.ts4script', Buffer.from('ESCORT_SCRIPT'));
+    zip.writeZip(escortZipPath);
+
+    const preview = await engine.preparePreview(modsDir, escortZipPath, trackedCore.id);
+    const removeItem = preview.items.find((i) => i.action === 'remove')!;
+    expect(removeItem).toBeDefined();
+    expect(removeItem.finalRelPath).toBe('awe/AWE-Core.ts4script');
+
+    // User clicks "Keep File" on Remove Old -> passes removeItem.id in excludedIds
+    const applied = await engine.applyPreview(modsDir, {
+      previewId: preview.previewId,
+      excludedIds: [removeItem.id],
+    });
+
+    // AWE-Core.ts4script MUST still exist untouched on disk!
+    expect(fs.existsSync(path.join(modsDir, 'awe', 'AWE-Core.ts4script'))).toBe(true);
+    expect(fs.existsSync(path.join(modsDir, 'awe', 'AWE-EscortCareer.package'))).toBe(true);
+    expect(applied.history.summary.removed).toBe(0);
+  });
 });

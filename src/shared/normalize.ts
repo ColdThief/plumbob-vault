@@ -1,4 +1,4 @@
-import type { ModFileType, RemoteFileCandidate, SourceSite } from './types';
+import type { ModFileType, ModRequirement, RemoteFileCandidate, SourceSite } from './types';
 
 export interface ParsedModFileName {
   fileType: ModFileType;
@@ -750,4 +750,108 @@ export function pickBestTrackedModForDownload(
     return null;
   }
   return scored[0].id;
+}
+
+const REQ_CONNECTOR_WORDS = new Set([
+  'the',
+  'and',
+  'for',
+  'with',
+  'from',
+  'mod',
+  'mods',
+  'sims',
+  'sims4',
+  'ts4',
+  'latest',
+  'version',
+  'ver',
+  'required',
+  'requires',
+  'requirement',
+  'requirements',
+  'download',
+  'here',
+  'pack',
+]);
+
+function extractRequirementTokens(raw: string): string[] {
+  const expanded = raw
+    .replace(/\.(zip|rar|7z|package|ts4script)(OFF)?$/gi, ' ')
+    .replace(/([a-z])([A-Z])/g, '$1 $2')
+    .toLowerCase();
+  const tokens = expanded.match(/[a-z0-9]{2,}/g) ?? [];
+  return Array.from(
+    new Set(tokens.filter((t) => !REQ_CONNECTOR_WORDS.has(t) && !/^\d+$/.test(t)))
+  );
+}
+
+/**
+ * Check whether a detected page requirement (e.g. "Lot51 core library", "AWE Pornography Career",
+ * "WickedWhims") appears to be installed in the active Mods/ vault.
+ */
+export function checkRequirementInstalled(
+  req: ModRequirement,
+  trackedMods: Array<{ name: string; sourceUrl: string; installRelDir: string }>,
+  files: Array<{ fileName: string; relPath: string; isDisabled: boolean }>
+): { installed: boolean; disabledOnly: boolean; matchedBy: string | null } {
+  // 1. Direct URL match against tracked mods
+  if (req.url) {
+    const reqUrlKey = canonicalSourceUrlKey(req.url);
+    if (reqUrlKey) {
+      const urlHit = trackedMods.find(
+        (m) => m.sourceUrl && canonicalSourceUrlKey(m.sourceUrl) === reqUrlKey
+      );
+      if (urlHit) {
+        return { installed: true, disabledOnly: false, matchedBy: urlHit.name };
+      }
+    }
+  }
+
+  const reqTokens = extractRequirementTokens(req.name);
+  if (reqTokens.length === 0) {
+    return { installed: false, disabledOnly: false, matchedBy: null };
+  }
+  const reqNorm = normalizeFileMatchText(req.name);
+  const minMatches = reqTokens.length === 1 ? 1 : Math.max(2, Math.ceil(reqTokens.length * 0.6));
+
+  const matchesText = (candidateText: string): boolean => {
+    const candNorm = normalizeFileMatchText(candidateText);
+    if (reqNorm.length >= 4 && candNorm.includes(reqNorm)) return true;
+    const candTokens = new Set(extractRequirementTokens(candidateText));
+    let hits = 0;
+    for (const t of reqTokens) {
+      if (
+        candTokens.has(t) ||
+        Array.from(candTokens).some((ct) => t.length >= 4 && (ct.startsWith(t) || t.startsWith(ct)))
+      ) {
+        hits += 1;
+      }
+    }
+    return hits >= minMatches;
+  };
+
+  // 2. Match against tracked mod names & folders
+  for (const mod of trackedMods) {
+    if (matchesText(`${mod.name} ${mod.installRelDir}`)) {
+      return { installed: true, disabledOnly: false, matchedBy: mod.name };
+    }
+  }
+
+  // 3. Match against installed filenames / folder paths (preferring enabled files over *OFF)
+  let disabledMatch: string | null = null;
+  for (const f of files) {
+    if (matchesText(`${f.relPath} ${f.fileName}`)) {
+      if (!f.isDisabled) {
+        return { installed: true, disabledOnly: false, matchedBy: f.relPath };
+      }
+      if (!disabledMatch) disabledMatch = f.relPath;
+    }
+  }
+
+  if (disabledMatch) {
+    return { installed: false, disabledOnly: true, matchedBy: disabledMatch };
+  }
+
+  return { installed: false, disabledOnly: false, matchedBy: null };
 }

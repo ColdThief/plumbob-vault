@@ -1095,12 +1095,36 @@ export default function App() {
       {/* Modals */}
       {activePreview && (
         <UpdatePreviewModal
+          key={activePreview.preview.previewId}
           preview={activePreview.preview}
           defaultSourceUrl={activePreview.sourceUrl}
           downloadOriginUrl={activePreview.downloadOriginUrl}
           overrideDetectedVersion={activePreview.overrideDetectedVersion}
           pageMeta={activePreview.pageMeta}
           existingFolders={flattenFolderPaths(scan?.folders ?? [])}
+          installedTrackedMods={scan?.trackedMods ?? []}
+          installedFiles={scan?.files ?? []}
+          onSwitchToNewInstall={async () => {
+            const cur = activePreview;
+            await window.api.discardPreview(cur.preview.previewId);
+            const freshPreview = await window.api.prepareUpdateFromArchive(
+              cur.preview.archivePath,
+              null
+            );
+            setActivePreview({
+              preview: freshPreview,
+              sourceUrl: cur.sourceUrl,
+              downloadOriginUrl: cur.downloadOriginUrl,
+              overrideDetectedVersion: cur.overrideDetectedVersion,
+              pageMeta: cur.pageMeta,
+            });
+            pushToast('Switched to Install as Separate New Mod (existing files protected)', 'info');
+          }}
+          onOpenRequirementUrl={(url) => {
+            void handleCancelPreview();
+            setBrowserNavRequest((prev) => ({ url, nonce: prev.nonce + 1 }));
+            setActiveTab('browser');
+          }}
           onApply={handleApplyUpdate}
           onCancel={() => void handleCancelPreview()}
         />

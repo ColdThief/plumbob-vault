@@ -1,6 +1,7 @@
 import type {
   BrowserPageMetadata,
   DirectDownloadStatus,
+  ModRequirement,
   RemoteFileCandidate,
   SiteCheckResult,
   TrackedModRecord,
@@ -40,6 +41,59 @@ function isTrayOnlyCfFile(file: {
     return false;
   }
   return TRAY_FILE_NAME_RE.test(`${file.displayName ?? ''} ${file.fileName ?? ''}`);
+}
+
+const NON_MOD_REQ_HOST_RE =
+  /(?:discord\.gg|discord\.com|twitter\.com|x\.com|instagram\.com|youtube\.com|youtu\.be|ko-fi\.com|paypal\.me|buymeacoffee\.com|paypal\.com)/i;
+
+/**
+ * Extract mod requirements/dependencies declared in mod description HTML, e.g.:
+ *   "Requirements: <a href="...">Lot51 core library</a>, <a href="...">AWE Pornography Career</a>, and <a href="...">WickedWhims</a>"
+ */
+export function extractRequirementsFromHtml(html: string): ModRequirement[] {
+  const results: ModRequirement[] = [];
+  const seen = new Set<string>();
+
+  const pushReq = (rawName: string, rawUrl?: string | null) => {
+    const clean = stripHtml(rawName)
+      .replace(/^[\s,;•*\-–]+|[\s,;•*\-–.]+$/g, '')
+      .replace(/^(?:and|or)\s+/i, '')
+      .trim();
+    if (!clean || clean.length < 2 || clean.length > 90) return;
+    if (/^(?:here|link|click here|download|patreon|discord|none|n\/a)$/i.test(clean)) return;
+    const url = rawUrl && /^https?:\/\//i.test(rawUrl) && !NON_MOD_REQ_HOST_RE.test(rawUrl)
+      ? rawUrl
+      : null;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    results.push({ name: clean, url });
+  };
+
+  for (const m of html.matchAll(
+    /(?:requirements?|requires|required\s+mods?|dependencies)\s*:?\s*(?:<\/(?:strong|b|u|span|em|h[1-6])>\s*)*([\s\S]{1,900}?)(?:<\/p>|<\/div>|<\/ul>|<\/ol>|<hr|translations?\s*:|thanks\s+to|changelog|credits?\s*:)/gi
+  )) {
+    const block = m[1];
+    let foundLink = false;
+    for (const a of block.matchAll(/<a[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi)) {
+      const href = a[1];
+      if (NON_MOD_REQ_HOST_RE.test(href) || /\/profile\//i.test(href)) continue;
+      const label = stripHtml(a[2]);
+      if (label) {
+        pushReq(label, href);
+        foundLink = true;
+      }
+    }
+    if (!foundLink) {
+      const plain = stripHtml(block);
+      for (const part of plain.split(/,|;|\band\b|\n/i)) {
+        pushReq(part, null);
+      }
+    }
+    if (results.length >= 10) break;
+  }
+
+  return results.slice(0, 10);
 }
 
 /**
@@ -105,6 +159,7 @@ export function parseLoversLabHtml(html: string, url: string): BrowserPageMetada
     (sidebarVersion && /\d/.test(sidebarVersion) ? sidebarVersion : null);
 
   const remoteFiles = parseLoversLabDownloadFilesHtml(html);
+  const requirements = extractRequirementsFromHtml(html);
 
   return {
     url,
@@ -114,6 +169,7 @@ export function parseLoversLabHtml(html: string, url: string): BrowserPageMetada
     version: version || null,
     updatedAt: updatedMatch ? updatedMatch[1] : null,
     remoteFiles: remoteFiles.length > 0 ? remoteFiles : undefined,
+    requirements: requirements.length > 0 ? requirements : undefined,
     isAuthOrChallengePage,
   };
 }
@@ -946,6 +1002,8 @@ export function parsePatreonHtml(html: string, url: string): BrowserPageMetadata
     newestDate ??
     null;
 
+  const requirements = extractRequirementsFromHtml(html);
+
   return {
     url,
     site: 'patreon',
@@ -954,6 +1012,7 @@ export function parsePatreonHtml(html: string, url: string): BrowserPageMetadata
     version,
     updatedAt: newestDate ?? newestFallbackTsRaw,
     remoteFiles: remoteFiles.length > 0 ? remoteFiles : undefined,
+    requirements: requirements.length > 0 ? requirements : undefined,
     isAuthOrChallengePage,
   };
 }
@@ -1548,6 +1607,61 @@ export const BROWSER_PAGE_INSPECT_SCRIPT = `(() => {
   }
   const author = cleanMetaText(rawAuthor);
 
+  // 5. Detect mod Requirements / Dependencies listed on the page (e.g. "Requirements: Lot51 core library, AWE Pornography Career, and WickedWhims")
+  const requirements = [];
+  const seenReq = new Set();
+  const nonModReqRe = /(?:discord\\.gg|discord\\.com|twitter\\.com|x\\.com|instagram\\.com|youtube\\.com|youtu\\.be|ko-fi\\.com|paypal\\.|buymeacoffee\\.com|\\/profile\\/)/i;
+  const addReq = (rawName, rawUrl) => {
+    const clean = cleanMetaText(String(rawName || '')
+      .replace(/^[\\s,;•*\\-–]+|[\\s,;•*\\-–.]+$/g, '')
+      .replace(/^(?:and|or)\\s+/i, ''));
+    if (!clean || clean.length < 2 || clean.length > 90) return;
+    if (/^(?:here|link|click here|download|patreon|discord|none|n\\/a)$/i.test(clean)) return;
+    const key = clean.toLowerCase();
+    if (seenReq.has(key)) return;
+    seenReq.add(key);
+    const urlOut = rawUrl && /^https?:\\/\\//i.test(rawUrl) && !nonModReqRe.test(rawUrl) ? rawUrl : null;
+    requirements.push({ name: clean, url: urlOut });
+  };
+  document.querySelectorAll('p, li, div').forEach((el) => {
+    if (requirements.length >= 10) return;
+    const txt = (el.innerText || '').trim();
+    if (!txt || txt.length > 500) return;
+    if (!/^(?:requirements?|requires|required\\s+mods?|dependencies)\\s*[:\\-–]?/i.test(txt)) return;
+    // Skip huge container divs that wrap an entire post
+    if (el.children && el.querySelectorAll('p, div').length > 4) return;
+    let foundLink = false;
+    el.querySelectorAll('a[href]').forEach((a) => {
+      const href = a.href || a.getAttribute('href') || '';
+      if (nonModReqRe.test(href)) return;
+      const lbl = (a.innerText || a.textContent || '').trim();
+      if (lbl) {
+        addReq(lbl, href);
+        foundLink = true;
+      }
+    });
+    if (!foundLink) {
+      const nextEl = el.nextElementSibling;
+      if (nextEl && (nextEl.tagName === 'UL' || nextEl.tagName === 'OL')) {
+        nextEl.querySelectorAll('a[href]').forEach((a) => {
+          const href = a.href || a.getAttribute('href') || '';
+          if (nonModReqRe.test(href)) return;
+          const lbl = (a.innerText || a.textContent || '').trim();
+          if (lbl) {
+            addReq(lbl, href);
+            foundLink = true;
+          }
+        });
+      }
+    }
+    if (!foundLink) {
+      const afterLabel = txt.replace(/^(?:requirements?|requires|required\\s+mods?|dependencies)\\s*[:\\-–]?\\s*/i, '');
+      for (const part of afterLabel.split(/,|;|\\band\\b|\\n/i)) {
+        addReq(part, null);
+      }
+    }
+  });
+
   return {
     url,
     site,
@@ -1556,6 +1670,7 @@ export const BROWSER_PAGE_INSPECT_SCRIPT = `(() => {
     version,
     updatedAt,
     remoteFiles: remoteFiles.length > 0 ? remoteFiles : undefined,
+    requirements: requirements.length > 0 ? requirements : undefined,
     isAuthOrChallengePage
   };
 })()`;
