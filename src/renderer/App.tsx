@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   AdBlockerStatus,
   ApplyUpdateInput,
@@ -110,6 +110,7 @@ export default function App() {
   const [appUpdateInfo, setAppUpdateInfo] = useState<AppUpdateCheckResult | null>(null);
   const [appUpdateModalOpen, setAppUpdateModalOpen] = useState(false);
   const [sandboxArchivesDir, setSandboxArchivesDir] = useState<string | null>(null);
+  const lastAutoCheckedModsVaultRef = useRef<string | null>(null);
 
   const [toasts, setToasts] = useState<Toast[]>([]);
 
@@ -208,6 +209,61 @@ export default function App() {
       clearTimeout(timer);
     };
   }, [autoCheckEnabled, appUpdateRepoUrl]);
+
+  // Automatic background mod update check once per vault on launch
+  const autoCheckModsEnabled = settings?.autoCheckModUpdatesOnLaunch ?? false;
+  const activeModsDir = settings?.modsDir ?? null;
+  const trackedModsCount = scan?.trackedMods.length ?? 0;
+  useEffect(() => {
+    if (!autoCheckModsEnabled || !activeModsDir || trackedModsCount === 0) return;
+    if (lastAutoCheckedModsVaultRef.current === activeModsDir) return;
+    lastAutoCheckedModsVaultRef.current = activeModsDir;
+
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      if (cancelled) return;
+      setCheckingAll(true);
+      void window.api
+        .checkAllModUpdates()
+        .then(async (results) => {
+          if (cancelled) return;
+          const updatedTracked = await window.api.listTrackedMods();
+          if (cancelled) return;
+          const updatesNow = updatedTracked.filter((m) => m.updateStatus === 'update_available').length;
+          setScan((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  trackedMods: updatedTracked,
+                  stats: {
+                    ...prev.stats,
+                    trackedCount: updatedTracked.length,
+                    updatesAvailable: updatesNow,
+                  },
+                }
+              : prev
+          );
+          const foundUpdates = results.filter((r) => r.status === 'update_available').length;
+          if (foundUpdates > 0) {
+            pushToast(
+              `Startup check found ${foundUpdates} tracked mod update${foundUpdates === 1 ? '' : 's'} available!`,
+              'success'
+            );
+          }
+        })
+        .catch(() => {
+          // silent fail if offline at startup
+        })
+        .finally(() => {
+          if (!cancelled) setCheckingAll(false);
+        });
+    }, 1500);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [autoCheckModsEnabled, activeModsDir, trackedModsCount, pushToast]);
 
   // Subscribe to intercepted downloads from the persistent in-app browser
   useEffect(() => {

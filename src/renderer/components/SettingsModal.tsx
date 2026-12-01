@@ -62,6 +62,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [appUpdateRepoUrl, setAppUpdateRepoUrl] = useState(settings.appUpdateRepoUrl);
   const [appUpdateToken, setAppUpdateToken] = useState(settings.appUpdateToken);
   const [appUpdateAutoCheck, setAppUpdateAutoCheck] = useState(settings.appUpdateAutoCheck);
+  const [autoCheckModUpdatesOnLaunch, setAutoCheckModUpdatesOnLaunch] = useState(
+    settings.autoCheckModUpdatesOnLaunch
+  );
   const [checkingAppUpdate, setCheckingAppUpdate] = useState(false);
   const [appUpdateResult, setAppUpdateResult] = useState<AppUpdateCheckResult | null>(
     lastAppUpdateCheck ?? null
@@ -202,6 +205,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           appUpdateRepoUrl.trim() || 'https://git.trevorstocks.ca/FaroeGames/plumbob-vault',
         appUpdateToken: appUpdateToken.trim(),
         appUpdateAutoCheck,
+        autoCheckModUpdatesOnLaunch,
       });
       onClose();
     } finally {
@@ -429,6 +433,25 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <div className="text-[11px] text-slate-500">
                 Blocks popunder ads, ad redirect hijacks, and ad networks on LoversLab and other
                 sites while keeping sign-in challenges and mod download mirrors working.
+              </div>
+            </div>
+          </label>
+
+          {/* Auto-Check Mod Updates on Launch */}
+          <label className="flex items-start gap-2.5 p-3 rounded-lg bg-slate-950/70 border border-slate-800 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={autoCheckModUpdatesOnLaunch}
+              onChange={(e) => setAutoCheckModUpdatesOnLaunch(e.target.checked)}
+              className="mt-0.5 accent-emerald-500"
+            />
+            <div>
+              <div className="text-slate-200 font-medium">
+                Automatically check tracked mods for updates on launch
+              </div>
+              <div className="text-[11px] text-slate-500">
+                Quietly runs a background update check for your tracked mods right after Plumbob
+                Vault finishes its startup folder scan (reusing session metadata for shared URLs).
               </div>
             </div>
           </label>

@@ -102,6 +102,49 @@ export const BrowserPane: React.FC<BrowserPaneProps> = ({
   const [inspecting, setInspecting] = useState(false);
   const [ready, setReady] = useState(false);
   const lastAutoInspectedNonceRef = useRef<number>(-1);
+  const lastMouseNavAtRef = useRef<number>(0);
+
+  // Handle mouse Back/Forward thumb buttons (Windows WM_APPCOMMAND + mouseup button 3/4 + macOS swipe)
+  useEffect(() => {
+    if (!visible) return;
+    const triggerNav = (dir: 'back' | 'forward') => {
+      const now = Date.now();
+      if (now - lastMouseNavAtRef.current < 160) return;
+      const wv = webviewRef.current;
+      if (!wv) return;
+      try {
+        if (dir === 'back' && wv.canGoBack()) {
+          lastMouseNavAtRef.current = now;
+          wv.goBack();
+        } else if (dir === 'forward' && wv.canGoForward()) {
+          lastMouseNavAtRef.current = now;
+          wv.goForward();
+        }
+      } catch {
+        // ignore if webview not yet ready
+      }
+    };
+
+    const unsubIpc = window.api.onBrowserNavCommand((dir) => {
+      triggerNav(dir);
+    });
+
+    const onMouseUp = (e: MouseEvent) => {
+      if (e.button === 3) {
+        e.preventDefault();
+        triggerNav('back');
+      } else if (e.button === 4) {
+        e.preventDefault();
+        triggerNav('forward');
+      }
+    };
+
+    window.addEventListener('mouseup', onMouseUp, true);
+    return () => {
+      unsubIpc();
+      window.removeEventListener('mouseup', onMouseUp, true);
+    };
+  }, [visible]);
 
   const currentQueueMod =
     queueMods.length > 0 && queueIndex >= 0 && queueIndex < queueMods.length

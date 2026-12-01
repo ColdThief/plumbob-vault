@@ -65,7 +65,10 @@ import {
 import {
   applyBrowserMetadataToMatchingMods,
   BROWSER_PAGE_INSPECT_SCRIPT,
+  cacheBrowserPageMetadata,
   checkTrackedModUpdate,
+  clearSessionUrlCache,
+  getCachedUrlProbe,
   probeModSourceUrl,
 } from './adapters';
 import {
@@ -635,16 +638,25 @@ function registerIpcHandlers(): void {
   ipcMain.handle('updates:check-all', async () => {
     const mods = db.listTrackedMods();
     const sessionFetch = getBrowserSessionFetch();
+    const batchMetaCache = new Map<string, BrowserPageMetadata>();
     const results = [];
     for (const m of mods) {
-      results.push(await checkTrackedModUpdate(db, m.id, sessionFetch));
+      results.push(await checkTrackedModUpdate(db, m.id, sessionFetch, batchMetaCache));
     }
     return results;
   });
 
-  ipcMain.handle('updates:probe-url', (_e, url: string) =>
-    probeModSourceUrl(url, db.getSettings().curseforgeApiKey, globalThis.fetch, getBrowserSessionFetch())
+  ipcMain.handle('updates:probe-url', (_e, url: string, forceRefresh = false) =>
+    probeModSourceUrl(
+      url,
+      db.getSettings().curseforgeApiKey,
+      globalThis.fetch,
+      getBrowserSessionFetch(),
+      forceRefresh
+    )
   );
+
+  ipcMain.handle('updates:get-cached-url', (_e, url: string) => getCachedUrlProbe(url));
 
   ipcMain.handle('curseforge:match-installed', async () => {
     const settings = db.getSettings();
@@ -723,12 +735,16 @@ function registerIpcHandlers(): void {
       BROWSER_PAGE_INSPECT_SCRIPT,
       true
     )) as BrowserPageMetadata;
+    if (meta && !meta.isAuthOrChallengePage) {
+      cacheBrowserPageMetadata(meta);
+    }
     return meta;
   });
 
   ipcMain.handle('browser:clear-session', async () => {
     const modSession = session.fromPartition(BROWSER_PARTITION);
     await modSession.clearStorageData();
+    clearSessionUrlCache();
   });
 
   ipcMain.handle('browser:adblock-status', () => adBlocker.getStatus());
@@ -937,6 +953,25 @@ function createWindow(): void {
   });
 
   mainWindow.setMenuBarVisibility(false);
+
+  // Route hardware mouse Back/Forward thumb buttons (Windows WM_APPCOMMAND)
+  // and macOS trackpad horizontal swipes to the In-App Browser
+  mainWindow.on('app-command', (_e, cmd) => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (cmd === 'browser-backward') {
+      mainWindow.webContents.send('browser:nav-command', 'back');
+    } else if (cmd === 'browser-forward') {
+      mainWindow.webContents.send('browser:nav-command', 'forward');
+    }
+  });
+  mainWindow.on('swipe', (_e, direction) => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (direction === 'left') {
+      mainWindow.webContents.send('browser:nav-command', 'back');
+    } else if (direction === 'right') {
+      mainWindow.webContents.send('browser:nav-command', 'forward');
+    }
+  });
 
   if (isSmokeTest) {
     const smokeLogArg = process.argv.find((a) => a.startsWith('--smoke-log='));

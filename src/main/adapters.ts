@@ -10,15 +10,130 @@ import type {
 import {
   canonicalSourceUrlKey,
   detectSourceSite,
+  evaluateModUpdate,
   extractNewestDateFromText,
   extractVersionFromText,
-  isVersionDifferent,
   normalizeModSourceUrl,
   parseDateVersionToIso,
+  parseFlexibleDateToMs,
   pickBestRemoteFileForMod,
 } from '../shared/normalize';
 import { APP_VERSION } from '../shared/version';
 import type { AppDatabase } from './db';
+
+interface SessionUrlCacheEntry {
+  probe: UrlProbeResult;
+  meta: BrowserPageMetadata;
+  cachedAt: number;
+}
+
+const sessionUrlCache = new Map<string, SessionUrlCacheEntry>();
+
+function formatDateYmd(ms: number): string {
+  return new Date(ms).toISOString().slice(0, 10);
+}
+
+/**
+ * Return cached probe metadata for a URL scraped earlier in this app session (zero network traffic).
+ */
+export function getCachedUrlProbe(rawUrl: string): UrlProbeResult | null {
+  const key = canonicalSourceUrlKey(rawUrl);
+  if (!key) return null;
+  const entry = sessionUrlCache.get(key);
+  if (!entry) return null;
+  return {
+    ...entry.probe,
+    fromCache: true,
+    message: entry.probe.message.includes('(cached')
+      ? entry.probe.message
+      : `${entry.probe.message} (cached for this session)`,
+  };
+}
+
+/**
+ * Store freshly inspected In-App Browser page metadata in the session cache so linking
+ * multiple local mods from the same LoversLab/Patreon page reuses the scraped file list instantly.
+ */
+export function cacheBrowserPageMetadata(meta: BrowserPageMetadata): void {
+  if (!meta.url || meta.isAuthOrChallengePage) return;
+  const canonical = normalizeModSourceUrl(meta.url);
+  const key = canonicalSourceUrlKey(canonical);
+  if (!key) return;
+
+  const existing = sessionUrlCache.get(key);
+  const mergedRemoteFiles =
+    meta.remoteFiles && meta.remoteFiles.length > 0
+      ? meta.remoteFiles
+      : existing?.probe.remoteFiles;
+  const mergedMeta: BrowserPageMetadata = {
+    ...meta,
+    url: canonical,
+    remoteFiles: mergedRemoteFiles,
+  };
+
+  const fileCountNote =
+    mergedRemoteFiles && mergedRemoteFiles.length > 1
+      ? ` — ${mergedRemoteFiles.length} download files detected`
+      : '';
+  const paywallNote =
+    meta.isPaywalled && (!mergedRemoteFiles || mergedRemoteFiles.length === 0)
+      ? ' (Post appears paywalled for non-members — subscribe & open in In-App Browser to see download files)'
+      : '';
+
+  const probe: UrlProbeResult = {
+    ok: true,
+    canonicalUrl: canonical,
+    sourceSite: meta.site,
+    sourceExternalId: meta.sourceExternalId ?? existing?.probe.sourceExternalId ?? null,
+    title: meta.title ?? existing?.probe.title ?? null,
+    author: meta.author ?? existing?.probe.author ?? null,
+    version: meta.version ?? existing?.probe.version ?? null,
+    updatedAt: meta.updatedAt ?? existing?.probe.updatedAt ?? null,
+    remoteFiles: mergedRemoteFiles,
+    directDownloadStatus: existing?.probe.directDownloadStatus ?? 'unknown',
+    requiresBrowser: false,
+    fromCache: false,
+    isPaywalled: meta.isPaywalled,
+    message: meta.title
+      ? `Fetched metadata for "${meta.title}"${meta.version ? ` (${meta.version})` : ''}${fileCountNote}.${paywallNote}`
+      : `Page metadata captured${fileCountNote}.${paywallNote}`,
+  };
+
+  sessionUrlCache.set(key, { probe, meta: mergedMeta, cachedAt: Date.now() });
+}
+
+export function clearSessionUrlCache(): void {
+  sessionUrlCache.clear();
+}
+
+function setSessionUrlProbeCache(probe: UrlProbeResult, meta?: BrowserPageMetadata): void {
+  if (!probe.ok || !probe.canonicalUrl) return;
+  const key = canonicalSourceUrlKey(probe.canonicalUrl);
+  if (!key) return;
+  const existing = sessionUrlCache.get(key);
+  const mergedRemoteFiles =
+    probe.remoteFiles && probe.remoteFiles.length > 0
+      ? probe.remoteFiles
+      : existing?.probe.remoteFiles;
+  const cleanProbe: UrlProbeResult = {
+    ...probe,
+    remoteFiles: mergedRemoteFiles,
+    fromCache: false,
+  };
+  const cachedMeta: BrowserPageMetadata = meta ?? {
+    url: probe.canonicalUrl,
+    site: probe.sourceSite,
+    title: probe.title,
+    author: probe.author,
+    version: probe.version,
+    updatedAt: probe.updatedAt,
+    sourceExternalId: probe.sourceExternalId,
+    remoteFiles: mergedRemoteFiles,
+    isAuthOrChallengePage: false,
+    isPaywalled: probe.isPaywalled,
+  };
+  sessionUrlCache.set(key, { probe: cleanProbe, meta: cachedMeta, cachedAt: Date.now() });
+}
 
 const SIMS4_CURSEFORGE_GAME_ID = 78062;
 const TRAY_FILE_NAME_RE = /\btray(?:\s+files?|\s+only|files?)?\b/i;
@@ -176,14 +291,36 @@ export function parseLoversLabHtml(html: string, url: string): BrowserPageMetada
 
 /**
  * Parse LoversLab's "?do=download" multi-file modal HTML (or embedded download list)
- * into individual downloadable files + extracted versions (e.g. "AWE-Core 1.2.1.zip",
- * "AWE-ActorAndProducerCareers 3.2.0.zip").
+ * into individual downloadable files + extracted versions + per-file upload dates
+ * (e.g. "AWE-Core 1.2.1.zip" / "8.51 kB / June 14",
+ *  "AWE-ActorAndProducerCareers 3.2.0.zip" / "4 MB / September 29").
  */
 export function parseLoversLabDownloadFilesHtml(html: string): RemoteFileCandidate[] {
   const seen = new Set<string>();
   const out: RemoteFileCandidate[] = [];
 
-  const addCandidate = (rawName: string) => {
+  const extractUploadDateFromSnippet = (snippet: string): string | null => {
+    const timeMatch = /<time[^>]+datetime="([^"]+)"/i.exec(snippet);
+    if (timeMatch) {
+      const ms = parseFlexibleDateToMs(timeMatch[1]);
+      if (ms !== null) return timeMatch[1];
+    }
+    const plain = stripHtml(snippet);
+    // Match LoversLab "8.51 kB / June 14" or "4 MB / September 29, 2025" or "120 kB / Yesterday"
+    const slashDateMatch =
+      /(?:\b\d+(?:\.\d+)?\s*(?:b|kb|mb|gb)\s*\/\s*)([A-Za-z]+\s+\d{1,2}(?:st|nd|rd|th)?(?:,?\s+\d{4})?|\d{1,2}\s+[A-Za-z]+(?:,?\s+\d{4})?|yesterday|today|\d+\s+(?:minute|hour|day|week)s?\s+ago)/i.exec(
+        plain
+      );
+    if (slashDateMatch) {
+      const ms = parseFlexibleDateToMs(slashDateMatch[1]);
+      if (ms !== null) return formatDateYmd(ms);
+    }
+    const explicitDate = extractNewestDateFromText(plain);
+    if (explicitDate) return explicitDate;
+    return null;
+  };
+
+  const addCandidate = (rawName: string, trailingHtml = '') => {
     const clean = stripHtml(rawName).trim();
     if (!clean || clean.length > 160) return;
     if (!/\.(zip|rar|7z|package|ts4script)$/i.test(clean)) return;
@@ -193,16 +330,30 @@ export function parseLoversLabDownloadFilesHtml(html: string): RemoteFileCandida
 
     const rawVer = extractVersionFromText(clean);
     const iso = rawVer ? parseDateVersionToIso(rawVer) : null;
+    const uploadedAt = extractUploadDateFromSnippet(trailingHtml) ?? iso ?? null;
     out.push({
       fileName: clean,
       version: iso ?? rawVer ?? null,
+      updatedAt: uploadedAt,
     });
   };
+
+  // Prefer structured IPS list items so each filename pairs cleanly with its own row's upload date
+  const liRegex = /<li[^>]*class="[^"]*ipsDataItem[^"]*"[^>]*>([\s\S]*?)<\/li>/gi;
+  for (const li of html.matchAll(liRegex)) {
+    const rowHtml = li[1];
+    const nameMatch = />\s*([^<>\r\n]{2,150}\.(?:zip|rar|7z|package|ts4script))\s*</i.exec(rowHtml);
+    if (nameMatch) {
+      addCandidate(nameMatch[1], rowHtml);
+    }
+  }
 
   for (const m of html.matchAll(
     />\s*([^<>\r\n]{2,150}\.(?:zip|rar|7z|package|ts4script))\s*</gi
   )) {
-    addCandidate(m[1]);
+    const idx = m.index ?? 0;
+    const trailing = html.slice(idx + m[0].length, idx + m[0].length + 450);
+    addCandidate(m[1], trailing);
   }
   return out;
 }
@@ -338,7 +489,8 @@ export function extractGitHubRepo(url: string): { owner: string; repo: string } 
 export async function checkTrackedModUpdate(
   db: AppDatabase,
   trackedModId: number,
-  pageFetchImpl: typeof fetch = globalThis.fetch
+  pageFetchImpl: typeof fetch = globalThis.fetch,
+  batchMetaCache?: Map<string, BrowserPageMetadata>
 ): Promise<SiteCheckResult> {
   const mod = db.getTrackedMod(trackedModId);
   if (!mod) throw new Error(`Tracked mod ${trackedModId} not found`);
@@ -357,6 +509,12 @@ export async function checkTrackedModUpdate(
 
   const site = mod.sourceSite || detectSourceSite(mod.sourceUrl);
   const settings = db.getSettings();
+  const urlKey = canonicalSourceUrlKey(mod.sourceUrl);
+
+  // Reuse already-scraped page metadata within the same "Check All" batch for shared-URL mods
+  if (batchMetaCache && urlKey && batchMetaCache.has(urlKey)) {
+    return applyMetadataToMod(db, mod, batchMetaCache.get(urlKey)!, now);
+  }
 
   // 1. CurseForge Core API (optional personal x-api-key — zero ads required)
   if (site === 'curseforge' && settings.curseforgeApiKey.trim()) {
@@ -400,21 +558,19 @@ export async function checkTrackedModUpdate(
               updatedAt: a.updated_at ?? rel.published_at ?? null,
             };
           });
-        return applyMetadataToMod(
-          db,
-          mod,
-          {
-            url: mod.sourceUrl,
-            site: 'generic',
-            title: rel.name || ghRepo.repo,
-            author: ghRepo.owner,
-            version,
-            updatedAt: rel.published_at ?? null,
-            remoteFiles: remoteFiles.length > 0 ? remoteFiles : undefined,
-            isAuthOrChallengePage: false,
-          },
-          now
-        );
+        const ghMeta: BrowserPageMetadata = {
+          url: mod.sourceUrl,
+          site: 'generic',
+          title: rel.name || ghRepo.repo,
+          author: ghRepo.owner,
+          version,
+          updatedAt: rel.published_at ?? null,
+          remoteFiles: remoteFiles.length > 0 ? remoteFiles : undefined,
+          isAuthOrChallengePage: false,
+        };
+        if (batchMetaCache && urlKey) batchMetaCache.set(urlKey, ghMeta);
+        cacheBrowserPageMetadata(ghMeta);
+        return applyMetadataToMod(db, mod, ghMeta, now);
       }
     } catch {
       // Fall through to generic HTML fetch
@@ -490,6 +646,11 @@ export async function checkTrackedModUpdate(
           meta.remoteFiles = dlFiles;
         }
       }
+    }
+
+    if (!meta.isAuthOrChallengePage) {
+      if (batchMetaCache && urlKey) batchMetaCache.set(urlKey, meta);
+      cacheBrowserPageMetadata(meta);
     }
 
     return applyMetadataToMod(db, mod, meta, now);
@@ -641,8 +802,14 @@ async function checkCurseForgeApi(
       cfMod.dateModified ??
       null;
     const remoteUpdatedAt = latestFile?.fileDate ?? cfMod.dateModified ?? null;
-    const hasUpdate = isVersionDifferent(mod.installedVersion, remoteVersion);
-    const status = remoteVersion ? (hasUpdate ? 'update_available' : 'up_to_date') : 'unknown';
+    const evalRes = evaluateModUpdate({
+      installedVersion: mod.installedVersion,
+      remoteVersion,
+      localMtimeMs: mod.localMtimeMs,
+      remoteUpdatedAt,
+    });
+    const hasUpdate = evalRes.hasUpdate;
+    const status = evalRes.status;
 
     const directDownloadStatus =
       cfMod.allowModDistribution === false
@@ -763,8 +930,13 @@ export function applyMetadataToMod(
     };
   }
 
-  const remoteVersion = matchedRemoteFile?.version ?? meta.version ?? meta.updatedAt ?? null;
-  if (!remoteVersion) {
+  const effectiveUpdatedAt = matchedRemoteFile?.updatedAt ?? meta.updatedAt ?? mod.remoteUpdatedAt;
+  const remoteVersion =
+    matchedRemoteFile?.version ??
+    meta.version ??
+    (effectiveUpdatedAt ? parseDateVersionToIso(effectiveUpdatedAt) ?? effectiveUpdatedAt : null);
+
+  if (!remoteVersion && !effectiveUpdatedAt) {
     db.updateTrackedMod(mod.id, {
       lastCheckedAt: now,
       updateStatus: 'needs_browser_check',
@@ -776,13 +948,18 @@ export function applyMetadataToMod(
       remoteVersion: mod.remoteVersion,
       remoteUpdatedAt: meta.updatedAt ?? mod.remoteUpdatedAt,
       detectedTitle: meta.title,
-      message: 'Opened page cleanly, but no explicit version string was detected.',
+      message: 'Opened page cleanly, but no explicit version or upload date was detected.',
     };
   }
 
-  const hasUpdate = isVersionDifferent(mod.installedVersion, remoteVersion);
-  const status = hasUpdate ? 'update_available' : 'up_to_date';
-  const effectiveUpdatedAt = matchedRemoteFile?.updatedAt ?? meta.updatedAt ?? mod.remoteUpdatedAt;
+  const evalRes = evaluateModUpdate({
+    installedVersion: mod.installedVersion,
+    remoteVersion,
+    localMtimeMs: mod.localMtimeMs,
+    remoteUpdatedAt: effectiveUpdatedAt,
+  });
+  const hasUpdate = evalRes.hasUpdate;
+  const status = evalRes.status === 'unknown' ? 'needs_browser_check' : evalRes.status;
 
   db.updateTrackedMod(mod.id, {
     remoteVersion,
@@ -793,15 +970,26 @@ export function applyMetadataToMod(
   });
 
   const fileTag = matchedRemoteFile ? ` [${matchedRemoteFile.fileName}]` : '';
+  const localDateLabel = mod.localMtimeMs ? formatDateYmd(mod.localMtimeMs) : null;
+  const remoteDateLabel = evalRes.remoteDateMs ? formatDateYmd(evalRes.remoteDateMs) : null;
+  let message: string;
+  if (hasUpdate && evalRes.reason === 'remote_file_newer' && remoteDateLabel && localDateLabel) {
+    message = `Update available: uploaded ${remoteDateLabel} is newer than on-disk file (${localDateLabel})${fileTag}`;
+  } else if (!hasUpdate && evalRes.reason === 'up_to_date_date' && remoteDateLabel && localDateLabel) {
+    message = `Up to date: on-disk file (${localDateLabel}) is current vs remote upload (${remoteDateLabel})${fileTag}`;
+  } else if (hasUpdate) {
+    message = `Update available: ${remoteVersion ?? remoteDateLabel}${fileTag} (installed: ${mod.installedVersion ?? localDateLabel ?? 'unset'})`;
+  } else {
+    message = `Up to date (${remoteVersion ?? remoteDateLabel})${fileTag}`;
+  }
+
   return {
     trackedModId: mod.id,
     status,
     remoteVersion,
     remoteUpdatedAt: effectiveUpdatedAt,
     detectedTitle: meta.title,
-    message: hasUpdate
-      ? `Update available: ${remoteVersion}${fileTag} (installed: ${mod.installedVersion ?? 'unset'})`
-      : `Up to date (${remoteVersion})${fileTag}`,
+    message,
   };
 }
 
@@ -819,6 +1007,10 @@ export function applyBrowserMetadataToMatchingMods(
 ): SiteCheckResult {
   const primary = db.getTrackedMod(primaryModId);
   if (!primary) throw new Error(`Tracked mod ${primaryModId} not found`);
+
+  if (!meta.isAuthOrChallengePage) {
+    cacheBrowserPageMetadata(meta);
+  }
 
   const primaryRes = applyMetadataToMod(db, primary, meta, now);
   if (meta.isAuthOrChallengePage || !meta.remoteFiles || meta.remoteFiles.length === 0) {
@@ -890,46 +1082,68 @@ export function parsePatreonHtml(html: string, url: string): BrowserPageMetadata
   }
 
   // 1. Scan attachment filenames embedded in HTML or Patreon SSR JSON (e.g. "file_name":"..._03_21_2026.zip")
-  const attachmentNames: string[] = [];
+  const attachmentEntries: Array<{ fileName: string; uploadedAt: string | null }> = [];
   for (const m of html.matchAll(
     /"(?:file_name|filename|name)"\s*:\s*"([^"\\]{3,160}\.(?:zip|rar|7z|package|ts4script))"/gi
   )) {
-    attachmentNames.push(m[1].trim());
+    const idx = m.index ?? 0;
+    const objStart = Math.max(html.lastIndexOf('{', idx), idx - 220, 0);
+    const closeBrace = html.indexOf('}', idx + m[0].length);
+    const objEnd =
+      closeBrace !== -1 && closeBrace < idx + m[0].length + 280
+        ? closeBrace + 1
+        : idx + m[0].length + 250;
+    const nearby = html.slice(objStart, objEnd);
+    const tsMatch = /"(?:updated_at|created_at)"\s*:\s*"(20\d{2}-\d{2}-\d{2}[^"]*)"/i.exec(nearby);
+    attachmentEntries.push({
+      fileName: m[1].trim(),
+      uploadedAt: tsMatch ? tsMatch[1] : null,
+    });
+  }
+  for (const m of html.matchAll(
+    /<a[^>]+(?:href="[^"]*patreon\.com\/file[^"]*"|data-tag="[^"]*attachment[^"]*")[^>]*>([\s\S]{1,220}?)<\/a>/gi
+  )) {
+    const label = stripHtml(m[1]).trim();
+    if (/\.(zip|rar|7z|package|ts4script)\b/i.test(label)) {
+      attachmentEntries.push({ fileName: label, uploadedAt: null });
+    }
   }
   for (const m of html.matchAll(
     />\s*([^<>\r\n]{3,140}\.(?:zip|rar|7z|package|ts4script))\s*</gi
   )) {
-    attachmentNames.push(stripHtml(m[1]));
+    attachmentEntries.push({ fileName: stripHtml(m[1]), uploadedAt: null });
   }
   const textWithLines = stripHtmlPreserveLines(html);
   for (const m of textWithLines.matchAll(
     /(?:^|[\s"'<>|(])([A-Za-z0-9[\]()_.-]{3,140}\.(?:zip|rar|7z|package|ts4script))(?=$|[\s"'<>|),])/gi
   )) {
-    attachmentNames.push(m[1].trim());
+    attachmentEntries.push({ fileName: m[1].trim(), uploadedAt: null });
   }
 
   let bestAttachmentVersion: string | null = null;
   let newestAttachmentDate: string | null = null;
   const seenAtt = new Set<string>();
   const remoteFiles: RemoteFileCandidate[] = [];
-  for (const fname of attachmentNames) {
-    const cleanName = fname.trim();
+  for (const entry of attachmentEntries) {
+    const cleanName = entry.fileName.trim();
     const key = cleanName.toLowerCase();
     const v = extractVersionFromText(cleanName);
     const iso = v ? parseDateVersionToIso(v) : null;
+    const entryDateIso =
+      iso ?? (entry.uploadedAt ? parseDateVersionToIso(entry.uploadedAt) : null);
     if (cleanName && !seenAtt.has(key)) {
       seenAtt.add(key);
       remoteFiles.push({
         fileName: cleanName,
         version: iso ?? v ?? null,
+        updatedAt: entry.uploadedAt ?? iso ?? null,
       });
     }
+    if (entryDateIso && (!newestAttachmentDate || entryDateIso > newestAttachmentDate)) {
+      newestAttachmentDate = entryDateIso;
+    }
     if (!v) continue;
-    if (iso) {
-      if (!newestAttachmentDate || iso > newestAttachmentDate) {
-        newestAttachmentDate = iso;
-      }
-    } else if (!bestAttachmentVersion) {
+    if (!iso && !bestAttachmentVersion) {
       bestAttachmentVersion = v;
     }
   }
@@ -1004,16 +1218,33 @@ export function parsePatreonHtml(html: string, url: string): BrowserPageMetadata
 
   const requirements = extractRequirementsFromHtml(html);
 
+  const isPaywalled =
+    remoteFiles.length === 0 &&
+    (/"current_user_can_view"\s*:\s*false/i.test(html) ||
+      /"can_view"\s*:\s*false/i.test(html) ||
+      /"is_locked"\s*:\s*true/i.test(html) ||
+      /\b(?:join\s+to\s+unlock|unlock\s+this\s+post|become\s+a\s+member\s+to\s+unlock|subscribe\s+to\s+unlock)\b/i.test(
+        textWithLines
+      ));
+
+  const postUpdatedAt = newestDate ?? newestFallbackTsRaw;
+  if (postUpdatedAt) {
+    for (const rf of remoteFiles) {
+      if (!rf.updatedAt) rf.updatedAt = postUpdatedAt;
+    }
+  }
+
   return {
     url,
     site: 'patreon',
     title: rawTitle,
     author,
     version,
-    updatedAt: newestDate ?? newestFallbackTsRaw,
+    updatedAt: postUpdatedAt,
     remoteFiles: remoteFiles.length > 0 ? remoteFiles : undefined,
     requirements: requirements.length > 0 ? requirements : undefined,
     isAuthOrChallengePage,
+    isPaywalled,
   };
 }
 
@@ -1071,13 +1302,21 @@ export async function probeModSourceUrl(
   rawUrl: string,
   curseforgeApiKey: string,
   fetchImpl: typeof fetch = globalThis.fetch,
-  pageFetchImpl: typeof fetch = fetchImpl
+  pageFetchImpl: typeof fetch = fetchImpl,
+  forceRefresh = false
 ): Promise<UrlProbeResult> {
   const trimmed = rawUrl.trim();
   const normalized = normalizeModSourceUrl(
     /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`
   );
   const site = detectSourceSite(normalized);
+
+  if (!forceRefresh) {
+    const cached = getCachedUrlProbe(normalized);
+    if (cached) {
+      return cached;
+    }
+  }
 
   // 1. CurseForge API lookup by slug when key is configured
   if (site === 'curseforge' && curseforgeApiKey.trim()) {
@@ -1144,7 +1383,7 @@ export async function probeModSourceUrl(
                 : latestFile && latestFile.downloadUrl === null
                   ? 'opt_out'
                   : 'unknown';
-          return {
+          const cfResult: UrlProbeResult = {
             ok: true,
             canonicalUrl: cfMod.links?.websiteUrl || normalized,
             sourceSite: 'curseforge',
@@ -1157,6 +1396,8 @@ export async function probeModSourceUrl(
             requiresBrowser: false,
             message: `Fetched "${cfMod.name}" from CurseForge API.`,
           };
+          setSessionUrlProbeCache(cfResult);
+          return cfResult;
         }
       }
     }
@@ -1180,13 +1421,26 @@ export async function probeModSourceUrl(
           tag_name?: string;
           name?: string;
           published_at?: string;
+          assets?: Array<{ name?: string; updated_at?: string }>;
         };
         const version =
           (rel.tag_name && (extractVersionFromText(rel.tag_name) ?? rel.tag_name.trim())) ||
           (rel.name && extractVersionFromText(rel.name)) ||
           rel.tag_name ||
           null;
-        return {
+        const remoteFiles: RemoteFileCandidate[] = (rel.assets ?? [])
+          .filter((a) => a.name && /\.(zip|rar|7z|package|ts4script)$/i.test(a.name))
+          .map((a) => {
+            const fname = a.name!.trim();
+            const rawV = extractVersionFromText(fname);
+            const iso = rawV ? parseDateVersionToIso(rawV) : null;
+            return {
+              fileName: fname,
+              version: iso ?? rawV ?? version,
+              updatedAt: a.updated_at ?? rel.published_at ?? null,
+            };
+          });
+        const ghResult: UrlProbeResult = {
           ok: true,
           canonicalUrl: normalized,
           sourceSite: 'generic',
@@ -1195,10 +1449,13 @@ export async function probeModSourceUrl(
           author: gh.owner,
           version,
           updatedAt: rel.published_at ?? null,
+          remoteFiles: remoteFiles.length > 0 ? remoteFiles : undefined,
           directDownloadStatus: 'unknown',
           requiresBrowser: false,
           message: `Fetched latest GitHub release (${version ?? 'unversioned'}) for ${gh.owner}/${gh.repo}.`,
         };
+        setSessionUrlProbeCache(ghResult);
+        return ghResult;
       }
     } catch {
       // fall through to HTML fetch
@@ -1285,7 +1542,12 @@ export async function probeModSourceUrl(
       };
     }
 
-    return {
+    const paywallHint =
+      meta.isPaywalled && (!meta.remoteFiles || meta.remoteFiles.length === 0)
+        ? ' (Post is locked for non-members on Patreon — attachments only appear for public posts or active subscriptions in the In-App Browser.)'
+        : '';
+
+    const htmlResult: UrlProbeResult = {
       ok: true,
       canonicalUrl: normalized,
       sourceSite: site,
@@ -1296,15 +1558,18 @@ export async function probeModSourceUrl(
       updatedAt: meta.updatedAt,
       remoteFiles: meta.remoteFiles,
       directDownloadStatus: 'unknown',
-      requiresBrowser: false,
+      requiresBrowser: Boolean(meta.isPaywalled),
+      isPaywalled: meta.isPaywalled,
       message: meta.title
         ? `Fetched metadata for "${meta.title}"${meta.version ? ` (${meta.version})` : ''}${
             meta.remoteFiles && meta.remoteFiles.length > 1
               ? ` — ${meta.remoteFiles.length} download files detected`
               : ''
-          }.`
-        : 'Page reached cleanly — fill in any missing fields below.',
+          }.${paywallHint}`
+        : `Page reached cleanly — fill in any missing fields below.${paywallHint}`,
     };
+    setSessionUrlProbeCache(htmlResult, meta);
+    return htmlResult;
   } catch (err) {
     return {
       ok: false,
@@ -1466,32 +1731,63 @@ export const BROWSER_PAGE_INSPECT_SCRIPT = `(() => {
   }
 
   // 1. Inspect downloadable attachment links (.zip/.rar/.7z/.package/.ts4script) — highest accuracy on Patreon/LoversLab/wicked.cc!
-  const attachmentTexts = [];
-  document.querySelectorAll('a, button, [role="button"], [data-tag*="attachment"], .ipsDataItem_title, .ipsDialog h4, .ipsDialog .ipsType_break').forEach((el) => {
-    const t = (el.innerText || el.textContent || '').trim();
-    if (t && t.length <= 180 && /\\.(zip|rar|7z|package|ts4script)\\b/i.test(t)) {
-      attachmentTexts.push(t);
+  const parseRowUploadDate = (rowEl) => {
+    if (!rowEl) return null;
+    const tEl = rowEl.querySelector('time[datetime]');
+    if (tEl) {
+      const dt = tEl.getAttribute('datetime');
+      if (dt) return dt;
+    }
+    const rowTxt = (rowEl.innerText || '').trim();
+    const explicit = findNewestDate(rowTxt);
+    if (explicit) return explicit;
+    // Match LoversLab "8.51 kB / June 14" or "4 MB / September 29"
+    const m = /(?:\\b\\d+(?:\\.\\d+)?\\s*(?:b|kb|mb|gb)\\s*\\/\\s*)(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?/i.exec(rowTxt);
+    if (m) {
+      const mon = monthMap[m[1].toLowerCase()];
+      const day = Number(m[2]);
+      if (mon && day >= 1 && day <= 31) {
+        const now = new Date();
+        let y = now.getUTCFullYear();
+        const candidate = Date.UTC(y, mon - 1, day, 12, 0, 0);
+        if (candidate > Date.now() + 86400000) y -= 1;
+        return fmtIso(y, mon, day);
+      }
+    }
+    return null;
+  };
+
+  const attachmentItems = [];
+  document.querySelectorAll('a, button, [role="button"], [data-tag*="attachment"], [data-tag="post-attachment-link"], [data-tag*="attachments"] a, a[href*="/file?"], .ipsDataItem_title, .ipsDialog h4, .ipsDialog .ipsType_break').forEach((el) => {
+    const dlAttr = typeof el.getAttribute === 'function' ? (el.getAttribute('download') || '') : '';
+    const t = (el.innerText || el.textContent || dlAttr || '').trim();
+    const firstLine = t.split(/\\r?\\n/)[0].trim();
+    if (firstLine && firstLine.length <= 180 && /\\.(zip|rar|7z|package|ts4script)\\b/i.test(firstLine)) {
+      const row = typeof el.closest === 'function'
+        ? el.closest('.ipsDataItem, li, [data-tag*="attachment"], [role="listitem"]')
+        : null;
+      attachmentItems.push({ text: firstLine, uploadedAt: parseRowUploadDate(row) });
     }
   });
   // Capture full standalone filename lines (preserving spaces like "AWE-Core 1.2.1.zip")
   for (const m of bodyText.matchAll(/^[ \\t]*([^\\r\\n]{3,140}\\.(?:zip|rar|7z|package|ts4script))[ \\t]*$/gim)) {
-    attachmentTexts.push(m[1].trim());
+    attachmentItems.push({ text: m[1].trim(), uploadedAt: null });
   }
-  const seenFullLower = attachmentTexts.map((x) => x.split(/\\r?\\n/)[0].trim().toLowerCase());
+  const seenFullLower = attachmentItems.map((x) => x.text.toLowerCase());
   for (const m of bodyText.matchAll(/(?:^|[\\s"'<>|(])([A-Za-z0-9[\\]()_.-]{3,140}\\.(?:zip|rar|7z|package|ts4script))(?=$|[\\s"'<>|),])/gi)) {
     const tok = m[1].trim();
     const tokLower = tok.toLowerCase();
     // Avoid adding truncated suffix like "1.2.1.zip" if "awe-core 1.2.1.zip" was already captured
     if (!seenFullLower.some((full) => full === tokLower || full.endsWith(' ' + tokLower))) {
-      attachmentTexts.push(tok);
+      attachmentItems.push({ text: tok, uploadedAt: null });
     }
   }
   const attachmentVers = [];
   const remoteFiles = [];
-  const seenRemoteFiles = new Set();
+  const seenRemoteFiles = new Map();
   let attachmentDate = null;
-  for (const at of attachmentTexts) {
-    const cleanAt = at.split(/\\r?\\n/)[0].trim();
+  for (const item of attachmentItems) {
+    const cleanAt = item.text.split(/\\r?\\n/)[0].trim();
     const vm = /(?:^|[\\s._(\\[-])(v(?:er(?:sion)?)?[\\s._-]*\\d+(?:\\.\\d+)*[a-z]?)(?=$|[\\s._)\\]-])/i.exec(cleanAt)
       || /(?:^|[\\s._(\\[-])(\\d+\\.\\d+(?:\\.\\d+)*[a-z]?)(?=$|[\\s._)\\]-])/i.exec(cleanAt.replace(/\\.(zip|rar|7z|package|ts4script)$/i, ''));
     const ad = findNewestDate(cleanAt);
@@ -1503,9 +1799,13 @@ export const BROWSER_PAGE_INSPECT_SCRIPT = `(() => {
     if (ad && (!attachmentDate || ad > attachmentDate)) attachmentDate = ad;
     if (cleanAt && /\\.(zip|rar|7z|package|ts4script)$/i.test(cleanAt)) {
       const k = cleanAt.toLowerCase();
+      const fileDate = item.uploadedAt || ad || null;
       if (!seenRemoteFiles.has(k)) {
-        seenRemoteFiles.add(k);
-        remoteFiles.push({ fileName: cleanAt, version: extractedVer });
+        const entry = { fileName: cleanAt, version: extractedVer, updatedAt: fileDate };
+        seenRemoteFiles.set(k, entry);
+        remoteFiles.push(entry);
+      } else if (fileDate && !seenRemoteFiles.get(k).updatedAt) {
+        seenRemoteFiles.get(k).updatedAt = fileDate;
       }
     }
   }
@@ -1662,6 +1962,11 @@ export const BROWSER_PAGE_INSPECT_SCRIPT = `(() => {
     }
   });
 
+  const isPaywalled =
+    site === 'patreon' &&
+    remoteFiles.length === 0 &&
+    /\\b(?:join\\s+to\\s+unlock|unlock\\s+this\\s+post|become\\s+a\\s+member\\s+to\\s+unlock|subscribe\\s+to\\s+unlock)\\b/i.test(bodyText);
+
   return {
     url,
     site,
@@ -1671,6 +1976,7 @@ export const BROWSER_PAGE_INSPECT_SCRIPT = `(() => {
     updatedAt,
     remoteFiles: remoteFiles.length > 0 ? remoteFiles : undefined,
     requirements: requirements.length > 0 ? requirements : undefined,
-    isAuthOrChallengePage
+    isAuthOrChallengePage,
+    isPaywalled
   };
 })()`;

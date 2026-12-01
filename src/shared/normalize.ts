@@ -613,6 +613,194 @@ export function isVersionDifferent(
 }
 
 /**
+ * Parse ISO timestamps, explicit dates ("2026-09-29", "March 21, 2026", "09/29/2026"),
+ * LoversLab year-less dates ("June 14", "September 29"), and relative labels ("yesterday",
+ * "3 hours ago") into Unix epoch milliseconds.
+ */
+export function parseFlexibleDateToMs(
+  raw: string | null | undefined,
+  nowMs = Date.now()
+): number | null {
+  if (!raw) return null;
+  const s = raw.trim();
+  if (!s) return null;
+
+  // 1. Full ISO timestamp with explicit time (e.g. "2026-09-29T14:22:00Z")
+  if (/^\d{4}-\d{2}-\d{2}T/.test(s)) {
+    const parsed = Date.parse(s);
+    if (!Number.isNaN(parsed)) return parsed;
+  }
+
+  // 2. Date-only formats (YYYY-MM-DD, MM/DD/YYYY, "March 21, 2026", "21 March 2026")
+  //    Treat date-only values as end-of-day UTC (12:00 UTC) for fair day-granularity comparison
+  const isoDate = parseDateVersionToIso(s);
+  if (isoDate) {
+    const parsed = Date.parse(`${isoDate}T12:00:00Z`);
+    if (!Number.isNaN(parsed)) return parsed;
+  }
+
+  // 3. Relative timestamps ("just now", "today", "yesterday", "5 hours ago", "2 days ago")
+  const lower = s.toLowerCase();
+  if (lower === 'today' || lower === 'just now') return nowMs;
+  if (lower === 'yesterday') return nowMs - 24 * 3600 * 1000;
+  const relMatch = /^(\d+)\s+(minute|hour|day|week)s?\s+ago$/i.exec(lower);
+  if (relMatch) {
+    const qty = Number(relMatch[1]);
+    const unit = relMatch[2].toLowerCase();
+    const mult =
+      unit === 'minute'
+        ? 60_000
+        : unit === 'hour'
+          ? 3_600_000
+          : unit === 'day'
+            ? 86_400_000
+            : 7 * 86_400_000;
+    return nowMs - qty * mult;
+  }
+
+  // 4. Year-less month + day (very common in LoversLab "?do=download" rows: "June 14", "September 29")
+  const nowDate = new Date(nowMs);
+  const currentYear = nowDate.getUTCFullYear();
+  const monDay =
+    /^(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+(0?[1-9]|[12]\d|3[01])(?:st|nd|rd|th)?$/i.exec(
+      s
+    );
+  const dayMon =
+    /^(0?[1-9]|[12]\d|3[01])(?:st|nd|rd|th)?\s+(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?$/i.exec(
+      s
+    );
+  const mName = monDay ? monDay[1].toLowerCase() : dayMon ? dayMon[2].toLowerCase() : null;
+  const dayNum = monDay ? Number(monDay[2]) : dayMon ? Number(dayMon[1]) : 0;
+  if (mName && dayNum > 0) {
+    const monthNum = MONTH_NAME_MAP[mName];
+    if (monthNum) {
+      let candidateMs = Date.UTC(currentYear, monthNum - 1, dayNum, 12, 0, 0);
+      // If that month/day is more than 24h in the future, it belongs to the previous calendar year
+      if (candidateMs > nowMs + 24 * 3600 * 1000) {
+        candidateMs = Date.UTC(currentYear - 1, monthNum - 1, dayNum, 12, 0, 0);
+      }
+      return candidateMs;
+    }
+  }
+
+  // 5. Fallback native Date.parse (handles RFC 2822 / localized date strings containing a year)
+  if (/\b20\d{2}\b/.test(s)) {
+    const fallback = Date.parse(s);
+    if (!Number.isNaN(fallback)) return fallback;
+  }
+
+  return null;
+}
+
+export interface ModUpdateEvaluation {
+  status: 'update_available' | 'up_to_date' | 'unknown';
+  hasUpdate: boolean;
+  reason:
+    | 'version_newer'
+    | 'remote_file_newer'
+    | 'up_to_date_date'
+    | 'up_to_date_version'
+    | 'unknown';
+  remoteDateMs: number | null;
+}
+
+const ONE_DAY_MS = 24 * 3600 * 1000;
+const TWO_DAYS_MS = 48 * 3600 * 1000;
+
+/**
+ * Evaluate whether a tracked mod has an update by combining:
+ * 1. Explicit version comparison (semver / date-version) when both installed & remote versions exist.
+ * 2. On-disk file modification timestamp (`localMtimeMs`) vs. remote upload date (`remoteUpdatedAt`)
+ *    across all sites (especially LoversLab, Patreon, CurseForge, wicked.cc):
+ *    - When `installedVersion` is unset/missing, comparing remote upload date vs. on-disk mtime
+ *      prevents false "Update Available" flags on freshly installed mods while catching real updates!
+ *    - When `installedVersion` matches `remoteVersion`, a remote upload > 48h newer than the
+ *      on-disk file still flags silent creator hotfixes/re-uploads!
+ */
+export function evaluateModUpdate(input: {
+  installedVersion?: string | null;
+  remoteVersion?: string | null;
+  localMtimeMs?: number | null;
+  remoteUpdatedAt?: string | null;
+  nowMs?: number;
+}): ModUpdateEvaluation {
+  const nowMs = input.nowMs ?? Date.now();
+  const installed = input.installedVersion?.trim() || null;
+  const remote = input.remoteVersion?.trim() || null;
+  const localMs =
+    typeof input.localMtimeMs === 'number' && input.localMtimeMs > 0 ? input.localMtimeMs : null;
+
+  const remoteDateMs =
+    parseFlexibleDateToMs(input.remoteUpdatedAt, nowMs) ??
+    (remote ? parseFlexibleDateToMs(remote, nowMs) : null);
+
+  // Case 1: Both installed & remote versions are known
+  if (installed && remote) {
+    const versionIndicatesUpdate = isVersionDifferent(installed, remote);
+    if (versionIndicatesUpdate) {
+      // Guard against non-date string format mismatch when on-disk date clearly matches/exceeds upload date?
+      // Only if versions are genuinely comparable (semver/date) or string-different we trust explicit version.
+      return {
+        status: 'update_available',
+        hasUpdate: true,
+        reason: 'version_newer',
+        remoteDateMs,
+      };
+    }
+    // Versions match (e.g. both 3.2.0), but check if creator uploaded a silent hotfix > 48h after local file
+    if (remoteDateMs !== null && localMs !== null && remoteDateMs > localMs + TWO_DAYS_MS) {
+      return {
+        status: 'update_available',
+        hasUpdate: true,
+        reason: 'remote_file_newer',
+        remoteDateMs,
+      };
+    }
+    return {
+      status: 'up_to_date',
+      hasUpdate: false,
+      reason: 'up_to_date_version',
+      remoteDateMs,
+    };
+  }
+
+  // Case 2: Installed version is unset (or remote version is missing) — compare upload date vs on-disk file date!
+  if (remoteDateMs !== null && localMs !== null) {
+    if (remoteDateMs > localMs + ONE_DAY_MS) {
+      return {
+        status: 'update_available',
+        hasUpdate: true,
+        reason: 'remote_file_newer',
+        remoteDateMs,
+      };
+    }
+    return {
+      status: 'up_to_date',
+      hasUpdate: false,
+      reason: 'up_to_date_date',
+      remoteDateMs,
+    };
+  }
+
+  // Case 3: No usable date comparison available — fall back to remote version presence
+  if (remote) {
+    return {
+      status: 'update_available',
+      hasUpdate: true,
+      reason: 'version_newer',
+      remoteDateMs,
+    };
+  }
+
+  return {
+    status: 'unknown',
+    hasUpdate: false,
+    reason: 'unknown',
+    remoteDateMs,
+  };
+}
+
+/**
  * Normalize a filename or pattern for separator-insensitive multi-file matching
  * ("AWE-Core 1.2.1.zip" -> "awe core 1 2 1", "AWE_Core" -> "awe core").
  */

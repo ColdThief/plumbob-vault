@@ -66,7 +66,9 @@ const api: ElectronAPI = {
     ipcRenderer.invoke('tracked:unassign-files', fileIds),
   checkModUpdate: (trackedModId: number) => ipcRenderer.invoke('updates:check-one', trackedModId),
   checkAllModUpdates: () => ipcRenderer.invoke('updates:check-all'),
-  probeModUrl: (url: string) => ipcRenderer.invoke('updates:probe-url', url),
+  probeModUrl: (url: string, forceRefresh = false) =>
+    ipcRenderer.invoke('updates:probe-url', url, forceRefresh),
+  getCachedModUrl: (url: string) => ipcRenderer.invoke('updates:get-cached-url', url),
   matchCurseForgeInstalled: () => ipcRenderer.invoke('curseforge:match-installed'),
   applyCurseForgeMatches: (matches: CurseForgeMatchCandidate[]) =>
     ipcRenderer.invoke('curseforge:apply-matches', matches),
@@ -109,6 +111,15 @@ const api: ElectronAPI = {
     ipcRenderer.on('browser:notice', listener);
     return () => {
       ipcRenderer.removeListener('browser:notice', listener);
+    };
+  },
+  onBrowserNavCommand: (callback: (direction: 'back' | 'forward') => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, payload: 'back' | 'forward') => {
+      callback(payload);
+    };
+    ipcRenderer.on('browser:nav-command', listener);
+    return () => {
+      ipcRenderer.removeListener('browser:nav-command', listener);
     };
   },
   getAdBlockerStatus: () => ipcRenderer.invoke('browser:adblock-status'),

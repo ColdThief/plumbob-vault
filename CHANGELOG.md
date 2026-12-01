@@ -8,6 +8,26 @@ Versioning convention:
 
 ---
 
+## [0.7.2] - 2026-11-30
+
+### Added
+- **Auto-Check Tracked Mod Updates on Launch (`App.tsx`, `SettingsModal.tsx`, `db.ts`):**
+  - Quietly runs a background update check for tracked mods once per vault right after startup scanning completes (toggleable under **Settings → Automatically check tracked mods for updates on launch**, enabled by default).
+- **On-Disk Date vs. Remote Upload Date Comparison Across All Sites (`normalize.ts`, `adapters.ts`, `db.ts`, `UpdatesView.tsx`):**
+  - Compares each tracked mod's newest on-disk file modification date (`localMtimeMs`) against the website's file upload date across LoversLab (including per-file `?do=download` dates like `June 14` / `September 29`), Patreon, CurseForge, `wicked.cc`, and GitHub.
+  - Prevents false "Update Available" flags when `Installed Version` is unset on freshly downloaded files, catches silent creator hotfixes/re-uploads (>48h newer than local files), and displays **`On disk`** vs. **`Uploaded`** dates right on **Tracked Updates** cards.
+- **Mouse Back & Forward Button Navigation in In-App Browser (`main.ts`, `preload.ts`, `BrowserPane.tsx`):**
+  - Wired hardware mouse Back/Forward thumb buttons (Windows `WM_APPCOMMAND` + `mouseup` buttons 3/4) and macOS trackpad horizontal swipes to navigate history inside the In-App Browser.
+- **Session-Scoped URL Metadata Cache (`adapters.ts`, `main.ts`, `preload.ts`, `TrackModModal.tsx`):**
+  - Caches scraped page metadata (including LoversLab/Patreon multi-file download lists) for the duration of the app session and across In-App Browser inspections so linking multiple mods from one page hydrates automatically with zero re-scraping.
+  - Added a **`Re-fetch`** button in **Assign / Fix Match** whenever cached session metadata is active, and deduplicated shared-URL fetches during **Check All Updates**.
+- **Collapsible Already-Assigned Downloads in Assign / Fix Match (`TrackModModal.tsx`):**
+  - Hides multi-file downloads already assigned to sibling tracked mods on the same page behind a collapsible **`Show N already-assigned download(s)`** toggle (still expandable & selectable if a file inside a zip was missed earlier).
+- **Enhanced Patreon Multi-File & Paywall Detection (`adapters.ts`):**
+  - Improved Patreon SSR JSON + live DOM attachment extraction (per-file `created_at`/`updated_at` timestamps + `post-attachment-link` selectors) and added clear paywall feedback when a creator post is locked for non-members.
+
+---
+
 ## [0.7.1] - 2026-11-28
 
 ### Added

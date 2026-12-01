@@ -65,6 +65,8 @@ export interface TrackedModRecord {
   notes: string;
   filesCount: number;
   disabledFilesCount: number;
+  /** Newest on-disk file modification timestamp (ms since epoch) across owned files */
+  localMtimeMs?: number | null;
 }
 
 export interface FolderNode {
@@ -287,6 +289,7 @@ export interface AppSettings {
   appUpdateToken: string;
   appUpdateAutoCheck: boolean;
   appUpdateSkippedVersion: string | null;
+  autoCheckModUpdatesOnLaunch: boolean;
 }
 
 export type AppBuildFlavor =
@@ -427,6 +430,8 @@ export interface UrlProbeResult {
   remoteFiles?: RemoteFileCandidate[];
   directDownloadStatus: DirectDownloadStatus;
   requiresBrowser: boolean;
+  fromCache?: boolean;
+  isPaywalled?: boolean;
   message: string;
 }
 
@@ -508,6 +513,7 @@ export interface BrowserPageMetadata {
   remoteFiles?: RemoteFileCandidate[];
   requirements?: ModRequirement[];
   isAuthOrChallengePage: boolean;
+  isPaywalled?: boolean;
 }
 
 export interface BrowserNoticeEvent {
@@ -604,7 +610,8 @@ export interface ElectronAPI {
   unassignFilesFromTrackedMod: (fileIds: number[]) => Promise<number>;
   checkModUpdate: (trackedModId: number) => Promise<SiteCheckResult>;
   checkAllModUpdates: () => Promise<SiteCheckResult[]>;
-  probeModUrl: (url: string) => Promise<UrlProbeResult>;
+  probeModUrl: (url: string, forceRefresh?: boolean) => Promise<UrlProbeResult>;
+  getCachedModUrl: (url: string) => Promise<UrlProbeResult | null>;
   matchCurseForgeInstalled: () => Promise<CurseForgeScanResult>;
   applyCurseForgeMatches: (matches: CurseForgeMatchCandidate[]) => Promise<TrackedModRecord[]>;
   searchCurseForgeMods: (query: string) => Promise<CurseForgeSearchItem[]>;
@@ -633,6 +640,7 @@ export interface ElectronAPI {
   clearBrowserSession: () => Promise<void>;
   onDownloadEvent: (callback: (evt: DownloadEvent) => void) => () => void;
   onBrowserNotice: (callback: (notice: BrowserNoticeEvent) => void) => () => void;
+  onBrowserNavCommand: (callback: (direction: 'back' | 'forward') => void) => () => void;
   getAdBlockerStatus: () => Promise<AdBlockerStatus>;
   setAdBlockerEnabled: (enabled: boolean) => Promise<AdBlockerStatus>;
   allowPopupHostOnce: (url: string) => Promise<void>;

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   X,
   Link2,
@@ -13,6 +13,8 @@ import {
   Plus,
   FolderOpen,
   FileStack,
+  ChevronDown,
+  ChevronRight,
 } from 'lucide-react';
 import type {
   BrowserPageMetadata,
@@ -20,6 +22,7 @@ import type {
   DirectDownloadStatus,
   ModFileRecord,
   OwnershipMode,
+  RemoteFileCandidate,
   SourceSite,
   TrackedModRecord,
   TrackModInput,
@@ -28,7 +31,9 @@ import type {
 import {
   canonicalSourceUrlKey,
   detectSourceSite,
+  normalizeFileMatchText,
   normalizeModSourceUrl,
+  scoreFileNameForTrackedMod,
 } from '../../shared/normalize';
 
 export interface SaveTrackedModOptions {
@@ -174,9 +179,126 @@ export const TrackModModal: React.FC<TrackModModalProps> = ({
   // URL Probe state
   const [probingUrl, setProbingUrl] = useState(false);
   const [probeResult, setProbeResult] = useState<UrlProbeResult | null>(null);
+  const [showAssignedDownloads, setShowAssignedDownloads] = useState(false);
 
   const [saving, setSaving] = useState(false);
   const [removing, setRemoving] = useState(false);
+
+  // Auto-hydrate from session URL cache whenever a previously-scraped URL is loaded or pasted
+  useEffect(() => {
+    const trimmed = sourceUrl.trim();
+    if (!trimmed || !/^https?:\/\/[^/\s]+\/.+/i.test(trimmed)) return;
+    if (
+      probeResult &&
+      canonicalSourceUrlKey(probeResult.canonicalUrl) === canonicalSourceUrlKey(trimmed)
+    ) {
+      return;
+    }
+    let cancelled = false;
+    void window.api
+      .getCachedModUrl(trimmed)
+      .then((cached) => {
+        if (!cancelled && cached) {
+          setProbeResult(cached);
+          if (cached.sourceExternalId && !sourceExternalId) {
+            setSourceExternalId(cached.sourceExternalId);
+          }
+          if (cached.directDownloadStatus !== 'unknown' && directDownloadStatus === 'unknown') {
+            setDirectDownloadStatus(cached.directDownloadStatus);
+          }
+          if (cached.version && !remoteVersion) {
+            setRemoteVersion(cached.version);
+          }
+          if (cached.updatedAt && !remoteUpdatedAt) {
+            setRemoteUpdatedAt(cached.updatedAt);
+          }
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [sourceUrl]);
+
+  // Split detected multi-file downloads into unassigned vs already-assigned sibling mods on this URL
+  const { unassignedRemoteFiles, assignedRemoteFiles } = useMemo(() => {
+    const rawFiles: RemoteFileCandidate[] =
+      probeResult?.remoteFiles && probeResult.remoteFiles.length > 0
+        ? probeResult.remoteFiles
+        : prefillFromBrowser?.remoteFiles ?? [];
+
+    if (rawFiles.length === 0) {
+      return {
+        unassignedRemoteFiles: [] as RemoteFileCandidate[],
+        assignedRemoteFiles: [] as Array<{ file: RemoteFileCandidate; assignedTo: string[] }>,
+      };
+    }
+
+    const urlKey = canonicalSourceUrlKey(sourceUrl);
+    const siblingMods = urlKey
+      ? trackedMods.filter(
+          (m) =>
+            m.id !== editing?.id &&
+            m.sourceUrl &&
+            canonicalSourceUrlKey(m.sourceUrl) === urlKey
+        )
+      : [];
+
+    if (siblingMods.length === 0) {
+      return {
+        unassignedRemoteFiles: rawFiles,
+        assignedRemoteFiles: [] as Array<{ file: RemoteFileCandidate; assignedTo: string[] }>,
+      };
+    }
+
+    const filesByModId = new Map<number, string[]>();
+    for (const f of allFiles) {
+      if (f.trackedModId == null) continue;
+      const list = filesByModId.get(f.trackedModId) ?? [];
+      list.push(f.fileName);
+      filesByModId.set(f.trackedModId, list);
+    }
+
+    const unassigned: RemoteFileCandidate[] = [];
+    const assigned: Array<{ file: RemoteFileCandidate; assignedTo: string[] }> = [];
+
+    for (const rf of rawFiles) {
+      const normRemote = normalizeFileMatchText(rf.fileName);
+      const matchedModNames: string[] = [];
+
+      for (const sib of siblingMods) {
+        if (sib.sourceFilePattern?.trim()) {
+          const s = scoreFileNameForTrackedMod(rf.fileName, {
+            name: sib.name,
+            sourceFilePattern: sib.sourceFilePattern,
+          });
+          if (s > 0) {
+            matchedModNames.push(sib.name);
+          }
+        } else {
+          const owned = filesByModId.get(sib.id) ?? [];
+          const hasStemMatch = owned.some((ofn) => {
+            const normOwned = normalizeFileMatchText(ofn);
+            return (
+              normOwned.length >= 4 &&
+              (normRemote.includes(normOwned) || normOwned.includes(normRemote))
+            );
+          });
+          if (hasStemMatch) {
+            matchedModNames.push(sib.name);
+          }
+        }
+      }
+
+      if (matchedModNames.length > 0) {
+        assigned.push({ file: rf, assignedTo: matchedModNames });
+      } else {
+        unassigned.push(rf);
+      }
+    }
+
+    return { unassignedRemoteFiles: unassigned, assignedRemoteFiles: assigned };
+  }, [probeResult, prefillFromBrowser, sourceUrl, trackedMods, editing?.id, allFiles]);
 
   const selectedFilesList = useMemo(
     () => allFiles.filter((f) => selectedFileIds.has(f.id)),
@@ -279,12 +401,12 @@ export const TrackModModal: React.FC<TrackModModalProps> = ({
     setCfResults(null);
   };
 
-  const handleProbeUrl = async () => {
+  const handleProbeUrl = async (forceRefresh = false) => {
     if (!sourceUrl.trim()) return;
     setProbingUrl(true);
-    setProbeResult(null);
+    if (forceRefresh) setProbeResult(null);
     try {
-      const res = await window.api.probeModUrl(sourceUrl.trim());
+      const res = await window.api.probeModUrl(sourceUrl.trim(), forceRefresh);
       setProbeResult(res);
       setSourceUrl(res.canonicalUrl);
       setSourceSite(res.sourceSite);
@@ -743,12 +865,24 @@ export const TrackModModal: React.FC<TrackModModalProps> = ({
                   <button
                     type="button"
                     disabled={!sourceUrl.trim() || probingUrl}
-                    onClick={() => void handleProbeUrl()}
+                    onClick={() => void handleProbeUrl(Boolean(probeResult?.fromCache))}
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-sky-500/15 hover:bg-sky-500/25 disabled:opacity-40 border border-sky-500/35 text-sky-200 font-medium cursor-pointer shrink-0"
-                    title="Auto-detect mod title, author, and latest version from this URL"
+                    title={
+                      probeResult?.fromCache
+                        ? 'Re-scrape this URL from the web instead of using cached session metadata'
+                        : 'Auto-detect mod title, author, and latest version from this URL'
+                    }
                   >
-                    <Globe className={`w-3.5 h-3.5 ${probingUrl ? 'animate-spin' : ''}`} />
-                    {probingUrl ? 'Fetching...' : 'Fetch Info'}
+                    {probeResult?.fromCache ? (
+                      <RefreshCw className={`w-3.5 h-3.5 ${probingUrl ? 'animate-spin' : ''}`} />
+                    ) : (
+                      <Globe className={`w-3.5 h-3.5 ${probingUrl ? 'animate-spin' : ''}`} />
+                    )}
+                    {probingUrl
+                      ? 'Fetching...'
+                      : probeResult?.fromCache
+                        ? 'Re-fetch'
+                        : 'Fetch Info'}
                   </button>
                 </div>
 
@@ -860,35 +994,108 @@ export const TrackModModal: React.FC<TrackModModalProps> = ({
                       placeholder="e.g. AWE-Core or AWE-ActorAndProducerCareers"
                       className="w-full px-2.5 py-1.5 rounded-md bg-slate-900 border border-slate-700 text-slate-100 font-mono text-[11px]"
                     />
-                    {((probeResult?.remoteFiles && probeResult.remoteFiles.length > 0) ||
-                      (prefillFromBrowser?.remoteFiles &&
-                        prefillFromBrowser.remoteFiles.length > 0)) && (
-                      <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
-                        <span className="text-[10px] text-slate-500">Detected files:</span>
-                        {(
-                          probeResult?.remoteFiles ??
-                          prefillFromBrowser?.remoteFiles ??
-                          []
-                        ).map((rf) => {
-                          const stem = rf.fileName
-                            .replace(/\.(zip|rar|7z|package|ts4script)$/i, '')
-                            .replace(/[\s._-]+(?:v?\d+(?:\.\d+)*[a-z]?|\d{2,4}[-_./]\d{1,2}[-_./]\d{2,4})$/i, '')
-                            .trim();
-                          return (
+                    {(unassignedRemoteFiles.length > 0 || assignedRemoteFiles.length > 0) && (
+                      <div className="space-y-1.5 pt-1">
+                        {unassignedRemoteFiles.length > 0 ? (
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="text-[10px] text-slate-500">
+                              {assignedRemoteFiles.length > 0
+                                ? `Unassigned files (${unassignedRemoteFiles.length}):`
+                                : 'Detected files:'}
+                            </span>
+                            {unassignedRemoteFiles.map((rf) => {
+                              const stem = rf.fileName
+                                .replace(/\.(zip|rar|7z|package|ts4script)$/i, '')
+                                .replace(
+                                  /[\s._-]+(?:v?\d+(?:\.\d+)*[a-z]?|\d{2,4}[-_./]\d{1,2}[-_./]\d{2,4})$/i,
+                                  ''
+                                )
+                                .trim();
+                              const isSelected =
+                                sourceFilePattern.trim().toLowerCase() ===
+                                (stem || rf.fileName).toLowerCase();
+                              return (
+                                <button
+                                  key={rf.fileName}
+                                  type="button"
+                                  onClick={() => {
+                                    setSourceFilePattern(stem || rf.fileName);
+                                    if (rf.version) setRemoteVersion(rf.version);
+                                    if (rf.updatedAt) setRemoteUpdatedAt(rf.updatedAt);
+                                  }}
+                                  className={`px-2 py-0.5 rounded-full border text-[10px] font-mono cursor-pointer transition-colors ${
+                                    isSelected
+                                      ? 'bg-sky-500/25 border-sky-400/60 text-sky-100'
+                                      : 'bg-slate-800 hover:bg-sky-500/20 border-slate-700 hover:border-sky-500/40 text-slate-300 hover:text-sky-200'
+                                  }`}
+                                  title={`Track specifically "${rf.fileName}"${rf.version ? ` (${rf.version})` : ''}${rf.updatedAt ? ` · uploaded ${rf.updatedAt.slice(0, 10)}` : ''}`}
+                                >
+                                  {rf.fileName}
+                                  {rf.updatedAt && (
+                                    <span className="ml-1 text-[9px] text-slate-500">
+                                      ({rf.updatedAt.slice(0, 10)})
+                                    </span>
+                                  )}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        ) : (
+                          <div className="text-[10px] text-emerald-400/90">
+                            All {assignedRemoteFiles.length} detected download(s) on this page are
+                            already assigned to tracked mods.
+                          </div>
+                        )}
+
+                        {assignedRemoteFiles.length > 0 && (
+                          <div className="space-y-1">
                             <button
-                              key={rf.fileName}
                               type="button"
-                              onClick={() => {
-                                setSourceFilePattern(stem || rf.fileName);
-                                if (rf.version) setRemoteVersion(rf.version);
-                              }}
-                              className="px-2 py-0.5 rounded-full bg-slate-800 hover:bg-sky-500/20 border border-slate-700 hover:border-sky-500/40 text-[10px] font-mono text-slate-300 hover:text-sky-200 cursor-pointer"
-                              title={`Track specifically "${rf.fileName}"${rf.version ? ` (${rf.version})` : ''}`}
+                              onClick={() => setShowAssignedDownloads((v) => !v)}
+                              className="inline-flex items-center gap-1 text-[10px] text-slate-400 hover:text-slate-200 cursor-pointer"
                             >
-                              {rf.fileName}
+                              {showAssignedDownloads ? (
+                                <ChevronDown className="w-3 h-3" />
+                              ) : (
+                                <ChevronRight className="w-3 h-3" />
+                              )}
+                              {showAssignedDownloads ? 'Hide' : 'Show'}{' '}
+                              {assignedRemoteFiles.length} already-assigned download(s)
                             </button>
-                          );
-                        })}
+
+                            {showAssignedDownloads && (
+                              <div className="flex items-center gap-1.5 flex-wrap pl-3 pt-0.5">
+                                {assignedRemoteFiles.map(({ file: rf, assignedTo }) => {
+                                  const stem = rf.fileName
+                                    .replace(/\.(zip|rar|7z|package|ts4script)$/i, '')
+                                    .replace(
+                                      /[\s._-]+(?:v?\d+(?:\.\d+)*[a-z]?|\d{2,4}[-_./]\d{1,2}[-_./]\d{2,4})$/i,
+                                      ''
+                                    )
+                                    .trim();
+                                  return (
+                                    <button
+                                      key={rf.fileName}
+                                      type="button"
+                                      onClick={() => {
+                                        setSourceFilePattern(stem || rf.fileName);
+                                        if (rf.version) setRemoteVersion(rf.version);
+                                        if (rf.updatedAt) setRemoteUpdatedAt(rf.updatedAt);
+                                      }}
+                                      className="px-2 py-0.5 rounded-full bg-slate-900/80 hover:bg-slate-800 border border-slate-800 hover:border-sky-500/40 text-[10px] font-mono text-slate-500 hover:text-slate-200 cursor-pointer"
+                                      title={`Already assigned to: ${assignedTo.join(', ')}. Click to still select "${rf.fileName}".`}
+                                    >
+                                      {rf.fileName}{' '}
+                                      <span className="font-sans text-[9px] text-slate-600">
+                                        → {assignedTo[0]}
+                                      </span>
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            )}
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>

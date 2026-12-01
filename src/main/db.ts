@@ -414,6 +414,7 @@ export class AppDatabase {
       appUpdateToken: map.get('appUpdateToken') || '',
       appUpdateAutoCheck: map.get('appUpdateAutoCheck') !== 'false',
       appUpdateSkippedVersion: map.get('appUpdateSkippedVersion') || null,
+      autoCheckModUpdatesOnLaunch: map.get('autoCheckModUpdatesOnLaunch') !== 'false',
     };
   }
 
@@ -447,6 +448,12 @@ export class AppDatabase {
     }
     if (partial.appUpdateSkippedVersion !== undefined) {
       entries.push(['appUpdateSkippedVersion', partial.appUpdateSkippedVersion ?? '']);
+    }
+    if (partial.autoCheckModUpdatesOnLaunch !== undefined) {
+      entries.push([
+        'autoCheckModUpdatesOnLaunch',
+        String(partial.autoCheckModUpdatesOnLaunch),
+      ]);
     }
 
     for (const [k, v] of entries) {
@@ -483,6 +490,10 @@ export class AppDatabase {
       notes: String(row.notes ?? ''),
       filesCount: Number(row.files_count ?? 0),
       disabledFilesCount: Number(row.disabled_files_count ?? 0),
+      localMtimeMs:
+        row.local_mtime_ms !== null && row.local_mtime_ms !== undefined && Number(row.local_mtime_ms) > 0
+          ? Number(row.local_mtime_ms)
+          : null,
     };
   }
 
@@ -493,7 +504,8 @@ export class AppDatabase {
       SELECT
         tm.*,
         COUNT(mf.id) AS files_count,
-        COALESCE(SUM(CASE WHEN mf.is_disabled = 1 THEN 1 ELSE 0 END), 0) AS disabled_files_count
+        COALESCE(SUM(CASE WHEN mf.is_disabled = 1 THEN 1 ELSE 0 END), 0) AS disabled_files_count,
+        MAX(mf.mtime_ms) AS local_mtime_ms
       FROM tracked_mods tm
       LEFT JOIN mod_files mf ON mf.tracked_mod_id = tm.id AND mf.vault_dir = tm.vault_dir
       WHERE tm.vault_dir = ?
@@ -511,7 +523,8 @@ export class AppDatabase {
       SELECT
         tm.*,
         COUNT(mf.id) AS files_count,
-        COALESCE(SUM(CASE WHEN mf.is_disabled = 1 THEN 1 ELSE 0 END), 0) AS disabled_files_count
+        COALESCE(SUM(CASE WHEN mf.is_disabled = 1 THEN 1 ELSE 0 END), 0) AS disabled_files_count,
+        MAX(mf.mtime_ms) AS local_mtime_ms
       FROM tracked_mods tm
       LEFT JOIN mod_files mf ON mf.tracked_mod_id = tm.id AND mf.vault_dir = tm.vault_dir
       WHERE tm.id = ?

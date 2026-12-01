@@ -27,6 +27,14 @@ import {
   ListChecks,
 } from 'lucide-react';
 import type { SourceSite, TrackedModRecord, UpdateHistoryRecord } from '../../shared/types';
+import { parseFlexibleDateToMs } from '../../shared/normalize';
+
+function formatShortDate(ms: number | null | undefined): string | null {
+  if (!ms || !Number.isFinite(ms)) return null;
+  const d = new Date(ms);
+  if (Number.isNaN(d.getTime())) return null;
+  return d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+}
 
 type UpdatesSortKey =
   | 'status'
@@ -794,6 +802,38 @@ export const UpdatesView: React.FC<UpdatesViewProps> = ({
                             </strong>
                           </span>
                         )}
+                        {(() => {
+                          const localDateStr = formatShortDate(mod.localMtimeMs);
+                          const remoteMs = parseFlexibleDateToMs(mod.remoteUpdatedAt);
+                          const remoteDateStr = formatShortDate(remoteMs);
+                          const remoteIsNewer = Boolean(
+                            remoteMs && mod.localMtimeMs && remoteMs > mod.localMtimeMs + 24 * 3600 * 1000
+                          );
+                          return (
+                            <>
+                              {localDateStr && (
+                                <span title="Newest modified date of this mod's files on disk">
+                                  On disk:{' '}
+                                  <strong className="text-slate-300 font-normal">
+                                    {localDateStr}
+                                  </strong>
+                                </span>
+                              )}
+                              {remoteDateStr && (
+                                <span title="Detected upload / update date on the mod website">
+                                  Uploaded:{' '}
+                                  <strong
+                                    className={`font-normal ${
+                                      remoteIsNewer ? 'text-emerald-300' : 'text-slate-300'
+                                    }`}
+                                  >
+                                    {remoteDateStr}
+                                  </strong>
+                                </span>
+                              )}
+                            </>
+                          );
+                        })()}
                         <span>
                           Files: <strong className="text-slate-200">{mod.filesCount}</strong>
                           {hasDisabledFiles && (

@@ -256,12 +256,19 @@ describe('DBPF Thumbnails, Categories, Health Tools, and Site Parsers', () => {
       </div>
     `;
 
-    // 1. Parse ?do=download HTML into distinct RemoteFileCandidate entries
+    // 1. Parse ?do=download HTML into distinct RemoteFileCandidate entries with per-file upload dates
     const dlFiles = parseLoversLabDownloadFilesHtml(downloadListHtml);
-    expect(dlFiles).toEqual([
-      { fileName: 'AWE-Core 1.2.1.zip', version: '1.2.1' },
-      { fileName: 'AWE-ActorAndProducerCareers 3.2.0.zip', version: '3.2.0' },
-    ]);
+    expect(dlFiles).toHaveLength(2);
+    expect(dlFiles[0]).toMatchObject({
+      fileName: 'AWE-Core 1.2.1.zip',
+      version: '1.2.1',
+    });
+    expect(dlFiles[0].updatedAt).toMatch(/^\d{4}-06-14$/);
+    expect(dlFiles[1]).toMatchObject({
+      fileName: 'AWE-ActorAndProducerCareers 3.2.0.zip',
+      version: '3.2.0',
+    });
+    expect(dlFiles[1].updatedAt).toMatch(/^\d{4}-09-29$/);
 
     // 2. Create two tracked mods pointing to the exact same LoversLab page
     const coreMod = db.createTrackedMod({
