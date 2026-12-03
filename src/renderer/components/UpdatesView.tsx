@@ -90,6 +90,10 @@ const SITE_LABELS: Record<TrackedModRecord['sourceSite'], { label: string; cls: 
     label: 'Patreon',
     cls: 'bg-orange-500/15 text-orange-300 border-orange-500/30',
   },
+  modthesims: {
+    label: 'Mod The Sims',
+    cls: 'bg-sky-500/15 text-sky-300 border-sky-500/30',
+  },
   generic: {
     label: 'Custom URL',
     cls: 'bg-slate-800 text-slate-300 border-slate-700',
@@ -156,6 +160,7 @@ export const UpdatesView: React.FC<UpdatesViewProps> = ({
     let loverslab = 0;
     let wickedcc = 0;
     let patreon = 0;
+    let modthesims = 0;
     let generic = 0;
     for (const m of trackedMods) {
       if (m.updateStatus === 'update_available') updates += 1;
@@ -168,6 +173,7 @@ export const UpdatesView: React.FC<UpdatesViewProps> = ({
       } else if (m.sourceSite === 'loverslab') loverslab += 1;
       else if (m.sourceSite === 'wickedcc') wickedcc += 1;
       else if (m.sourceSite === 'patreon') patreon += 1;
+      else if (m.sourceSite === 'modthesims') modthesims += 1;
       else generic += 1;
     }
     return {
@@ -180,6 +186,7 @@ export const UpdatesView: React.FC<UpdatesViewProps> = ({
       loverslab,
       wickedcc,
       patreon,
+      modthesims,
       generic,
     };
   }, [trackedMods]);
@@ -468,6 +475,17 @@ export const UpdatesView: React.FC<UpdatesViewProps> = ({
                   count={counts.patreon}
                   tone="amber"
                   onClick={() => setFilterChip(filterChip === 'patreon' ? 'all' : 'patreon')}
+                />
+              )}
+              {counts.modthesims > 0 && (
+                <FilterPill
+                  active={filterChip === 'modthesims'}
+                  label="Mod The Sims"
+                  count={counts.modthesims}
+                  tone="sky"
+                  onClick={() =>
+                    setFilterChip(filterChip === 'modthesims' ? 'all' : 'modthesims')
+                  }
                 />
               )}
               {counts.generic > 0 && (
@@ -977,7 +995,7 @@ const FilterPill: React.FC<{
   active: boolean;
   label: string;
   count: number;
-  tone?: 'slate' | 'emerald' | 'amber' | 'rose' | 'pink';
+  tone?: 'slate' | 'emerald' | 'amber' | 'rose' | 'pink' | 'sky';
   onClick: () => void;
 }> = ({ active, label, count, tone = 'slate', onClick }) => {
   const activeCls = {
@@ -986,6 +1004,7 @@ const FilterPill: React.FC<{
     amber: 'bg-amber-500/20 text-amber-200 border-amber-400/50',
     rose: 'bg-rose-500/20 text-rose-200 border-rose-400/50',
     pink: 'bg-pink-500/20 text-pink-200 border-pink-400/50',
+    sky: 'bg-sky-500/20 text-sky-200 border-sky-400/50',
   }[tone];
 
   return (

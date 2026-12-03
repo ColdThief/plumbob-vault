@@ -24,6 +24,7 @@ import type { AppDatabase } from './db';
 interface SessionUrlCacheEntry {
   probe: UrlProbeResult;
   meta: BrowserPageMetadata;
+  source: 'browser' | 'fetch';
   cachedAt: number;
 }
 
@@ -99,7 +100,12 @@ export function cacheBrowserPageMetadata(meta: BrowserPageMetadata): void {
       : `Page metadata captured${fileCountNote}.${paywallNote}`,
   };
 
-  sessionUrlCache.set(key, { probe, meta: mergedMeta, cachedAt: Date.now() });
+  sessionUrlCache.set(key, {
+    probe,
+    meta: mergedMeta,
+    source: 'browser',
+    cachedAt: Date.now(),
+  });
 }
 
 export function clearSessionUrlCache(): void {
@@ -132,7 +138,12 @@ function setSessionUrlProbeCache(probe: UrlProbeResult, meta?: BrowserPageMetada
     isAuthOrChallengePage: false,
     isPaywalled: probe.isPaywalled,
   };
-  sessionUrlCache.set(key, { probe: cleanProbe, meta: cachedMeta, cachedAt: Date.now() });
+  sessionUrlCache.set(key, {
+    probe: cleanProbe,
+    meta: cachedMeta,
+    source: existing?.source === 'browser' ? 'browser' : 'fetch',
+    cachedAt: Date.now(),
+  });
 }
 
 const SIMS4_CURSEFORGE_GAME_ID = 78062;
@@ -386,7 +397,10 @@ async function fetchLoversLabDownloadFiles(
 }
 
 /**
- * Parse wicked.cc HTML for mod title, version, and last-updated timestamp.
+ * Parse wicked.cc HTML for mod title, author, explicit version (including alphanumeric builds
+ * like "Current Version: LL.4.0"), download attachment filenames/dates (e.g.
+ * "_Noir__Aliens_From_Outer_Sex_-_2025-12-19__Public_.zip" or multi-download sets like
+ * "SI7_FemaleStripClubNeon_MERGED.zip"), and fallback page-level Updated timestamp.
  */
 export function parseWickedCcHtml(html: string, url: string): BrowserPageMetadata {
   const lower = html.toLowerCase();
@@ -406,26 +420,215 @@ export function parseWickedCcHtml(html: string, url: string): BrowserPageMetadat
     ? stripHtml(titleMatch[1]).replace(/\s*[|\-–]\s*Wicked\.?CC.*$/i, '').trim()
     : null;
 
-  const versionMatch =
-    /(?:Version|Build|Release)\s*[:#]?\s*(?:<[^>]+>\s*)*(v?\d+(?:\.\d+)*[a-z]?)/i.exec(html) ??
-    (rawTitle ? /(v\d+(?:\.\d+)*[a-z]?)/i.exec(rawTitle) : null);
+  const textWithLines = stripHtmlPreserveLines(html);
 
-  const updatedMatch =
-    /(?:Updated|Modified|Released)[\s\S]{0,120}?<time[^>]+datetime="([^"]+)"/i.exec(html) ??
-    /<meta[^>]+property="article:modified_time"[^>]+content="([^"]+)"/i.exec(html) ??
-    /<time[^>]+datetime="([^"]+)"/i.exec(html);
+  // Extract downloadable filenames (.zip/.rar/.7z/.package/.ts4script) from wicked.cc download rows
+  const seenFiles = new Set<string>();
+  const remoteFiles: RemoteFileCandidate[] = [];
+  let attachmentNonDateVer: string | null = null;
+  let newestAttachmentDate: string | null = null;
+  const addWccFile = (rawFileName: string) => {
+    const clean = stripHtml(rawFileName).trim();
+    if (!clean || clean.length > 180 || !/\.(zip|rar|7z|package|ts4script)$/i.test(clean)) return;
+    const key = clean.toLowerCase();
+    if (seenFiles.has(key)) return;
+    seenFiles.add(key);
+    const v = extractVersionFromText(clean);
+    const dateIso = v ? parseDateVersionToIso(v) : extractNewestDateFromText(clean);
+    const nonDateVer = v && !parseDateVersionToIso(v) ? v : null;
+    if (nonDateVer && !attachmentNonDateVer) attachmentNonDateVer = nonDateVer;
+    if (dateIso && (!newestAttachmentDate || dateIso > newestAttachmentDate)) {
+      newestAttachmentDate = dateIso;
+    }
+    remoteFiles.push({
+      fileName: clean,
+      version: nonDateVer ?? dateIso ?? null,
+      updatedAt: dateIso ?? null,
+    });
+  };
+  for (const m of html.matchAll(
+    />\s*([^<>\r\n]{3,160}\.(?:zip|rar|7z|package|ts4script))\s*</gi
+  )) {
+    addWccFile(m[1]);
+  }
+  for (const m of textWithLines.matchAll(
+    /(?:^|[\s"'<>|(])([A-Za-z0-9[\]()_.-]{3,160}\.(?:zip|rar|7z|package|ts4script))(?=$|[\s"'<>|),])/gi
+  )) {
+    addWccFile(m[1]);
+  }
+
+  // Explicit version labels on visible text (supports "Current Version: LL.4.0", "Version: v185k", "Build: 2.1")
+  const explicitVerMatch =
+    /(?:Current\s+Version|Latest\s+Version|Version|Build|Release)\s*[:#]\s*([a-z0-9._-]*\d[a-z0-9._-]*)/i.exec(
+      textWithLines
+    );
+  const explicitVerCandidate = explicitVerMatch ? explicitVerMatch[1].trim() : null;
+  const explicitVer =
+    explicitVerCandidate &&
+    explicitVerCandidate.length <= 32 &&
+    !/^1\.1\d{2}\.\d+\.\d+$/.test(explicitVerCandidate)
+      ? explicitVerCandidate
+      : null;
+
+  const titleVerRaw = rawTitle ? extractVersionFromText(rawTitle) : null;
+  const titleDateIso =
+    (titleVerRaw ? parseDateVersionToIso(titleVerRaw) : null) ??
+    (rawTitle ? extractNewestDateFromText(rawTitle) : null);
+  const titleNonDateVer = titleVerRaw && !parseDateVersionToIso(titleVerRaw) ? titleVerRaw : null;
+
+  // Fallback page-level Updated date ("Updated: 2026-11-07", <time datetime>, article:modified_time)
+  const pageUpdatedTextMatch = /\b(?:Updated|Modified|Released)\s*[:\-–]\s*([^\n]{4,60})/i.exec(
+    textWithLines
+  );
+  const pageUpdatedFromText = pageUpdatedTextMatch
+    ? extractNewestDateFromText(pageUpdatedTextMatch[1])
+    : null;
+  const pageUpdatedFromTag =
+    /(?:Updated|Modified|Released)[\s\S]{0,120}?<time[^>]+datetime="([^"]+)"/i.exec(html)?.[1] ??
+    /<meta[^>]+property="article:modified_time"[^>]+content="([^"]+)"/i.exec(html)?.[1] ??
+    /<time[^>]+datetime="([^"]+)"/i.exec(html)?.[1] ??
+    null;
+  const pageUpdatedAt = pageUpdatedFromText ?? pageUpdatedFromTag;
+
+  // Prefer explicit version ("LL.4.0") or archive/title release date ("2025-12-19") over generic
+  // page-edit timestamps ("Updated: 2026-02-18" from tag/description edits).
+  const fileOrTitleDate = newestAttachmentDate ?? titleDateIso;
+  const version =
+    explicitVer ?? attachmentNonDateVer ?? titleNonDateVer ?? fileOrTitleDate ?? null;
+  const updatedAt = fileOrTitleDate ?? pageUpdatedAt;
+
+  // Fill resolved page version/date onto unversioned multi-download rows (e.g. SI7_*_MERGED.zip)
+  for (const rf of remoteFiles) {
+    if (!rf.version && version) rf.version = version;
+    if (!rf.updatedAt && updatedAt) rf.updatedAt = updatedAt;
+  }
 
   const authorMatch =
     /<meta[^>]+name="author"[^>]+content="([^"]+)"/i.exec(html) ??
-    /(?:Creator|Author|By)\s*[:]\s*(?:<[^>]+>\s*)*([^<\n]{2,60})/i.exec(html);
+    /(?:Creator|Author|By)\s*:\s*([^\n]{2,60})/i.exec(textWithLines);
+  let author = authorMatch ? stripHtml(authorMatch[1]).trim() : null;
+  if (!author) {
+    // wicked.cc URLs often follow /<category>/<creator>/<slug> or /mods/<creator>/<slug>
+    try {
+      const parts = new URL(url).pathname.split('/').filter(Boolean);
+      if (parts.length >= 3 && !/^(categories|tags|creators|about|contact)$/i.test(parts[0])) {
+        const slugCreator = decodeURIComponent(parts[1]).replace(/[-_]+/g, ' ').trim();
+        if (slugCreator && slugCreator.length <= 40) {
+          author = slugCreator.replace(/\b\w/g, (c) => c.toUpperCase());
+        }
+      }
+    } catch {
+      // ignore invalid url
+    }
+  }
 
   return {
     url,
     site: 'wickedcc',
     title: rawTitle,
-    author: authorMatch ? stripHtml(authorMatch[1]).trim() : null,
-    version: versionMatch ? stripHtml(versionMatch[1]).trim() : null,
-    updatedAt: updatedMatch ? updatedMatch[1] : null,
+    author,
+    version,
+    updatedAt,
+    remoteFiles: remoteFiles.length > 0 ? remoteFiles : undefined,
+    isAuthOrChallengePage,
+  };
+}
+
+/**
+ * Parse Mod The Sims (modthesims.info) HTML for clean title (stripping "ModTheSims - "),
+ * real creator username (never "Mod The Sims"), Download Details Updated/Uploaded dates,
+ * and per-file download rows with their own Uploaded dates.
+ */
+export function parseModTheSimsHtml(html: string, url: string): BrowserPageMetadata {
+  const lower = html.toLowerCase();
+  const isAuthOrChallengePage =
+    lower.includes('cf-browser-verification') ||
+    lower.includes('just a moment...') ||
+    lower.includes('challenges.cloudflare.com');
+
+  const titleMatch =
+    /<h1[^>]*>([\s\S]*?)<\/h1>/i.exec(html) ??
+    /<meta[^>]+property="og:title"[^>]+content="([^"]+)"/i.exec(html) ??
+    /<title>([\s\S]*?)<\/title>/i.exec(html);
+  const title = titleMatch
+    ? stripHtml(titleMatch[1])
+        .replace(/^\s*Mod\s*The\s*Sims\s*[-–:|]\s*/i, '')
+        .replace(/\s*[-–:|]\s*Mod\s*The\s*Sims\s*$/i, '')
+        .trim() || null
+    : null;
+
+  const textWithLines = stripHtmlPreserveLines(html);
+
+  // Extract real creator from MTS Author sidebar (<a href="/m/...">Name</a> or Author block)
+  let author: string | null = null;
+  const authorLinkMatch =
+    /<a[^>]+href="[^"]*\/m\/\d+[^"]*"[^>]*>([\s\S]{1,80}?)<\/a>/i.exec(html) ??
+    /<a[^>]+href="[^"]*\/member\.php[^"]*"[^>]*>([\s\S]{1,80}?)<\/a>/i.exec(html);
+  if (authorLinkMatch) {
+    const cand = stripHtml(authorLinkMatch[1]).trim();
+    if (cand && !/^mod\s*the\s*sims$/i.test(cand) && !/^view\b/i.test(cand)) {
+      author = cand;
+    }
+  }
+  if (!author) {
+    const authorLine = /(?:^|\n)\s*Author\s*\n+\s*([^\n]{2,50})/i.exec(textWithLines);
+    if (authorLine) {
+      const cand = authorLine[1].trim();
+      if (cand && !/^mod\s*the\s*sims$/i.test(cand)) author = cand;
+    }
+  }
+
+  // Extract Updated / Uploaded dates from Download Details sidebar ("Updated: 10th Aug 2025 at 1:45 PM")
+  const updatedLineMatch = /\bUpdated\s*:\s*([^\n]{4,100})/i.exec(textWithLines);
+  const uploadedLineMatch = /\bUploaded\s*:\s*([^\n]{4,100})/i.exec(textWithLines);
+  const updatedIso = updatedLineMatch ? extractNewestDateFromText(updatedLineMatch[1]) : null;
+  const uploadedIso = uploadedLineMatch ? extractNewestDateFromText(uploadedLineMatch[1]) : null;
+
+  // Extract individual downloadable files and their nearby "Uploaded: 10th Aug 2025" lines
+  const seenFiles = new Set<string>();
+  const remoteFiles: RemoteFileCandidate[] = [];
+  let newestFileDate: string | null = null;
+  for (const m of textWithLines.matchAll(
+    /(?:^|[\s"'<>|(])([A-Za-z0-9[\]()_.-]{3,160}\.(?:zip|rar|7z|package|ts4script))(?=$|[\s"'<>|),])/gi
+  )) {
+    const cleanName = m[1].trim();
+    const key = cleanName.toLowerCase();
+    if (seenFiles.has(key)) continue;
+    seenFiles.add(key);
+
+    const idx = m.index ?? 0;
+    const nearby = textWithLines.slice(idx + m[0].length, idx + m[0].length + 220);
+    const fileUpMatch = /\bUploaded\s*:\s*([^\n]{4,80})/i.exec(nearby);
+    const fileDateIso =
+      (fileUpMatch ? extractNewestDateFromText(fileUpMatch[1]) : null) ??
+      extractNewestDateFromText(cleanName) ??
+      updatedIso ??
+      uploadedIso;
+    if (fileDateIso && (!newestFileDate || fileDateIso > newestFileDate)) {
+      newestFileDate = fileDateIso;
+    }
+    const rawV = extractVersionFromText(cleanName);
+    const nonDateV = rawV && !parseDateVersionToIso(rawV) ? rawV : null;
+    remoteFiles.push({
+      fileName: cleanName,
+      version: nonDateV ?? fileDateIso ?? null,
+      updatedAt: fileDateIso ?? null,
+    });
+  }
+
+  const effectiveUpdatedAt = updatedIso ?? newestFileDate ?? uploadedIso ?? null;
+  const titleVer = title ? extractVersionFromText(title) : null;
+  const titleNonDateVer = titleVer && !parseDateVersionToIso(titleVer) ? titleVer : null;
+  const version = titleNonDateVer ?? effectiveUpdatedAt;
+
+  return {
+    url,
+    site: 'modthesims',
+    title,
+    author,
+    version,
+    updatedAt: effectiveUpdatedAt,
+    remoteFiles: remoteFiles.length > 0 ? remoteFiles : undefined,
     isAuthOrChallengePage,
   };
 }
@@ -594,6 +797,14 @@ export async function checkTrackedModUpdate(
     clearTimeout(timer);
 
     if (resp.status === 401 || resp.status === 403 || resp.status === 429 || resp.status === 503) {
+      // If the user already visited and inspected this exact page cleanly inside the visible
+      // In-App Browser during this session, reuse that verified metadata instead of clobbering
+      // the tracked mod back to "Check in Browser (HTTP 403)".
+      const cached = urlKey ? sessionUrlCache.get(urlKey) : undefined;
+      if (cached && !cached.meta.isAuthOrChallengePage) {
+        if (batchMetaCache && urlKey) batchMetaCache.set(urlKey, cached.meta);
+        return applyMetadataToMod(db, mod, cached.meta, now);
+      }
       db.updateTrackedMod(mod.id, {
         lastCheckedAt: now,
         updateStatus: 'needs_browser_check',
@@ -631,7 +842,17 @@ export async function checkTrackedModUpdate(
           ? parseWickedCcHtml(html, mod.sourceUrl)
           : site === 'patreon'
             ? parsePatreonHtml(html, mod.sourceUrl)
-            : parseGenericHtml(html, mod.sourceUrl);
+            : site === 'modthesims'
+              ? parseModTheSimsHtml(html, mod.sourceUrl)
+              : parseGenericHtml(html, mod.sourceUrl);
+
+    if (meta.isAuthOrChallengePage) {
+      const cached = urlKey ? sessionUrlCache.get(urlKey) : undefined;
+      if (cached && !cached.meta.isAuthOrChallengePage) {
+        if (batchMetaCache && urlKey) batchMetaCache.set(urlKey, cached.meta);
+        return applyMetadataToMod(db, mod, cached.meta, now);
+      }
+    }
 
     // For multi-file / shared-URL LoversLab mods, also inspect the "?do=download" file list
     // using the same signed-in session so each tracked mod checks its own individual download file
@@ -682,6 +903,7 @@ interface CurseForgeModDto {
     displayName?: string;
     fileName?: string;
     fileDate?: string;
+    fileFingerprint?: number;
     isAvailable?: boolean;
     downloadUrl?: string | null;
     modules?: Array<{ name?: string }>;
@@ -802,12 +1024,31 @@ async function checkCurseForgeApi(
       cfMod.dateModified ??
       null;
     const remoteUpdatedAt = latestFile?.fileDate ?? cfMod.dateModified ?? null;
-    const evalRes = evaluateModUpdate({
-      installedVersion: mod.installedVersion,
-      remoteVersion,
-      localMtimeMs: mod.localMtimeMs,
-      remoteUpdatedAt,
-    });
+
+    // On CurseForge, files are immutable per upload (every re-upload gets a new fileId & MurmurHash2
+    // fingerprint). If an owned file's MurmurHash2 fingerprint matches the latest CurseForge upload,
+    // we know with certainty it is up to date even if its on-disk mtime is from an older backfill.
+    const ownedFiles = db.listFilesForTrackedMod(mod.id);
+    const fingerprintMatchedLatest = Boolean(
+      latestFile?.fileFingerprint &&
+        ownedFiles.some((f) => f.cfFingerprint && f.cfFingerprint === latestFile.fileFingerprint)
+    );
+
+    const evalRes = fingerprintMatchedLatest
+      ? {
+          status: 'up_to_date' as const,
+          hasUpdate: false,
+          reason: 'up_to_date_version' as const,
+          remoteDateMs: parseFlexibleDateToMs(remoteUpdatedAt),
+        }
+      : evaluateModUpdate({
+          installedVersion: mod.installedVersion,
+          remoteVersion,
+          localMtimeMs: mod.localMtimeMs,
+          remoteUpdatedAt,
+          acknowledgedRemoteUpdatedAt: mod.acknowledgedRemoteUpdatedAt,
+          allowSilentHotfixDateCheck: false,
+        });
     const hasUpdate = evalRes.hasUpdate;
     const status = evalRes.status;
 
@@ -957,6 +1198,8 @@ export function applyMetadataToMod(
     remoteVersion,
     localMtimeMs: mod.localMtimeMs,
     remoteUpdatedAt: effectiveUpdatedAt,
+    acknowledgedRemoteUpdatedAt: mod.acknowledgedRemoteUpdatedAt,
+    allowSilentHotfixDateCheck: mod.sourceSite !== 'curseforge',
   });
   const hasUpdate = evalRes.hasUpdate;
   const status = evalRes.status === 'unknown' ? 'needs_browser_check' : evalRes.status;
@@ -1050,6 +1293,32 @@ export function applyBrowserMetadataToMatchingMods(
     };
   }
   return primaryRes;
+}
+
+/**
+ * Automatically cache a cleanly loaded In-App Browser page's metadata and sync EVERY tracked mod
+ * whose canonical sourceUrl matches that page (used on normal browser visits, not just Browser Queue).
+ */
+export function syncBrowserPageMetadataByUrl(
+  db: AppDatabase,
+  meta: BrowserPageMetadata,
+  now = new Date().toISOString()
+): SiteCheckResult[] {
+  if (!meta.url || meta.isAuthOrChallengePage) return [];
+  cacheBrowserPageMetadata(meta);
+
+  const pageKey = canonicalSourceUrlKey(meta.url);
+  if (!pageKey) return [];
+
+  const matchingMods = db
+    .listTrackedMods()
+    .filter((m) => m.sourceUrl && canonicalSourceUrlKey(m.sourceUrl) === pageKey);
+
+  const results: SiteCheckResult[] = [];
+  for (const mod of matchingMods) {
+    results.push(applyMetadataToMod(db, mod, meta, now));
+  }
+  return results;
 }
 
 /**
@@ -1248,7 +1517,7 @@ export function parsePatreonHtml(html: string, url: string): BrowserPageMetadata
   };
 }
 
-function parseGenericHtml(html: string, url: string): BrowserPageMetadata {
+export function parseGenericHtml(html: string, url: string): BrowserPageMetadata {
   const lower = html.toLowerCase();
   const isAuthOrChallengePage =
     lower.includes('cf-browser-verification') ||
@@ -1261,7 +1530,7 @@ function parseGenericHtml(html: string, url: string): BrowserPageMetadata {
     /<title>([\s\S]*?)<\/title>/i.exec(html);
   const title = titleMatch
     ? stripHtml(titleMatch[1])
-        .replace(/\s*[|\-–]\s*(Patreon|itch\.io|Tumblr|GitHub|CurseForge).*$/i, '')
+        .replace(/\s*[|\-–]\s*(Patreon|itch\.io|Tumblr|GitHub|CurseForge|Mod\s*The\s*Sims).*$/i, '')
         .trim()
     : null;
   const authorMatch =
@@ -1269,19 +1538,85 @@ function parseGenericHtml(html: string, url: string): BrowserPageMetadata {
     /<meta[^>]+property="og:site_name"[^>]+content="([^"]+)"/i.exec(html);
   const rawAuthor = authorMatch ? stripHtml(authorMatch[1]).trim() : null;
   const author =
-    rawAuthor && !/^(patreon|itch\.io|tumblr|github|curseforge)$/i.test(rawAuthor)
+    rawAuthor && !/^(patreon|itch\.io|tumblr|github|curseforge|mod\s*the\s*sims)$/i.test(rawAuthor)
       ? rawAuthor
       : null;
 
-  const versionMatch =
-    /(?:Latest\s+Version|Version)\s*[:#]?\s*(?:<[^>]+>\s*)*(v?\d+(?:\.\d+)*[a-z]?)/i.exec(html);
-  const version =
-    (title && extractVersionFromText(title)) ??
-    (versionMatch ? stripHtml(versionMatch[1]).trim() : null);
+  // Strip <script>, <style>, and HTML comments BEFORE running any version/date regexes so
+  // frontend library versions (e.g. jQuery/Bootstrap "v3.5.0") are NEVER scraped as mod versions!
+  const textWithLines = stripHtmlPreserveLines(html);
+  const isSims4PatchVersion = (v: string) => /^v?1\.1\d{2}\.\d+\.\d+$/i.test(v.trim());
+
+  // Extract downloadable archive/mod filenames if present on custom creator pages (e.g. MCCC zips)
+  const seenFiles = new Set<string>();
+  const remoteFiles: RemoteFileCandidate[] = [];
+  let fileVersion: string | null = null;
+  for (const m of textWithLines.matchAll(
+    /(?:^|[\s"'<>|(])([A-Za-z0-9[\]()_.-]{3,160}\.(?:zip|rar|7z|package|ts4script))(?=$|[\s"'<>|),])/gi
+  )) {
+    const cleanName = m[1].trim();
+    const key = cleanName.toLowerCase();
+    if (seenFiles.has(key)) continue;
+    seenFiles.add(key);
+    const ymdDot = /(20\d{2})[_.-](\d{1,2})[_.-](\d{1,2})/.exec(cleanName);
+    const rawV =
+      extractVersionFromText(cleanName) ??
+      (ymdDot ? `${ymdDot[1]}.${ymdDot[2]}.${ymdDot[3]}` : null);
+    if (rawV && !isSims4PatchVersion(rawV) && !fileVersion) {
+      fileVersion = rawV;
+    }
+    remoteFiles.push({
+      fileName: cleanName,
+      version: rawV && !isSims4PatchVersion(rawV) ? rawV : null,
+      updatedAt: extractNewestDateFromText(cleanName),
+    });
+  }
+
+  // Filter out Sims 4 game-compatibility lines ("PC: 1.130.60.1030 / Mac: 1.130.60.1230", "Game Version:")
+  const nonPatchLines = textWithLines
+    .split('\n')
+    .filter((line) => !/\b(?:game\s+version|pc\s*:|mac\s*:|sims\s*4\s+patch|patch\s+1\.)/i.test(line))
+    .join('\n');
+
+  const releaseLabelMatch =
+    /(?:Public|Current|Latest)\s+(?:Release|Version)\s*[:#\-–]?\s*([a-z0-9._-]*\d+(?:\.\d+)+[a-z]?)/i.exec(
+      nonPatchLines
+    ) ??
+    /(?:Latest\s+Version|Current\s+Version|Mod\s+Version|Version)\s*[:#]\s*([a-z0-9._-]*\d[a-z0-9._-]*)/i.exec(
+      nonPatchLines
+    );
+  const releaseLabelVer =
+    releaseLabelMatch &&
+    releaseLabelMatch[1].length <= 32 &&
+    !isSims4PatchVersion(releaseLabelMatch[1])
+      ? releaseLabelMatch[1].trim()
+      : null;
+
+  // Match year-based dotted releases common on custom Sims 4 sites (e.g. MCCC "2026.6.0")
+  const yearReleaseMatch = /\b(20\d{2}\.\d{1,2}\.\d{1,2}[a-z]?)\b/.exec(nonPatchLines);
+  const yearReleaseVer = yearReleaseMatch ? yearReleaseMatch[1] : null;
+
+  const titleVer = title ? extractVersionFromText(title) : null;
+  const safeTitleVer = titleVer && !isSims4PatchVersion(titleVer) ? titleVer : null;
 
   const updatedMatch =
     /<meta[^>]+property="article:modified_time"[^>]+content="([^"]+)"/i.exec(html) ??
     /<time[^>]+datetime="([^"]+)"/i.exec(html);
+  const visibleUpdatedMatch =
+    /\b(?:Last\s+Updated|Updated\s+On|Updated|Released)\s*[:\-–]\s*([^\n]{4,80})/i.exec(
+      nonPatchLines
+    );
+  const visibleUpdatedIso = visibleUpdatedMatch
+    ? extractNewestDateFromText(visibleUpdatedMatch[1])
+    : null;
+  const updatedAt = updatedMatch ? updatedMatch[1] : visibleUpdatedIso;
+
+  const version =
+    safeTitleVer ??
+    releaseLabelVer ??
+    yearReleaseVer ??
+    fileVersion ??
+    (updatedAt ? parseDateVersionToIso(updatedAt) ?? updatedAt : null);
 
   return {
     url,
@@ -1289,7 +1624,8 @@ function parseGenericHtml(html: string, url: string): BrowserPageMetadata {
     title,
     author,
     version,
-    updatedAt: updatedMatch ? updatedMatch[1] : null,
+    updatedAt,
+    remoteFiles: remoteFiles.length > 0 ? remoteFiles : undefined,
     isAuthOrChallengePage,
   };
 }
@@ -1516,7 +1852,9 @@ export async function probeModSourceUrl(
           ? parseWickedCcHtml(html, normalized)
           : site === 'patreon'
             ? parsePatreonHtml(html, normalized)
-            : parseGenericHtml(html, normalized);
+            : site === 'modthesims'
+              ? parseModTheSimsHtml(html, normalized)
+              : parseGenericHtml(html, normalized);
 
     if (site === 'loverslab' && !meta.isAuthOrChallengePage) {
       const dlFiles = await fetchLoversLabDownloadFiles(normalized, pageFetchImpl);
@@ -1587,17 +1925,61 @@ export async function probeModSourceUrl(
   }
 }
 
+const NAMED_HTML_ENTITIES: Record<string, string> = {
+  amp: '&',
+  quot: '"',
+  apos: "'",
+  lt: '<',
+  gt: '>',
+  nbsp: ' ',
+  ndash: '–',
+  mdash: '—',
+  rsquo: '’',
+  lsquo: '‘',
+  rdquo: '”',
+  ldquo: '“',
+  hellip: '…',
+  copy: '©',
+  reg: '®',
+  trade: '™',
+};
+
+export function decodeHtmlEntities(raw: string): string {
+  const decodeOnce = (str: string) =>
+    str.replace(/&(?:#x([0-9a-f]+)|#(\d+)|([a-z]+));/gi, (full, hex, dec, named) => {
+      if (hex) {
+        const cp = parseInt(hex, 16);
+        if (cp >= 0x20 && cp <= 0x10ffff && (cp < 0xd800 || cp > 0xdfff)) {
+          return String.fromCodePoint(cp);
+        }
+        return full;
+      }
+      if (dec) {
+        const cp = parseInt(dec, 10);
+        if (cp >= 0x20 && cp <= 0x10ffff && (cp < 0xd800 || cp > 0xdfff)) {
+          return String.fromCodePoint(cp);
+        }
+        return full;
+      }
+      if (named) {
+        const hit = NAMED_HTML_ENTITIES[named.toLowerCase()];
+        if (hit !== undefined) return hit;
+      }
+      return full;
+    });
+  // Decode twice to cleanly resolve double-encoded entities such as &amp;#039;
+  return decodeOnce(decodeOnce(raw));
+}
+
 function stripHtmlPreserveLines(raw: string): string {
-  return raw
-    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
-    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
-    .replace(/<(?:br\s*\/?|\/(?:p|div|li|tr|h[1-6]|section|article))>/gi, '\n')
-    .replace(/<[^>]+>/g, ' ')
-    .replace(/&amp;/g, '&')
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
+  return decodeHtmlEntities(
+    raw
+      .replace(/<!--[\s\S]*?-->/g, ' ')
+      .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+      .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+      .replace(/<(?:br\s*\/?|\/(?:p|div|li|tr|h[1-6]|section|article))>/gi, '\n')
+      .replace(/<[^>]+>/g, ' ')
+  )
     .normalize('NFKC')
     .replace(/[\u200B-\u200D\uFEFF\uFE0E\uFE0F]/g, '')
     .replace(/[\p{Extended_Pictographic}]/gu, '')
@@ -1607,15 +1989,13 @@ function stripHtmlPreserveLines(raw: string): string {
 }
 
 function stripHtml(raw: string): string {
-  return raw
-    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
-    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
-    .replace(/<[^>]+>/g, ' ')
-    .replace(/&amp;/g, '&')
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
+  return decodeHtmlEntities(
+    raw
+      .replace(/<!--[\s\S]*?-->/g, ' ')
+      .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+      .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+      .replace(/<[^>]+>/g, ' ')
+  )
     .normalize('NFKC')
     .replace(/[\u200B-\u200D\uFEFF\uFE0E\uFE0F]/g, '')
     .replace(/[\p{Extended_Pictographic}]/gu, '')
@@ -1648,6 +2028,7 @@ export const BROWSER_PAGE_INSPECT_SCRIPT = `(() => {
   else if (host.includes('wicked.cc')) site = 'wickedcc';
   else if (host.includes('curseforge.com')) site = 'curseforge';
   else if (host.includes('patreon.com')) site = 'patreon';
+  else if (host.includes('modthesims.info') || host.includes('modthesims.com')) site = 'modthesims';
 
   // Read enough of long creator posts (e.g. Patreon changelogs & bottom Attachments) without cutting off early
   const bodyText = (document.body?.innerText || '').slice(0, 80000);
@@ -1691,8 +2072,9 @@ export const BROWSER_PAGE_INSPECT_SCRIPT = `(() => {
     .trim();
   const safeOgTitle = ogTitle && !isPlaceholderHeading(ogTitle) ? ogTitle : null;
   let rawTitle = (cfProjectTitle || h1 || safeOgTitle || (!isPlaceholderHeading(cleanDocTitle) ? cleanDocTitle : '') || '')
+    .replace(/^\\s*Mod\\s*The\\s*Sims\\s*[-–:|]\\s*/i, '')
     .replace(/\\s*[-|–]\\s*(?:Download|Files)\\s*[-|–].*$/i, '')
-    .replace(/\\s*[-|–]\\s*(?:The\\s+Sims\\s+4\\s+[^-|–]*[-|–]\\s*)?(LoversLab|Wicked\\.?CC|CurseForge|Patreon).*$/i, '')
+    .replace(/\\s*[-|–]\\s*(?:The\\s+Sims\\s+4\\s+[^-|–]*[-|–]\\s*)?(LoversLab|Wicked\\.?CC|CurseForge|Patreon|Mod\\s*The\\s*Sims).*$/i, '')
     .trim();
   if (!rawTitle && site === 'curseforge') {
     const slugMatch = /\\/sims4\\/[^/]+\\/([^/?#]+)/i.exec(window.location.pathname || '');
@@ -1734,6 +2116,10 @@ export const BROWSER_PAGE_INSPECT_SCRIPT = `(() => {
     for (const m of txt.matchAll(/\\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\\.?\\s+(0?[1-9]|[12]\\d|3[01])(?:st|nd|rd|th)?,?\\s+(20\\d{2})\\b/gi)) {
       const mon = monthMap[m[1].toLowerCase()];
       if (mon) put(fmtIso(Number(m[3]), mon, Number(m[2])));
+    }
+    for (const m of txt.matchAll(/\\b(0?[1-9]|[12]\\d|3[01])(?:st|nd|rd|th)?\\s+(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\\.?,?\\s+(20\\d{2})\\b/gi)) {
+      const mon = monthMap[m[2].toLowerCase()];
+      if (mon) put(fmtIso(Number(m[3]), mon, Number(m[1])));
     }
     return best;
   };
@@ -1854,26 +2240,38 @@ export const BROWSER_PAGE_INSPECT_SCRIPT = `(() => {
     attachmentVer = attachmentVers[0];
   }
 
-  // 2. Inspect Title version first (including bare semver like "3.2.0"), then explicit Version / vX.Y tags in body
+  // 2. Inspect Title version/date first, then explicit Version / Public Release tags in body
+  const isSims4PatchVer = (v) => /^v?1\\.1\\d{2}\\.\\d+\\.\\d+$/i.test(String(v || '').trim());
+  const titleDate = title ? findNewestDate(title) : null;
   let titleVer = null;
   if (title) {
     const tm =
       /(?:^|[\\s._(\\[-])(v(?:er(?:sion)?)?[\\s._-]*\\d+(?:\\.\\d+)*[a-z]?)(?=$|[\\s._)\\]-])/i.exec(title) ||
       /(?:^|[\\s._(\\[-])(\\d+\\.\\d+(?:\\.\\d+)*[a-z]?)(?=$|[\\s._)\\]-])/i.exec(title);
-    if (tm && !findNewestDate(tm[1])) {
+    if (tm && !findNewestDate(tm[1]) && !isSims4PatchVer(tm[1])) {
       titleVer = cleanMetaText(tm[1]);
     }
   }
 
   let explicitVer = titleVer;
-  if (!explicitVer) {
+  if (!explicitVer && site !== 'modthesims') {
+    const nonPatchBody = bodyText
+      .slice(0, 12000)
+      .split('\\n')
+      .filter((line) => !/\\b(?:game\\s+version|pc\\s*:|mac\\s*:|sims\\s*4\\s+patch|patch\\s+1\\.)/i.test(line))
+      .join('\\n');
     const versionRegexes = [
-      /(?:File\\s+Version|Latest\\s+Version|Version)\\s*[:#]?\\s*(v?\\d+(?:\\.\\d+)*[a-z]?)/i,
+      /(?:Current\\s+Version|Latest\\s+Version|File\\s+Version|Mod\\s+Version|Version)\\s*[:#]\\s*([a-z0-9._-]*\\d[a-z0-9._-]*)/i,
+      /(?:Public|Current|Latest)\\s+(?:Release|Version)\\s*[:#\\-–]?\\s*([a-z0-9._-]*\\d+(?:\\.\\d+)+[a-z]?)/i,
+      /\\b(20\\d{2}\\.\\d{1,2}\\.\\d{1,2}[a-z]?)\\b/,
       /\\b(v\\d+(?:\\.\\d+)*[a-z]?)\\b/i
     ];
     for (const rx of versionRegexes) {
-      const m = rx.exec(bodyText.slice(0, 12000));
-      if (m) { explicitVer = cleanMetaText(m[1]); break; }
+      const m = rx.exec(nonPatchBody);
+      if (m && m[1].length <= 32 && !isSims4PatchVer(m[1])) {
+        explicitVer = cleanMetaText(m[1]);
+        break;
+      }
     }
   }
 
@@ -1902,22 +2300,36 @@ export const BROWSER_PAGE_INSPECT_SCRIPT = `(() => {
     }
   });
 
-  // On Patreon, prefer creator-authored attachment/changelog dates over generic <time> tags
+  // On Patreon, prefer creator-authored attachment/changelog dates over generic <time> tags.
+  // On wicked.cc, prefer attachment/title release date (e.g. 2025-12-19) over page-edit Updated dates.
   const primaryDates = [attachmentDate, changelogDate].filter(Boolean).sort();
   const fallbackDates = [attachmentDate, changelogDate, newestTimeDate].filter(Boolean).sort();
   const chosenDates = site === 'patreon' && primaryDates.length > 0 ? primaryDates : fallbackDates;
   const newestDate = chosenDates.length > 0 ? chosenDates[chosenDates.length - 1] : null;
+  const wccFileOrTitleDate = attachmentDate || titleDate;
 
   // Prefer authoritative site-specific version:
   // - LoversLab: IPS header badge / "What's New in Version" / title version -> attachment -> date
   // - Patreon: attachment version / newest date -> explicit version
+  // - wicked.cc: explicit Current Version (e.g. LL.4.0) / attachment / title version or file date -> page date
+  // - Mod The Sims: title version -> Updated/Uploaded date
   // - Other sites: title/explicit version -> attachment -> newest date
   const version = site === 'patreon'
     ? (attachmentVer || newestDate || explicitVer)
     : site === 'loverslab'
       ? (loversLabVer || titleVer || attachmentVer || explicitVer || newestDate)
-      : (explicitVer || attachmentVer || newestDate);
-  const updatedAt = newestDate || newestTimeRaw;
+      : site === 'wickedcc'
+        ? (explicitVer || attachmentVer || wccFileOrTitleDate || newestDate)
+        : site === 'modthesims'
+          ? (titleVer || newestDate || attachmentVer)
+          : (explicitVer || attachmentVer || newestDate);
+  const updatedAt = site === 'wickedcc'
+    ? (wccFileOrTitleDate || newestDate || newestTimeRaw)
+    : (newestDate || newestTimeRaw);
+  for (const rf of remoteFiles) {
+    if (!rf.version && version) rf.version = version;
+    if (!rf.updatedAt && updatedAt) rf.updatedAt = updatedAt;
+  }
 
   let rawAuthor = document.querySelector('meta[name="author"]')?.getAttribute('content')?.trim() || null;
   if (!rawAuthor && site === 'patreon') {
@@ -1938,6 +2350,15 @@ export const BROWSER_PAGE_INSPECT_SCRIPT = `(() => {
     const wccAuthorEl =
       document.querySelector('a[href*="/creator/"], a[href*="/author/"], a[href*="/user/"], .creator-name, .author-name');
     rawAuthor = (wccAuthorEl?.innerText || wccAuthorEl?.textContent || '').trim() || null;
+  }
+  if (!rawAuthor && site === 'modthesims') {
+    const mtsAuthorEl =
+      document.querySelector('a[href*="/m/"]') ||
+      document.querySelector('a[href*="/member.php"]');
+    const cand = (mtsAuthorEl?.innerText || mtsAuthorEl?.textContent || '').trim();
+    if (cand && !/^mod\\s*the\\s*sims$/i.test(cand)) {
+      rawAuthor = cand;
+    }
   }
   if (!rawAuthor && site === 'curseforge') {
     const cfAuthorEl =

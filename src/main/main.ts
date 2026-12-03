@@ -8,6 +8,7 @@ import {
   BrowserWindow,
   dialog,
   ipcMain,
+  screen,
   session,
   shell,
   webContents,
@@ -71,6 +72,7 @@ import {
   clearSessionUrlCache,
   getCachedUrlProbe,
   probeModSourceUrl,
+  syncBrowserPageMetadataByUrl,
 } from './adapters';
 import {
   canonicalSourceUrlKey,
@@ -95,6 +97,16 @@ let activeBrowserTrackedModId: number | null = null;
 let adBlockEmitTimer: NodeJS.Timeout | null = null;
 const recentHistoryNavAtByWc = new Map<number, number>();
 const lastGuestMouseNavAtByWc = new Map<number, number>();
+let lastMainNavCommandAt = 0;
+let windowBoundsSaveTimer: NodeJS.Timeout | null = null;
+
+function dispatchMainNavCommand(direction: 'back' | 'forward'): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  const now = Date.now();
+  if (now - lastMainNavCommandAt < 220) return;
+  lastMainNavCommandAt = now;
+  mainWindow.webContents.send('browser:nav-command', direction);
+}
 
 function resolveWebviewPreloadPath(): string | null {
   const toUnpacked = (p: string) => p.replace(/app\.asar([\\/])/i, 'app.asar.unpacked$1');
@@ -116,7 +128,8 @@ function resolveWebviewPreloadPath(): string | null {
 function smartNavigateWebContents(
   wc: Electron.WebContents | null | undefined,
   direction: 'back' | 'forward',
-  dedupeWindowMs = 0
+  dedupeWindowMs = 0,
+  minIndex = 0
 ): boolean {
   if (!wc || wc.isDestroyed()) return false;
   const now = Date.now();
@@ -127,7 +140,7 @@ function smartNavigateWebContents(
   const nav = wc.navigationHistory;
   const entries = nav.getAllEntries();
   const activeIndex = nav.getActiveIndex();
-  const targetIdx = findSmartHistoryTargetIndex(entries, activeIndex, direction);
+  const targetIdx = findSmartHistoryTargetIndex(entries, activeIndex, direction, minIndex);
   if (targetIdx === null) return false;
   lastGuestMouseNavAtByWc.set(wc.id, now);
   recentHistoryNavAtByWc.set(wc.id, now);
@@ -750,6 +763,11 @@ function registerIpcHandlers(): void {
   );
 
   ipcMain.handle(
+    'updates:sync-browser-meta',
+    (_e, meta: BrowserPageMetadata) => syncBrowserPageMetadataByUrl(db, meta)
+  );
+
+  ipcMain.handle(
     'updates:prepare-preview',
     (_e, archivePath: string, trackedModId: number | null, targetRelDir?: string) =>
       updater.preparePreview(requireModsDir(), archivePath, trackedModId, targetRelDir)
@@ -783,9 +801,15 @@ function registerIpcHandlers(): void {
     return p ? pathToFileURL(p).href : null;
   });
 
-  ipcMain.handle('browser:go-back', (_e, webContentsId: number) => {
+  ipcMain.handle('browser:get-history-index', (_e, webContentsId: number) => {
     const wc = webContents.fromId(webContentsId);
-    return smartNavigateWebContents(wc, 'back');
+    if (!wc || wc.isDestroyed()) return 0;
+    return wc.navigationHistory.getActiveIndex();
+  });
+
+  ipcMain.handle('browser:go-back', (_e, webContentsId: number, minIndex = 0) => {
+    const wc = webContents.fromId(webContentsId);
+    return smartNavigateWebContents(wc, 'back', 0, minIndex);
   });
 
   ipcMain.handle('browser:go-forward', (_e, webContentsId: number) => {
@@ -793,9 +817,9 @@ function registerIpcHandlers(): void {
     return smartNavigateWebContents(wc, 'forward');
   });
 
-  ipcMain.on('browser:guest-nav', (event, direction: 'back' | 'forward') => {
+  ipcMain.on('browser:guest-nav', (_event, direction: 'back' | 'forward') => {
     if (direction !== 'back' && direction !== 'forward') return;
-    smartNavigateWebContents(event.sender, direction, 180);
+    dispatchMainNavCommand(direction);
   });
 
   ipcMain.handle('browser:set-active-mod', (_e, trackedModId: number | null) => {
@@ -1008,12 +1032,50 @@ function resolveWindowIconPath(): string | undefined {
   return undefined;
 }
 
+function resolveInitialWindowBounds(): {
+  width: number;
+  height: number;
+  x?: number;
+  y?: number;
+  isMaximized: boolean;
+} {
+  const saved = db.getWindowBounds();
+  if (!saved) {
+    return { width: 1400, height: 880, isMaximized: false };
+  }
+  const width = Math.max(1080, saved.width);
+  const height = Math.max(680, saved.height);
+  let x = saved.x;
+  let y = saved.y;
+
+  if (typeof x === 'number' && typeof y === 'number') {
+    // Ensure saved window position still intersects at least one connected display
+    const displays = screen.getAllDisplays();
+    const visibleOnAnyDisplay = displays.some((d) => {
+      const wa = d.workArea;
+      const overlapX = Math.min(x! + width, wa.x + wa.width) - Math.max(x!, wa.x);
+      const overlapY = Math.min(y! + height, wa.y + wa.height) - Math.max(y!, wa.y);
+      return overlapX >= 120 && overlapY >= 80;
+    });
+    if (!visibleOnAnyDisplay) {
+      x = undefined;
+      y = undefined;
+    }
+  }
+
+  return { width, height, x, y, isMaximized: saved.isMaximized };
+}
+
 function createWindow(): void {
   const isSmokeTest = process.argv.includes('--smoke-test');
+  const initialBounds = resolveInitialWindowBounds();
 
   mainWindow = new BrowserWindow({
-    width: 1400,
-    height: 880,
+    width: initialBounds.width,
+    height: initialBounds.height,
+    ...(typeof initialBounds.x === 'number' && typeof initialBounds.y === 'number'
+      ? { x: initialBounds.x, y: initialBounds.y }
+      : {}),
     minWidth: 1080,
     minHeight: 680,
     show: !isSmokeTest,
@@ -1030,6 +1092,44 @@ function createWindow(): void {
 
   mainWindow.setMenuBarVisibility(false);
 
+  if (initialBounds.isMaximized && !isSmokeTest) {
+    mainWindow.maximize();
+  }
+
+  const persistWindowBoundsNow = () => {
+    if (!mainWindow || mainWindow.isDestroyed() || isSmokeTest) return;
+    const isMaximized = mainWindow.isMaximized();
+    const normal = mainWindow.getNormalBounds();
+    db.saveWindowBounds({
+      width: normal.width,
+      height: normal.height,
+      x: normal.x,
+      y: normal.y,
+      isMaximized,
+    });
+  };
+
+  const schedulePersistWindowBounds = () => {
+    if (isSmokeTest) return;
+    if (windowBoundsSaveTimer) clearTimeout(windowBoundsSaveTimer);
+    windowBoundsSaveTimer = setTimeout(() => {
+      windowBoundsSaveTimer = null;
+      persistWindowBoundsNow();
+    }, 250);
+  };
+
+  mainWindow.on('resize', schedulePersistWindowBounds);
+  mainWindow.on('move', schedulePersistWindowBounds);
+  mainWindow.on('maximize', persistWindowBoundsNow);
+  mainWindow.on('unmaximize', persistWindowBoundsNow);
+  mainWindow.on('close', () => {
+    if (windowBoundsSaveTimer) {
+      clearTimeout(windowBoundsSaveTimer);
+      windowBoundsSaveTimer = null;
+    }
+    persistWindowBoundsNow();
+  });
+
   // Automatically inject the locked-down guest preload into the In-App Browser <webview>
   // so Mouse4 / Mouse5 thumb buttons work reliably inside the webview viewport on Windows/macOS.
   mainWindow.webContents.on('will-attach-webview', (_event, webPreferences) => {
@@ -1042,21 +1142,19 @@ function createWindow(): void {
   });
 
   // Route hardware mouse Back/Forward thumb buttons (Windows WM_APPCOMMAND)
-  // and macOS trackpad horizontal swipes to the In-App Browser
+  // and macOS trackpad horizontal swipes to the unified app/browser history router
   mainWindow.on('app-command', (_e, cmd) => {
-    if (!mainWindow || mainWindow.isDestroyed()) return;
     if (cmd === 'browser-backward') {
-      mainWindow.webContents.send('browser:nav-command', 'back');
+      dispatchMainNavCommand('back');
     } else if (cmd === 'browser-forward') {
-      mainWindow.webContents.send('browser:nav-command', 'forward');
+      dispatchMainNavCommand('forward');
     }
   });
   mainWindow.on('swipe', (_e, direction) => {
-    if (!mainWindow || mainWindow.isDestroyed()) return;
     if (direction === 'left') {
-      mainWindow.webContents.send('browser:nav-command', 'back');
+      dispatchMainNavCommand('back');
     } else if (direction === 'right') {
-      mainWindow.webContents.send('browser:nav-command', 'forward');
+      dispatchMainNavCommand('forward');
     }
   });
 

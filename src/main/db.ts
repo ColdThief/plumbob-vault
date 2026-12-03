@@ -17,6 +17,7 @@ import type {
   UpdateDiffSummary,
   UpdateHistoryRecord,
   UpdateStatus,
+  WindowBoundsState,
 } from '../shared/types';
 import { APP_VERSION } from '../shared/version';
 
@@ -169,6 +170,7 @@ export class AppDatabase {
         installed_version TEXT,
         remote_version TEXT,
         remote_updated_at TEXT,
+        acknowledged_remote_updated_at TEXT,
         last_checked_at TEXT,
         update_status TEXT NOT NULL DEFAULT 'unknown',
         direct_download_status TEXT NOT NULL DEFAULT 'unknown',
@@ -280,9 +282,15 @@ export class AppDatabase {
     if (!trackedCols.has('source_file_pattern')) {
       this.db.run('ALTER TABLE tracked_mods ADD COLUMN source_file_pattern TEXT');
     }
-    // Upgrade any previously saved generic Patreon URLs to first-class 'patreon' source_site
+    if (!trackedCols.has('acknowledged_remote_updated_at')) {
+      this.db.run('ALTER TABLE tracked_mods ADD COLUMN acknowledged_remote_updated_at TEXT');
+    }
+    // Upgrade any previously saved generic Patreon / Mod The Sims URLs to first-class source_site values
     this.db.run(
       "UPDATE tracked_mods SET source_site = 'patreon' WHERE source_site = 'generic' AND lower(source_url) LIKE '%patreon.com%'"
+    );
+    this.db.run(
+      "UPDATE tracked_mods SET source_site = 'modthesims' WHERE source_site = 'generic' AND (lower(source_url) LIKE '%modthesims.info%' OR lower(source_url) LIKE '%modthesims.com%')"
     );
 
     const modCols = new Set(
@@ -468,6 +476,47 @@ export class AppDatabase {
 
   // -------------------- Settings --------------------
 
+  getWindowBounds(): WindowBoundsState | null {
+    const row = this.queryOne<{ value: string }>(
+      "SELECT value FROM settings WHERE key = 'windowBounds'"
+    );
+    if (!row?.value) return null;
+    try {
+      const parsed = JSON.parse(row.value) as Partial<WindowBoundsState>;
+      if (
+        typeof parsed.width === 'number' &&
+        typeof parsed.height === 'number' &&
+        parsed.width >= 600 &&
+        parsed.height >= 400
+      ) {
+        return {
+          width: Math.round(parsed.width),
+          height: Math.round(parsed.height),
+          x: typeof parsed.x === 'number' ? Math.round(parsed.x) : undefined,
+          y: typeof parsed.y === 'number' ? Math.round(parsed.y) : undefined,
+          isMaximized: Boolean(parsed.isMaximized),
+        };
+      }
+    } catch {
+      // ignore corrupted bounds JSON
+    }
+    return null;
+  }
+
+  saveWindowBounds(bounds: WindowBoundsState): void {
+    this.execute('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)', [
+      'windowBounds',
+      JSON.stringify({
+        width: Math.round(bounds.width),
+        height: Math.round(bounds.height),
+        x: typeof bounds.x === 'number' ? Math.round(bounds.x) : undefined,
+        y: typeof bounds.y === 'number' ? Math.round(bounds.y) : undefined,
+        isMaximized: Boolean(bounds.isMaximized),
+      }),
+    ]);
+    this.save();
+  }
+
   getSettings(): AppSettings {
     const rows = this.queryAll<{ key: string; value: string }>('SELECT key, value FROM settings');
     const map = new Map(rows.map((r) => [r.key, r.value]));
@@ -552,6 +601,9 @@ export class AppDatabase {
       installedVersion: row.installed_version ? String(row.installed_version) : null,
       remoteVersion: row.remote_version ? String(row.remote_version) : null,
       remoteUpdatedAt: row.remote_updated_at ? String(row.remote_updated_at) : null,
+      acknowledgedRemoteUpdatedAt: row.acknowledged_remote_updated_at
+        ? String(row.acknowledged_remote_updated_at)
+        : null,
       lastCheckedAt: row.last_checked_at ? String(row.last_checked_at) : null,
       updateStatus: (row.update_status as UpdateStatus) || 'unknown',
       directDownloadStatus: (row.direct_download_status as DirectDownloadStatus) || 'unknown',
@@ -746,6 +798,7 @@ export class AppDatabase {
       installedVersion: string | null;
       remoteVersion: string | null;
       remoteUpdatedAt: string | null;
+      acknowledgedRemoteUpdatedAt: string | null;
       lastCheckedAt: string | null;
       updateStatus: UpdateStatus;
       directDownloadStatus: DirectDownloadStatus;
@@ -777,6 +830,9 @@ export class AppDatabase {
     if (patch.installedVersion !== undefined) add('installed_version', patch.installedVersion);
     if (patch.remoteVersion !== undefined) add('remote_version', patch.remoteVersion);
     if (patch.remoteUpdatedAt !== undefined) add('remote_updated_at', patch.remoteUpdatedAt);
+    if (patch.acknowledgedRemoteUpdatedAt !== undefined) {
+      add('acknowledged_remote_updated_at', patch.acknowledgedRemoteUpdatedAt);
+    }
     if (patch.lastCheckedAt !== undefined) add('last_checked_at', patch.lastCheckedAt);
     if (patch.updateStatus !== undefined) add('update_status', patch.updateStatus);
     if (patch.directDownloadStatus !== undefined) {

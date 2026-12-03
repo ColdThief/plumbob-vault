@@ -15,6 +15,7 @@ import {
   FileCode2,
   FlaskConical,
   Link2,
+  Unlink,
   HardDrive,
   Layers,
   FolderInput,
@@ -197,6 +198,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
   };
 
   const stats = scan?.stats;
+  const untrackedFilesCount = scan
+    ? scan.files.filter((f) => f.trackedModId === null).length
+    : undefined;
 
   return (
     <aside className="w-64 shrink-0 bg-slate-900/95 border-r border-slate-800 flex flex-col h-screen select-none">
@@ -361,6 +365,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <FilterItem
             active={activeTab === 'library' && filter.kind === 'untracked'}
             label="Untracked Files"
+            count={untrackedFilesCount}
+            icon={<Unlink className="w-3 h-3 text-slate-400" />}
             onClick={() => {
               onTabChange('library');
               onFilterChange({ kind: 'untracked' });

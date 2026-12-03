@@ -8,6 +8,42 @@ Versioning convention:
 
 ---
 
+## [0.7.4] - 2026-12-02
+
+### Added
+- **Persistent Window Size, Position & Maximized State (`main.ts`, `db.ts`):**
+  - Remembers your normal window bounds, display coordinates (with multi-monitor visibility validation if a monitor is disconnected), and maximized state across restarts.
+- **App-Wide Back / Forward Navigation Chained with In-App Browser History (`App.tsx`, `BrowserPane.tsx`, `main.ts`, `preload.ts`, `normalize.ts`):**
+  - Hardware Mouse4/Mouse5 buttons, Windows `WM_APPCOMMAND`, macOS trackpad swipes, and `Alt+Left`/`Alt+Right` now navigate across the entire Plumbob Vault app (`Mod Library`, `Tracked Updates`, `In-App Browser`, `Profiles & 50/50`, `Health & Tools`).
+  - When opening a mod in the **In-App Browser**, **Back** steps backward through pages opened during that browser visit (skipping auto-download redirects) and then seamlessly returns to your previous app tab (e.g. **Tracked Updates**) once it hits the entry page.
+- **First-Class Mod The Sims (`modthesims.info`) Support (`adapters.ts`, `normalize.ts`, `db.ts`, `TrackModModal.tsx`, `UpdatesView.tsx`):**
+  - Added dedicated `modthesims` site detection, platform pill/filter, and HTML/browser parser stripping the `ModTheSims - ` title prefix, extracting the real creator username (never `Mod The Sims`), reading `Updated:`/`Uploaded:` dates (including day-first formats like `10th Aug 2025`), and extracting per-file download rows.
+- **Live `Untracked Files` Count Badge in Sidebar Quick Views (`Sidebar.tsx`):**
+  - Displays the live untracked file count and matching icon on **Untracked Files** so you can watch it drop as you match mods.
+- **Untracked-Only Local File Picker & 1-Click Bulk Add in `TrackModModal` (`TrackModModal.tsx`):**
+  - Filters the local **"+ Add Files"** picker to untracked files by default, adds an opt-in **`Show already-matched (N)`** toggle with clear `Matched: <Mod Name>` badges and `+ Reassign` buttons, and adds a 1-click **`+ Add all N matching`** action when searching.
+
+### Fixed
+- **False "Update Available" on Backfilled CurseForge Mods & Persistent "Mark Up to Date" (`normalize.ts`, `adapters.ts`, `db.ts`, `updater.ts`, `App.tsx`):**
+  - Disabled the silent-hotfix file-date fallback for immutable CurseForge uploads when versions match (and added MurmurHash2 fingerprint short-circuiting against `latestFile.fileFingerprint`), stopping backfilled CC (e.g. 2022 files uploaded to CurseForge in 2024) from constantly flagging updates.
+  - Persisted `acknowledgedRemoteUpdatedAt` on **Mark Up to Date** and Plumbob Vault installs so acknowledged uploads stay **Up to Date** across future **Check All** runs until a genuinely newer upload is published.
+- **Auto-Sync Visited Tracked Mod Pages & Preserve Session Browser Checks on "Check All" (`BrowserPane.tsx`, `App.tsx`, `adapters.ts`, `main.ts`):**
+  - Automatically syncs any tracked mod(s) whose source page finishes loading cleanly inside the visible In-App Browser (no extra **Read Version from Page** click required).
+  - Reuses session-cached browser inspections during **Check All Updates** whenever background HTTP GET returns `HTTP 401/403/429/503` (e.g. LoversLab Cloudflare) instead of overwriting freshly verified mods back to `Check in Browser`.
+- **`wicked.cc` Multi-File Downloads, Alphanumeric Versions (`LL.4.0`), & Release-Date Priority (`adapters.ts`):**
+  - Extracts downloadable archive filenames on `wicked.cc` into `remoteFiles` (enabling the multi-file picker and **Target Download Filename Pattern** on multi-zip pages like `SI7_FemaleStripClubNeon_MERGED.zip`).
+  - Matches alphanumeric-prefixed versions (`Current Version: LL.4.0`), prefers explicit versions and archive/title dates (`2025-12-19`) over generic page-edit `Updated:` timestamps, and parses plain-text `Updated: YYYY-MM-DD` fallbacks.
+- **Generic Creator Website Version Detection & Library-Version Filtering (`adapters.ts`):**
+  - Strips `<script>`, `<style>`, and HTML comments before version/date matching in `parseGenericHtml` (preventing phantom library versions like jQuery/Bootstrap `v3.5.0` from being scraped).
+  - Detects custom creator release headings (`Public Release 2026.6.0` on `deaderpool-mccc.com`), archive links, and visible `Updated:` dates while ignoring Sims 4 game patch numbers (`1.130.60.1030`).
+- **Full HTML Entity Decoding in Scraped Metadata (`adapters.ts`):**
+  - Added `decodeHtmlEntities()` supporting named entities plus all decimal (`&#039;`, `&#8217;`), hex (`&#x27;`), and double-encoded entities so titles like `Nisa's Wicked Perversions` display cleanly.
+- **Session-Cache Auto-Fill & CurseForge Empty-Search UX in `TrackModModal` (`TrackModModal.tsx`):**
+  - Hydrating a cached URL now fills `Mod Name`, `Source Platform`, and untouched folder-guessed `Author` fields immediately from memory without overwriting manual edits.
+  - Cleared stale CurseForge `"No mods found"` banners as soon as you edit the search input so it no longer appears to fail live on every keystroke.
+
+---
+
 ## [0.7.3] - 2026-12-02
 
 ### Added

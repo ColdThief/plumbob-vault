@@ -274,6 +274,14 @@ export function detectSourceSite(url: string): SourceSite {
     if (host === 'wicked.cc' || host.endsWith('.wicked.cc')) return 'wickedcc';
     if (host === 'curseforge.com' || host.endsWith('.curseforge.com')) return 'curseforge';
     if (host === 'patreon.com' || host.endsWith('.patreon.com')) return 'patreon';
+    if (
+      host === 'modthesims.info' ||
+      host.endsWith('.modthesims.info') ||
+      host === 'modthesims.com' ||
+      host.endsWith('.modthesims.com')
+    ) {
+      return 'modthesims';
+    }
   } catch {
     // ignore invalid URL
   }
@@ -594,19 +602,25 @@ export function isTransientDownloadPageUrl(rawUrl: string | null | undefined): b
 export function findSmartHistoryTargetIndex(
   entries: Array<{ url: string }>,
   activeIndex: number,
-  direction: 'back' | 'forward'
+  direction: 'back' | 'forward',
+  minIndex = 0
 ): number | null {
   if (!entries.length || activeIndex < 0 || activeIndex >= entries.length) return null;
+  const floor = Math.max(0, minIndex);
   const step = direction === 'back' ? -1 : 1;
   let candidate = activeIndex + step;
+  if (direction === 'back' && candidate < floor) return null;
   if (candidate < 0 || candidate >= entries.length) return null;
 
   const fallback = candidate;
-  while (candidate >= 0 && candidate < entries.length) {
+  while (candidate >= (direction === 'back' ? floor : 0) && candidate < entries.length) {
     if (!isTransientDownloadPageUrl(entries[candidate].url)) {
       return candidate;
     }
     candidate += step;
+  }
+  if (direction === 'back' && floor > 0 && isTransientDownloadPageUrl(entries[fallback].url)) {
+    return null;
   }
   return fallback;
 }
@@ -789,6 +803,8 @@ export function evaluateModUpdate(input: {
   remoteVersion?: string | null;
   localMtimeMs?: number | null;
   remoteUpdatedAt?: string | null;
+  acknowledgedRemoteUpdatedAt?: string | null;
+  allowSilentHotfixDateCheck?: boolean;
   nowMs?: number;
 }): ModUpdateEvaluation {
   const nowMs = input.nowMs ?? Date.now();
@@ -801,19 +817,31 @@ export function evaluateModUpdate(input: {
     parseFlexibleDateToMs(input.remoteUpdatedAt, nowMs) ??
     (remote ? parseFlexibleDateToMs(remote, nowMs) : null);
 
+  const ackRaw = input.acknowledgedRemoteUpdatedAt?.trim() || null;
+  const ackDateMs = parseFlexibleDateToMs(ackRaw, nowMs);
+  const effectiveLocalMs =
+    localMs !== null && ackDateMs !== null
+      ? Math.max(localMs, ackDateMs)
+      : localMs ?? ackDateMs;
+
+  const isRemoteUploadAcknowledged =
+    Boolean(ackRaw && input.remoteUpdatedAt && ackRaw === input.remoteUpdatedAt.trim()) ||
+    (ackDateMs !== null && remoteDateMs !== null && ackDateMs >= remoteDateMs - ONE_DAY_MS);
+
   // Case 1: Both installed & remote versions are known
   if (installed && remote) {
     const versionIndicatesUpdate = isVersionDifferent(installed, remote);
     if (versionIndicatesUpdate) {
       // If the remote "version" is purely a date (e.g. a Patreon master post edited on 2026-07-21
-      // while the zip filename still says 03_21_2026) and the user's files on disk are ALREADY
-      // strictly newer than that remote date, do not falsely flag an update!
+      // while the zip filename still says 03_21_2026) and the user's files on disk (or acknowledged
+      // upload date) are ALREADY strictly newer than that remote date, do not falsely flag an update!
       const remoteIsDateOnly = parseDateVersionToIso(remote) !== null;
       if (
         remoteIsDateOnly &&
-        remoteDateMs !== null &&
-        localMs !== null &&
-        localMs > remoteDateMs + ONE_DAY_MS
+        ((effectiveLocalMs !== null &&
+          remoteDateMs !== null &&
+          effectiveLocalMs > remoteDateMs + ONE_DAY_MS) ||
+          isRemoteUploadAcknowledged)
       ) {
         return {
           status: 'up_to_date',
@@ -829,8 +857,17 @@ export function evaluateModUpdate(input: {
         remoteDateMs,
       };
     }
-    // Versions match (e.g. both 3.2.0), but check if creator uploaded a silent hotfix > 48h after local file
-    if (remoteDateMs !== null && localMs !== null && remoteDateMs > localMs + TWO_DAYS_MS) {
+    // Versions match (e.g. both 3.2.0). For mutable sites (Patreon/LoversLab/generic), check if
+    // creator uploaded a silent hotfix > 48h after local/acknowledged timestamp.
+    // On immutable hosts like CurseForge (allowSilentHotfixDateCheck === false), matching versions
+    // or acknowledged uploads must never re-flag backfilled CC (e.g. 2022 file uploaded in 2024).
+    if (
+      input.allowSilentHotfixDateCheck !== false &&
+      !isRemoteUploadAcknowledged &&
+      remoteDateMs !== null &&
+      effectiveLocalMs !== null &&
+      remoteDateMs > effectiveLocalMs + TWO_DAYS_MS
+    ) {
       return {
         status: 'update_available',
         hasUpdate: true,
@@ -846,9 +883,9 @@ export function evaluateModUpdate(input: {
     };
   }
 
-  // Case 2: Installed version is unset (or remote version is missing) — compare upload date vs on-disk file date!
-  if (remoteDateMs !== null && localMs !== null) {
-    if (remoteDateMs > localMs + ONE_DAY_MS) {
+  // Case 2: Installed version is unset (or remote version is missing) — compare upload date vs on-disk/acknowledged date!
+  if (remoteDateMs !== null && effectiveLocalMs !== null) {
+    if (!isRemoteUploadAcknowledged && remoteDateMs > effectiveLocalMs + ONE_DAY_MS) {
       return {
         status: 'update_available',
         hasUpdate: true,

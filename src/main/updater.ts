@@ -668,6 +668,7 @@ export class UpdateEngine {
 
     const updatedMod = this.db.updateTrackedMod(trackedMod.id, {
       installedVersion: appliedVersion,
+      acknowledgedRemoteUpdatedAt: trackedMod.remoteUpdatedAt ?? new Date().toISOString(),
       updateStatus: 'up_to_date',
       lastError: null,
     });

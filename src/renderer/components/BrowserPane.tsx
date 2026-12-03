@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -19,11 +19,18 @@ import {
   ChevronRight,
 } from 'lucide-react';
 import type { AdBlockerStatus, DownloadEvent, TrackedModRecord } from '../../shared/types';
+import { canonicalSourceUrlKey } from '../../shared/normalize';
 import type { ElectronWebviewElement } from '../env';
 
 export interface BrowserNavRequest {
   url: string;
   nonce: number;
+}
+
+export interface BrowserPaneHandle {
+  goBackInBrowser: (minIndex?: number) => Promise<boolean>;
+  goForwardInBrowser: () => Promise<boolean>;
+  getHistoryIndex: () => Promise<number>;
 }
 
 interface BrowserPaneProps {
@@ -41,6 +48,8 @@ interface BrowserPaneProps {
   onToggleAutoInspectQueue: (enabled: boolean) => void;
   onSelectActiveMod: (id: number | null) => void;
   onInspectResult: (trackedModId: number, webContentsId: number) => Promise<void>;
+  onAutoSyncLoadedPage: (webContentsId: number, loadedUrl: string) => Promise<void>;
+  onEntryNavigationSettled?: (historyIndex: number) => void;
   onLinkPageToMod: (webContentsId: number) => Promise<void>;
   onOpenCompletedDownload: (dl: DownloadEvent) => void;
   onClearSession: () => void;
@@ -68,115 +77,195 @@ const BOOKMARKS = [
   },
 ];
 
-export const BrowserPane: React.FC<BrowserPaneProps> = ({
-  visible,
-  navRequest,
-  trackedMods,
-  activeModId,
-  downloads,
-  adBlockerStatus,
-  queueMods,
-  queueIndex,
-  autoInspectQueue,
-  onQueueNavigate,
-  onExitQueue,
-  onToggleAutoInspectQueue,
-  onSelectActiveMod,
-  onInspectResult,
-  onLinkPageToMod,
-  onOpenCompletedDownload,
-  onClearSession,
-  onToggleAdBlocker,
-  onAllowPopupOnce,
-  onDismissBlockedPopup,
-}) => {
-  const webviewRef = useRef<ElectronWebviewElement | null>(null);
-  // Keep <webview src> fixed on initial mount so React re-renders never overwrite navigation state
-  const initialMountSrcRef = useRef(navRequest.url || 'https://wicked.cc/');
-  const lastHandledNonceRef = useRef(navRequest.nonce);
+export const BrowserPane = forwardRef<BrowserPaneHandle, BrowserPaneProps>(
+  (
+    {
+      visible,
+      navRequest,
+      trackedMods,
+      activeModId,
+      downloads,
+      adBlockerStatus,
+      queueMods,
+      queueIndex,
+      autoInspectQueue,
+      onQueueNavigate,
+      onExitQueue,
+      onToggleAutoInspectQueue,
+      onSelectActiveMod,
+      onInspectResult,
+      onAutoSyncLoadedPage,
+      onEntryNavigationSettled,
+      onLinkPageToMod,
+      onOpenCompletedDownload,
+      onClearSession,
+      onToggleAdBlocker,
+      onAllowPopupOnce,
+      onDismissBlockedPopup,
+    },
+    ref
+  ) => {
+    const webviewRef = useRef<ElectronWebviewElement | null>(null);
+    // Keep <webview src> fixed on initial mount so React re-renders never overwrite navigation state
+    const initialMountSrcRef = useRef(navRequest.url || 'https://wicked.cc/');
+    const lastHandledNonceRef = useRef(navRequest.nonce);
 
-  const [addressInput, setAddressInput] = useState(navRequest.url);
-  const [isLoading, setIsLoading] = useState(false);
-  const [canGoBack, setCanGoBack] = useState(false);
-  const [canGoForward, setCanGoForward] = useState(false);
-  const [inspecting, setInspecting] = useState(false);
-  const [ready, setReady] = useState(false);
-  const lastAutoInspectedNonceRef = useRef<number>(-1);
-  const lastMouseNavAtRef = useRef<number>(0);
+    const [addressInput, setAddressInput] = useState(navRequest.url);
+    const [isLoading, setIsLoading] = useState(false);
+    const [canGoBack, setCanGoBack] = useState(false);
+    const [canGoForward, setCanGoForward] = useState(false);
+    const [inspecting, setInspecting] = useState(false);
+    const [ready, setReady] = useState(false);
+    const lastAutoInspectedNonceRef = useRef<number>(-1);
+    const lastAutoSyncedRef = useRef<{ urlKey: string; at: number }>({ urlKey: '', at: 0 });
+    const entryNavCallbackRef = useRef(onEntryNavigationSettled);
+    entryNavCallbackRef.current = onEntryNavigationSettled;
 
-  const smartGo = (dir: 'back' | 'forward', dedupe = false) => {
-    const now = Date.now();
-    if (dedupe && now - lastMouseNavAtRef.current < 180) return;
-    const wv = webviewRef.current;
-    if (!wv) return;
-    try {
-      if (dir === 'back' && !wv.canGoBack()) return;
-      if (dir === 'forward' && !wv.canGoForward()) return;
-      if (dedupe) lastMouseNavAtRef.current = now;
-      const wcId = wv.getWebContentsId();
-      if (dir === 'back') {
-        void window.api.browserGoBack(wcId).catch(() => wv.goBack());
-      } else {
-        void window.api.browserGoForward(wcId).catch(() => wv.goForward());
-      }
-    } catch {
-      // ignore if webview not yet ready
-    }
-  };
-
-  // Handle mouse Back/Forward thumb buttons (Windows WM_APPCOMMAND + mouseup button 3/4 + macOS swipe)
-  useEffect(() => {
-    if (!visible) return;
-    const unsubIpc = window.api.onBrowserNavCommand((dir) => {
-      smartGo(dir, true);
-    });
-
-    const onMouseUp = (e: MouseEvent) => {
-      if (e.button === 3) {
-        e.preventDefault();
-        smartGo('back', true);
-      } else if (e.button === 4) {
-        e.preventDefault();
-        smartGo('forward', true);
-      }
-    };
-
-    window.addEventListener('mouseup', onMouseUp, true);
-    return () => {
-      unsubIpc();
-      window.removeEventListener('mouseup', onMouseUp, true);
-    };
-  }, [visible]);
-
-  const currentQueueMod =
-    queueMods.length > 0 && queueIndex >= 0 && queueIndex < queueMods.length
-      ? queueMods[queueIndex]
-      : null;
-
-  // Auto-read version once a queued mod's page finishes loading (when Auto-Read is toggled ON)
-  useEffect(() => {
-    if (!autoInspectQueue || !currentQueueMod || !ready || isLoading || inspecting) return;
-    if (lastAutoInspectedNonceRef.current === navRequest.nonce) return;
-    if (!webviewRef.current) return;
-
-    lastAutoInspectedNonceRef.current = navRequest.nonce;
-    const timer = setTimeout(() => {
+    const smartGo = (dir: 'back' | 'forward') => {
       const wv = webviewRef.current;
       if (!wv) return;
-      setInspecting(true);
-      void (async () => {
+      try {
+        if (dir === 'back' && !wv.canGoBack()) return;
+        if (dir === 'forward' && !wv.canGoForward()) return;
+        const wcId = wv.getWebContentsId();
+        if (dir === 'back') {
+          void window.api.browserGoBack(wcId, 0).catch(() => wv.goBack());
+        } else {
+          void window.api.browserGoForward(wcId).catch(() => wv.goForward());
+        }
+      } catch {
+        // ignore if webview not yet ready
+      }
+    };
+
+    useImperativeHandle(
+      ref,
+      () => ({
+        goBackInBrowser: async (minIndex = 0) => {
+          const wv = webviewRef.current;
+          if (!wv || !ready) return false;
+          try {
+            if (!wv.canGoBack()) return false;
+            const wcId = wv.getWebContentsId();
+            return await window.api.browserGoBack(wcId, minIndex);
+          } catch {
+            return false;
+          }
+        },
+        goForwardInBrowser: async () => {
+          const wv = webviewRef.current;
+          if (!wv || !ready) return false;
+          try {
+            if (!wv.canGoForward()) return false;
+            const wcId = wv.getWebContentsId();
+            return await window.api.browserGoForward(wcId);
+          } catch {
+            return false;
+          }
+        },
+        getHistoryIndex: async () => {
+          const wv = webviewRef.current;
+          if (!wv || !ready) return 0;
+          try {
+            return await window.api.browserGetHistoryIndex(wv.getWebContentsId());
+          } catch {
+            return 0;
+          }
+        },
+      }),
+      [ready]
+    );
+
+    const currentQueueMod =
+      queueMods.length > 0 && queueIndex >= 0 && queueIndex < queueMods.length
+        ? queueMods[queueIndex]
+        : null;
+
+    // Auto-read version once a queued mod's page finishes loading (when Auto-Read is toggled ON)
+    useEffect(() => {
+      if (!autoInspectQueue || !currentQueueMod || !ready || isLoading || inspecting) return;
+      if (lastAutoInspectedNonceRef.current === navRequest.nonce) return;
+      if (!webviewRef.current) return;
+
+      lastAutoInspectedNonceRef.current = navRequest.nonce;
+      const timer = setTimeout(() => {
+        const wv = webviewRef.current;
+        if (!wv) return;
+        setInspecting(true);
+        void (async () => {
+          try {
+            const wcId = wv.getWebContentsId();
+            await onInspectResult(currentQueueMod.id, wcId);
+          } catch {
+            // ignore transient webview state
+          } finally {
+            setInspecting(false);
+          }
+        })();
+      }, 900);
+      return () => clearTimeout(timer);
+    }, [autoInspectQueue, currentQueueMod, ready, isLoading, inspecting, navRequest.nonce, onInspectResult]);
+
+    // Auto-sync any tracked mod(s) whose source URL finishes loading cleanly in the visible browser
+    // (works for "Open in Browser" and normal browsing — no manual "Read Version from Page" click needed!)
+    useEffect(() => {
+      if (!visible || !ready || isLoading || inspecting) return;
+      if (autoInspectQueue && currentQueueMod) return;
+      const wv = webviewRef.current;
+      if (!wv) return;
+
+      let loadedUrl = '';
+      try {
+        loadedUrl = wv.getURL();
+      } catch {
+        return;
+      }
+      const urlKey = canonicalSourceUrlKey(loadedUrl);
+      if (!urlKey) return;
+
+      const hasTrackedMatch = trackedMods.some(
+        (m) => m.sourceUrl && canonicalSourceUrlKey(m.sourceUrl) === urlKey
+      );
+      if (!hasTrackedMatch) return;
+
+      const now = Date.now();
+      if (
+        lastAutoSyncedRef.current.urlKey === urlKey &&
+        now - lastAutoSyncedRef.current.at < 10_000
+      ) {
+        return;
+      }
+
+      const timer = setTimeout(() => {
+        const liveWv = webviewRef.current;
+        if (!liveWv) return;
+        let freshUrl = '';
         try {
-          const wcId = wv.getWebContentsId();
-          await onInspectResult(currentQueueMod.id, wcId);
+          freshUrl = liveWv.getURL();
+        } catch {
+          return;
+        }
+        if (canonicalSourceUrlKey(freshUrl) !== urlKey) return;
+        lastAutoSyncedRef.current = { urlKey, at: Date.now() };
+        try {
+          const wcId = liveWv.getWebContentsId();
+          void onAutoSyncLoadedPage(wcId, freshUrl);
         } catch {
           // ignore transient webview state
-        } finally {
-          setInspecting(false);
         }
-      })();
-    }, 900);
-    return () => clearTimeout(timer);
-  }, [autoInspectQueue, currentQueueMod, ready, isLoading, inspecting, navRequest.nonce, onInspectResult]);
+      }, 900);
+      return () => clearTimeout(timer);
+    }, [
+      visible,
+      ready,
+      isLoading,
+      inspecting,
+      autoInspectQueue,
+      currentQueueMod,
+      addressInput,
+      trackedMods,
+      onAutoSyncLoadedPage,
+    ]);
 
   const syncNavButtons = (wv: ElectronWebviewElement) => {
     try {
@@ -231,6 +320,17 @@ export const BrowserPane: React.FC<BrowserPaneProps> = ({
         setAddressInput(evt.url);
       }
       syncNavButtons(wv);
+      if (entryNavCallbackRef.current) {
+        try {
+          const wcId = wv.getWebContentsId();
+          void window.api
+            .browserGetHistoryIndex(wcId)
+            .then((idx) => entryNavCallbackRef.current?.(idx))
+            .catch(() => {});
+        } catch {
+          // ignore if webview not yet ready
+        }
+      }
     };
 
     wv.addEventListener('dom-ready', onDomReady);
@@ -308,7 +408,7 @@ export const BrowserPane: React.FC<BrowserPaneProps> = ({
             <button
               type="button"
               disabled={!canGoBack}
-              onClick={() => smartGo('back', false)}
+              onClick={() => smartGo('back')}
               className="p-1.5 rounded-md bg-slate-800 hover:bg-slate-700 disabled:opacity-35 disabled:cursor-not-allowed text-slate-300 cursor-pointer"
               title="Back (skips auto-download redirects)"
             >
@@ -317,7 +417,7 @@ export const BrowserPane: React.FC<BrowserPaneProps> = ({
             <button
               type="button"
               disabled={!canGoForward}
-              onClick={() => smartGo('forward', false)}
+              onClick={() => smartGo('forward')}
               className="p-1.5 rounded-md bg-slate-800 hover:bg-slate-700 disabled:opacity-35 disabled:cursor-not-allowed text-slate-300 cursor-pointer"
               title="Forward"
             >
@@ -645,4 +745,6 @@ export const BrowserPane: React.FC<BrowserPaneProps> = ({
       </div>
     </div>
   );
-};
+  }
+);
+BrowserPane.displayName = 'BrowserPane';

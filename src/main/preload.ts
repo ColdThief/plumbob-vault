@@ -79,6 +79,8 @@ const api: ElectronAPI = {
     ipcRenderer.invoke('curseforge:test-api-key', apiKeyOverride),
   applyBrowserPageCheck: (trackedModId: number, meta: BrowserPageMetadata) =>
     ipcRenderer.invoke('updates:apply-browser-check', trackedModId, meta),
+  syncBrowserPageMetadata: (meta: BrowserPageMetadata) =>
+    ipcRenderer.invoke('updates:sync-browser-meta', meta),
   prepareUpdateFromArchive: (
     archivePath: string,
     trackedModId: number | null,
@@ -93,7 +95,10 @@ const api: ElectronAPI = {
 
   // Browser session & downloads
   getWebviewPreloadUrl: () => ipcRenderer.invoke('browser:get-webview-preload-url'),
-  browserGoBack: (webContentsId: number) => ipcRenderer.invoke('browser:go-back', webContentsId),
+  browserGetHistoryIndex: (webContentsId: number) =>
+    ipcRenderer.invoke('browser:get-history-index', webContentsId),
+  browserGoBack: (webContentsId: number, minIndex?: number) =>
+    ipcRenderer.invoke('browser:go-back', webContentsId, minIndex),
   browserGoForward: (webContentsId: number) =>
     ipcRenderer.invoke('browser:go-forward', webContentsId),
   setActiveBrowserMod: (trackedModId: number | null) =>

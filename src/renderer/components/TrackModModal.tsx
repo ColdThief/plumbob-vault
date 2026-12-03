@@ -130,11 +130,13 @@ export const TrackModModal: React.FC<TrackModModalProps> = ({
         ? prefillFiles[0].fileName.replace(/\.(package|ts4script)(OFF)?$/i, '')
         : '')
   );
+  const [nameDirty, setNameDirty] = useState(Boolean(editing));
   const [author, setAuthor] = useState(
     editing?.author ??
       prefillFromBrowser?.author ??
       (initialDir.split('/')[0] || '')
   );
+  const [authorDirty, setAuthorDirty] = useState(Boolean(editing));
   const [installRelDir, setInstallRelDir] = useState(initialDir);
   const [ownershipMode, setOwnershipMode] = useState<OwnershipMode>(defaultOwnership);
   const [sourceUrl, setSourceUrl] = useState(editing?.sourceUrl ?? cleanBrowserUrl);
@@ -174,7 +176,9 @@ export const TrackModModal: React.FC<TrackModModalProps> = ({
   );
   const [cfSearching, setCfSearching] = useState(false);
   const [cfResults, setCfResults] = useState<CurseForgeSearchItem[] | null>(null);
+  const [cfSearchedQuery, setCfSearchedQuery] = useState('');
   const [cfError, setCfError] = useState<string | null>(null);
+  const [showMatchedInPicker, setShowMatchedInPicker] = useState(false);
 
   // URL Probe state
   const [probingUrl, setProbingUrl] = useState(false);
@@ -200,6 +204,13 @@ export const TrackModModal: React.FC<TrackModModalProps> = ({
       .then((cached) => {
         if (!cancelled && cached) {
           setProbeResult(cached);
+          setSourceSite(cached.sourceSite);
+          if (cached.title && (!name.trim() || !nameDirty)) {
+            setName(cached.title);
+          }
+          if (cached.author && (!author.trim() || !authorDirty)) {
+            setAuthor(cached.author);
+          }
           if (cached.sourceExternalId && !sourceExternalId) {
             setSourceExternalId(cached.sourceExternalId);
           }
@@ -318,26 +329,61 @@ export const TrackModModal: React.FC<TrackModModalProps> = ({
     );
   }, [allFiles, installRelDir, selectedFileIds]);
 
-  const pickerCandidates = useMemo(() => {
-    if (!showAddFilesPicker) return [];
-    const q = filePickerSearch.trim().toLowerCase();
-    const cleanDir = installRelDir.trim().toLowerCase();
-    return allFiles
-      .filter((f) => !selectedFileIds.has(f.id))
-      .filter((f) => {
-        if (!q) {
-          return cleanDir
-            ? f.folderRelPath.toLowerCase() === cleanDir ||
-                f.folderRelPath.toLowerCase().startsWith(`${cleanDir}/`)
-            : true;
-        }
-        return (
-          f.relPath.toLowerCase().includes(q) ||
-          f.fileName.toLowerCase().includes(q)
-        );
-      })
-      .slice(0, 60);
-  }, [allFiles, showAddFilesPicker, filePickerSearch, installRelDir, selectedFileIds]);
+  const trackedModNameById = useMemo(() => {
+    const map = new Map<number, string>();
+    for (const m of trackedMods) map.set(m.id, m.name);
+    return map;
+  }, [trackedMods]);
+
+  const { pickerCandidates, pickerTotalUntracked, pickerTotalMatched, pickerAllUntracked } =
+    useMemo(() => {
+      if (!showAddFilesPicker) {
+        return {
+          pickerCandidates: [] as ModFileRecord[],
+          pickerTotalUntracked: 0,
+          pickerTotalMatched: 0,
+          pickerAllUntracked: [] as ModFileRecord[],
+        };
+      }
+      const q = filePickerSearch.trim().toLowerCase();
+      const cleanDir = installRelDir.trim().toLowerCase();
+      const scoped = allFiles
+        .filter((f) => !selectedFileIds.has(f.id))
+        .filter((f) => {
+          if (!q) {
+            return cleanDir
+              ? f.folderRelPath.toLowerCase() === cleanDir ||
+                  f.folderRelPath.toLowerCase().startsWith(`${cleanDir}/`)
+              : true;
+          }
+          return (
+            f.relPath.toLowerCase().includes(q) ||
+            f.fileName.toLowerCase().includes(q)
+          );
+        });
+
+      const untracked: ModFileRecord[] = [];
+      const matched: ModFileRecord[] = [];
+      for (const f of scoped) {
+        if (f.trackedModId === null) untracked.push(f);
+        else matched.push(f);
+      }
+
+      const pool = showMatchedInPicker ? [...untracked, ...matched] : untracked;
+      return {
+        pickerCandidates: pool.slice(0, 80),
+        pickerTotalUntracked: untracked.length,
+        pickerTotalMatched: matched.length,
+        pickerAllUntracked: untracked,
+      };
+    }, [
+      allFiles,
+      showAddFilesPicker,
+      filePickerSearch,
+      installRelDir,
+      selectedFileIds,
+      showMatchedInPicker,
+    ]);
 
   const handleUrlChange = (val: string) => {
     setSourceUrl(val);
@@ -360,11 +406,13 @@ export const TrackModModal: React.FC<TrackModModalProps> = ({
   };
 
   const handleSearchCurseForge = async () => {
-    if (!cfQuery.trim()) return;
+    const query = cfQuery.trim();
+    if (!query) return;
     setCfSearching(true);
     setCfError(null);
+    setCfSearchedQuery(query);
     try {
-      const items = await window.api.searchCurseForgeMods(cfQuery.trim());
+      const items = await window.api.searchCurseForgeMods(query);
       setCfResults(items);
     } catch (err) {
       setCfError(err instanceof Error ? err.message : String(err));
@@ -418,10 +466,10 @@ export const TrackModModal: React.FC<TrackModModalProps> = ({
       if (res.directDownloadStatus !== 'unknown') {
         setDirectDownloadStatus(res.directDownloadStatus);
       }
-      if (res.title && (!name.trim() || !isEditing)) {
+      if (res.title && (!name.trim() || !nameDirty)) {
         setName(res.title);
       }
-      if (res.author && (!author.trim() || !isEditing)) {
+      if (res.author && (!author.trim() || !authorDirty)) {
         setAuthor(res.author);
       }
       if (res.version) {
@@ -757,7 +805,11 @@ export const TrackModModal: React.FC<TrackModModalProps> = ({
                       <input
                         type="text"
                         value={cfQuery}
-                        onChange={(e) => setCfQuery(e.target.value)}
+                        onChange={(e) => {
+                          setCfQuery(e.target.value);
+                          if (cfError) setCfError(null);
+                          if (cfResults && cfResults.length === 0) setCfResults(null);
+                        }}
                         onKeyDown={(e) => {
                           if (e.key === 'Enter') {
                             e.preventDefault();
@@ -789,8 +841,8 @@ export const TrackModModal: React.FC<TrackModModalProps> = ({
                       <div className="rounded-lg border border-slate-800 bg-slate-900/90 max-h-52 overflow-y-auto divide-y divide-slate-800/80">
                         {cfResults.length === 0 ? (
                           <div className="p-3 text-center text-slate-500 text-[11px]">
-                            No CurseForge Sims 4 mods found for &ldquo;{cfQuery}&rdquo;. Try a
-                            shorter name, or paste a URL from another site below.
+                            No CurseForge Sims 4 mods found for &ldquo;{cfSearchedQuery}&rdquo;. Try
+                            a shorter name, or paste a URL from another site below.
                           </div>
                         ) : (
                           cfResults.map((item) => (
@@ -853,7 +905,7 @@ export const TrackModModal: React.FC<TrackModModalProps> = ({
               {/* Any-Site Source URL + Fetch Details */}
               <div className="space-y-2 p-3.5 rounded-xl bg-slate-950/70 border border-slate-800">
                 <label className="block text-slate-200 font-semibold">
-                  Source Page URL (wicked.cc, LoversLab, CurseForge, Patreon, GitHub, Itch.io, etc.)
+                  Source Page URL (wicked.cc, LoversLab, CurseForge, Patreon, Mod The Sims, GitHub, etc.)
                 </label>
                 <div className="flex gap-2">
                   <input
@@ -923,7 +975,10 @@ export const TrackModModal: React.FC<TrackModModalProps> = ({
                     <input
                       required
                       value={name}
-                      onChange={(e) => setName(e.target.value)}
+                      onChange={(e) => {
+                        setName(e.target.value);
+                        setNameDirty(true);
+                      }}
                       placeholder="e.g. WickedWhims or Better Butler"
                       className="w-full px-2.5 py-1.5 rounded-md bg-slate-900 border border-slate-700 text-slate-100"
                     />
@@ -932,7 +987,10 @@ export const TrackModModal: React.FC<TrackModModalProps> = ({
                     <label className="block text-slate-400 mb-1">Author</label>
                     <input
                       value={author}
-                      onChange={(e) => setAuthor(e.target.value)}
+                      onChange={(e) => {
+                        setAuthor(e.target.value);
+                        setAuthorDirty(true);
+                      }}
                       placeholder="e.g. TURBODRIVER"
                       className="w-full px-2.5 py-1.5 rounded-md bg-slate-900 border border-slate-700 text-slate-100"
                     />
@@ -958,6 +1016,7 @@ export const TrackModModal: React.FC<TrackModModalProps> = ({
                       <option value="loverslab">LoversLab</option>
                       <option value="curseforge">CurseForge</option>
                       <option value="patreon">Patreon</option>
+                      <option value="modthesims">Mod The Sims</option>
                       <option value="generic">GitHub / Itch.io / Other URL</option>
                     </select>
                   </div>
@@ -1200,36 +1259,105 @@ export const TrackModModal: React.FC<TrackModModalProps> = ({
                 {/* Add Files Picker */}
                 {showAddFilesPicker && (
                   <div className="rounded-lg border border-slate-700 bg-slate-900 p-2.5 space-y-2">
-                    <input
-                      type="text"
-                      value={filePickerSearch}
-                      onChange={(e) => setFilePickerSearch(e.target.value)}
-                      placeholder="Search your Mods/ files to attach to this match..."
-                      className="w-full px-2.5 py-1 rounded bg-slate-950 border border-slate-800 text-[11px] text-slate-100"
-                    />
-                    <div className="max-h-36 overflow-y-auto divide-y divide-slate-800/70">
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        value={filePickerSearch}
+                        onChange={(e) => setFilePickerSearch(e.target.value)}
+                        placeholder="Search your untracked Mods/ files (e.g. CRL_)..."
+                        className="flex-1 px-2.5 py-1 rounded bg-slate-950 border border-slate-800 text-[11px] text-slate-100"
+                      />
+                      {filePickerSearch.trim() && pickerAllUntracked.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedFileIds((prev) => {
+                              const next = new Set(prev);
+                              for (const f of pickerAllUntracked) next.add(f.id);
+                              return next;
+                            });
+                            if (!installRelDir.trim() && pickerAllUntracked[0]?.folderRelPath) {
+                              setInstallRelDir(pickerAllUntracked[0].folderRelPath);
+                            }
+                          }}
+                          className="px-2.5 py-1 rounded bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/35 text-emerald-200 text-[10px] font-semibold cursor-pointer shrink-0"
+                        >
+                          + Add all {pickerAllUntracked.length} matching
+                        </button>
+                      )}
+                    </div>
+                    <div className="flex items-center justify-between gap-2 text-[10px] text-slate-400">
+                      <span>
+                        Showing {pickerCandidates.length} of{' '}
+                        {showMatchedInPicker
+                          ? pickerTotalUntracked + pickerTotalMatched
+                          : pickerTotalUntracked}{' '}
+                        {showMatchedInPicker ? 'file(s)' : 'untracked file(s)'}
+                      </span>
+                      {pickerTotalMatched > 0 && (
+                        <label className="inline-flex items-center gap-1.5 cursor-pointer hover:text-slate-200 select-none">
+                          <input
+                            type="checkbox"
+                            checked={showMatchedInPicker}
+                            onChange={(e) => setShowMatchedInPicker(e.target.checked)}
+                            className="rounded border-slate-600 accent-emerald-500"
+                          />
+                          <span>Show already-matched ({pickerTotalMatched})</span>
+                        </label>
+                      )}
+                    </div>
+                    <div className="max-h-40 overflow-y-auto divide-y divide-slate-800/70">
                       {pickerCandidates.length === 0 ? (
                         <div className="py-2 text-center text-[11px] text-slate-500">
-                          No matching files found.
+                          {pickerTotalMatched > 0 && !showMatchedInPicker
+                            ? `No untracked files match — ${pickerTotalMatched} file(s) already matched to other mods (toggle above to view).`
+                            : 'No matching files found.'}
                         </div>
                       ) : (
-                        pickerCandidates.map((f) => (
-                          <div
-                            key={f.id}
-                            className="py-1 px-1 flex items-center justify-between gap-2 text-[11px]"
-                          >
-                            <span className="truncate font-mono text-slate-300" title={f.relPath}>
-                              {f.relPath}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => handleAddFileToSelection(f)}
-                              className="px-2 py-0.5 rounded bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-200 text-[10px] font-semibold cursor-pointer shrink-0"
+                        pickerCandidates.map((f) => {
+                          const ownerName =
+                            f.trackedModId !== null
+                              ? trackedModNameById.get(f.trackedModId) ?? `Mod #${f.trackedModId}`
+                              : null;
+                          return (
+                            <div
+                              key={f.id}
+                              className="py-1 px-1 flex items-center justify-between gap-2 text-[11px]"
                             >
-                              + Add
-                            </button>
-                          </div>
-                        ))
+                              <div className="flex items-center gap-1.5 min-w-0">
+                                <span
+                                  className={`truncate font-mono ${
+                                    ownerName ? 'text-slate-400' : 'text-slate-300'
+                                  }`}
+                                  title={f.relPath}
+                                >
+                                  {f.relPath}
+                                </span>
+                                {ownerName && (
+                                  <span className="px-1.5 py-0.2 rounded bg-slate-800 border border-slate-700 text-[9px] text-amber-300/90 shrink-0">
+                                    Matched: {ownerName}
+                                  </span>
+                                )}
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => handleAddFileToSelection(f)}
+                                title={
+                                  ownerName
+                                    ? `Reassign this file from "${ownerName}" to this match`
+                                    : 'Attach this file to this match'
+                                }
+                                className={`px-2 py-0.5 rounded text-[10px] font-semibold cursor-pointer shrink-0 ${
+                                  ownerName
+                                    ? 'bg-amber-500/20 hover:bg-amber-500/30 text-amber-200'
+                                    : 'bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-200'
+                                }`}
+                              >
+                                {ownerName ? '+ Reassign' : '+ Add'}
+                              </button>
+                            </div>
+                          );
+                        })
                       )}
                     </div>
                   </div>

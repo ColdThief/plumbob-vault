@@ -26,7 +26,11 @@ import { SetupWizard } from './components/SetupWizard';
 import { Sidebar, type ActiveTab, type LibraryFilter } from './components/Sidebar';
 import { ModLibrary } from './components/ModLibrary';
 import { UpdatesView } from './components/UpdatesView';
-import { BrowserPane, type BrowserNavRequest } from './components/BrowserPane';
+import {
+  BrowserPane,
+  type BrowserNavRequest,
+  type BrowserPaneHandle,
+} from './components/BrowserPane';
 import { ProfilesTroubleshootView } from './components/ProfilesTroubleshootView';
 import { HealthToolsView } from './components/HealthToolsView';
 import { UpdatePreviewModal } from './components/UpdatePreviewModal';
@@ -67,6 +71,45 @@ export default function App() {
   const [phase6Busy, setPhase6Busy] = useState(false);
   const [activeTab, setActiveTab] = useState<ActiveTab>('library');
   const [filter, setFilter] = useState<LibraryFilter>({ kind: 'all' });
+
+  // Unified app-wide Back / Forward navigation history chained cleanly with In-App Browser pages
+  const browserPaneRef = useRef<BrowserPaneHandle | null>(null);
+  const activeTabRef = useRef<ActiveTab>('library');
+  activeTabRef.current = activeTab;
+  const navHistoryRef = useRef<ActiveTab[]>(['library']);
+  const navIndexRef = useRef<number>(0);
+  const browserEntryIndexRef = useRef<number>(0);
+  const awaitingBrowserEntryRef = useRef<boolean>(false);
+  const lastGlobalNavAtRef = useRef<number>(0);
+
+  const navigateToTab = useCallback(
+    (nextTab: ActiveTab, options?: { expectNewBrowserUrl?: boolean }) => {
+      if (nextTab === 'browser') {
+        if (options?.expectNewBrowserUrl) {
+          awaitingBrowserEntryRef.current = true;
+        } else {
+          awaitingBrowserEntryRef.current = false;
+          void browserPaneRef.current
+            ?.getHistoryIndex()
+            .then((idx) => {
+              browserEntryIndexRef.current = idx;
+            })
+            .catch(() => {});
+        }
+      }
+      if (nextTab === activeTabRef.current) return;
+      const sliced = navHistoryRef.current.slice(0, navIndexRef.current + 1);
+      sliced.push(nextTab);
+      if (sliced.length > 50) {
+        sliced.splice(0, sliced.length - 50);
+      }
+      navHistoryRef.current = sliced;
+      navIndexRef.current = sliced.length - 1;
+      activeTabRef.current = nextTab;
+      setActiveTab(nextTab);
+    },
+    []
+  );
 
   const [scanning, setScanning] = useState(false);
   const [healthScanning, setHealthScanning] = useState(false);
@@ -185,6 +228,112 @@ export default function App() {
     });
     return unsub;
   }, [pushToast]);
+
+  // App-wide Back / Forward navigation (Mouse4/Mouse5, Windows WM_APPCOMMAND, macOS swipe,
+  // guest <webview> thumb buttons, and Alt+Left / Alt+Right) chained seamlessly with Browser history
+  const handleGlobalNav = useCallback(async (direction: 'back' | 'forward') => {
+    const now = Date.now();
+    if (now - lastGlobalNavAtRef.current < 200) return;
+    lastGlobalNavAtRef.current = now;
+
+    if (direction === 'back') {
+      if (activeTabRef.current === 'browser' && browserPaneRef.current) {
+        const minIdx = navIndexRef.current > 0 ? browserEntryIndexRef.current : 0;
+        const movedInWebview = await browserPaneRef.current.goBackInBrowser(minIdx);
+        if (movedInWebview) return;
+      }
+      if (navIndexRef.current > 0) {
+        navIndexRef.current -= 1;
+        const prevTab = navHistoryRef.current[navIndexRef.current];
+        activeTabRef.current = prevTab;
+        setActiveTab(prevTab);
+        if (prevTab === 'browser') {
+          awaitingBrowserEntryRef.current = false;
+          void browserPaneRef.current
+            ?.getHistoryIndex()
+            .then((idx) => {
+              browserEntryIndexRef.current = idx;
+            })
+            .catch(() => {});
+        }
+      }
+      return;
+    }
+
+    // Forward
+    if (activeTabRef.current === 'browser' && browserPaneRef.current) {
+      const movedInWebview = await browserPaneRef.current.goForwardInBrowser();
+      if (movedInWebview) return;
+    }
+    if (navIndexRef.current < navHistoryRef.current.length - 1) {
+      navIndexRef.current += 1;
+      const nextTab = navHistoryRef.current[navIndexRef.current];
+      activeTabRef.current = nextTab;
+      setActiveTab(nextTab);
+      if (nextTab === 'browser') {
+        awaitingBrowserEntryRef.current = false;
+        void browserPaneRef.current
+          ?.getHistoryIndex()
+          .then((idx) => {
+            browserEntryIndexRef.current = idx;
+          })
+          .catch(() => {});
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    const unsubIpc = window.api.onBrowserNavCommand((dir) => {
+      void handleGlobalNav(dir);
+    });
+
+    const onMouseDown = (e: MouseEvent) => {
+      if (e.button === 3 || e.button === 4) {
+        e.preventDefault();
+      }
+    };
+
+    const onMouseUp = (e: MouseEvent) => {
+      if (e.button === 3) {
+        e.preventDefault();
+        void handleGlobalNav('back');
+      } else if (e.button === 4) {
+        e.preventDefault();
+        void handleGlobalNav('forward');
+      }
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        void handleGlobalNav('back');
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        void handleGlobalNav('forward');
+      }
+    };
+
+    window.addEventListener('mousedown', onMouseDown, true);
+    window.addEventListener('mouseup', onMouseUp, true);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      unsubIpc();
+      window.removeEventListener('mousedown', onMouseDown, true);
+      window.removeEventListener('mouseup', onMouseUp, true);
+      window.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [handleGlobalNav]);
 
   // Quiet background check for new Plumbob Vault app releases shortly after startup
   const autoCheckEnabled = settings?.appUpdateAutoCheck ?? false;
@@ -439,7 +588,7 @@ export default function App() {
     if (mod.sourceUrl) {
       setBrowserNavRequest((prev) => ({ url: mod.sourceUrl, nonce: prev.nonce + 1 }));
     }
-    setActiveTab('browser');
+    navigateToTab('browser', { expectNewBrowserUrl: Boolean(mod.sourceUrl) });
   };
 
   const queueMods = useMemo(() => {
@@ -686,7 +835,7 @@ export default function App() {
         if (targetUrl) {
           setBrowserNavRequest((prev) => ({ url: targetUrl, nonce: prev.nonce + 1 }));
         }
-        setActiveTab('browser');
+        navigateToTab('browser', { expectNewBrowserUrl: Boolean(targetUrl) });
         return;
       }
       if (res.savePath) {
@@ -732,6 +881,36 @@ export default function App() {
       pushToast(err instanceof Error ? err.message : String(err), 'error');
     }
   };
+
+  const handleAutoSyncLoadedBrowserPage = useCallback(
+    async (webContentsId: number) => {
+      try {
+        const meta = await window.api.inspectBrowserPage(webContentsId);
+        if (!meta || meta.isAuthOrChallengePage) return;
+        const results = await window.api.syncBrowserPageMetadata(meta);
+        if (results.length === 0) return;
+        const updatedTracked = await window.api.listTrackedMods();
+        setScan((prev) => (prev ? { ...prev, trackedMods: updatedTracked } : prev));
+        const resolved = results.filter(
+          (r) => r.status === 'up_to_date' || r.status === 'update_available'
+        );
+        if (resolved.length > 0) {
+          const updateCount = resolved.filter((r) => r.status === 'update_available').length;
+          pushToast(
+            resolved.length === 1
+              ? `Synced from In-App Browser: ${resolved[0].message}`
+              : `Synced ${resolved.length} tracked mods from In-App Browser${
+                  updateCount > 0 ? ` (${updateCount} update available)` : ' (all up to date)'
+                }`,
+            updateCount > 0 ? 'success' : 'info'
+          );
+        }
+      } catch {
+        // silently ignore transient webview/navigation errors during background auto-sync
+      }
+    },
+    [pushToast]
+  );
 
   const handleLinkBrowserPageToMod = async (webContentsId: number) => {
     try {
@@ -903,7 +1082,7 @@ export default function App() {
       <Sidebar
         activeTab={activeTab}
         onTabChange={(tab) => {
-          setActiveTab(tab);
+          navigateToTab(tab);
           if (tab === 'health') {
             void handleRefreshCache();
             if (!healthReport) {
@@ -985,7 +1164,7 @@ export default function App() {
             onEditTrackedMod={(mod) => setTrackModalState({ open: true, editing: mod })}
             onInstallArchive={(id) => void handleInstallFromArchive(id)}
             onOpenInExplorer={(relPath) => void window.api.openInExplorer(relPath)}
-            onJumpToModUpdate={() => setActiveTab('updates')}
+            onJumpToModUpdate={() => navigateToTab('updates')}
           />
         )}
 
@@ -1014,9 +1193,11 @@ export default function App() {
               await refreshAll();
             }}
             onMarkUpToDate={async (mods) => {
+              const nowIso = new Date().toISOString();
               for (const m of mods) {
                 await window.api.updateTrackedModMeta(m.id, {
                   installedVersion: m.remoteVersion ?? m.installedVersion,
+                  acknowledgedRemoteUpdatedAt: m.remoteUpdatedAt ?? nowIso,
                   updateStatus: 'up_to_date',
                   lastError: null,
                 });
@@ -1051,6 +1232,7 @@ export default function App() {
 
         {/* Keep BrowserPane mounted so login/page state persists when switching tabs */}
         <BrowserPane
+          ref={browserPaneRef}
           visible={activeTab === 'browser'}
           navRequest={browserNavRequest}
           trackedMods={scan?.trackedMods ?? []}
@@ -1065,6 +1247,13 @@ export default function App() {
           onToggleAutoInspectQueue={setAutoInspectQueue}
           onSelectActiveMod={(id) => void handleSelectActiveBrowserMod(id)}
           onInspectResult={handleInspectBrowserPage}
+          onAutoSyncLoadedPage={handleAutoSyncLoadedBrowserPage}
+          onEntryNavigationSettled={(idx) => {
+            if (awaitingBrowserEntryRef.current) {
+              browserEntryIndexRef.current = idx;
+              awaitingBrowserEntryRef.current = false;
+            }
+          }}
           onLinkPageToMod={handleLinkBrowserPageToMod}
           onOpenCompletedDownload={async (dl) => {
             if (!dl.savePath) return;
@@ -1215,7 +1404,7 @@ export default function App() {
           onOpenRequirementUrl={(url) => {
             void handleCancelPreview();
             setBrowserNavRequest((prev) => ({ url, nonce: prev.nonce + 1 }));
-            setActiveTab('browser');
+            navigateToTab('browser', { expectNewBrowserUrl: true });
           }}
           onApply={handleApplyUpdate}
           onCancel={() => void handleCancelPreview()}
@@ -1245,7 +1434,7 @@ export default function App() {
           }}
           onOpenInBrowserUrl={(url) => {
             setBrowserNavRequest((prev) => ({ url, nonce: prev.nonce + 1 }));
-            setActiveTab('browser');
+            navigateToTab('browser', { expectNewBrowserUrl: true });
           }}
           onClose={() => setTrackModalState({ open: false })}
         />
@@ -1276,7 +1465,7 @@ export default function App() {
           }}
           onOpenExternalUrl={(url) => {
             setBrowserNavRequest((prev) => ({ url, nonce: prev.nonce + 1 }));
-            setActiveTab('browser');
+            navigateToTab('browser', { expectNewBrowserUrl: true });
           }}
           onClose={() => {
             setCfMatchOpen(false);

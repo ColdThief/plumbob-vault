@@ -1,4 +1,10 @@
-export type SourceSite = 'loverslab' | 'wickedcc' | 'curseforge' | 'patreon' | 'generic';
+export type SourceSite =
+  | 'loverslab'
+  | 'wickedcc'
+  | 'curseforge'
+  | 'patreon'
+  | 'modthesims'
+  | 'generic';
 
 export type ModFileType = 'package' | 'ts4script';
 
@@ -57,6 +63,8 @@ export interface TrackedModRecord {
   installedVersion: string | null;
   remoteVersion: string | null;
   remoteUpdatedAt: string | null;
+  /** Remote upload timestamp acknowledged as current via Mark Up to Date or Plumbob Vault install */
+  acknowledgedRemoteUpdatedAt?: string | null;
   lastCheckedAt: string | null;
   updateStatus: UpdateStatus;
   directDownloadStatus: DirectDownloadStatus;
@@ -641,6 +649,7 @@ export interface ElectronAPI {
     trackedModId: number,
     meta: BrowserPageMetadata
   ) => Promise<SiteCheckResult>;
+  syncBrowserPageMetadata: (meta: BrowserPageMetadata) => Promise<SiteCheckResult[]>;
   prepareUpdateFromArchive: (
     archivePath: string,
     trackedModId: number | null,
@@ -657,7 +666,8 @@ export interface ElectronAPI {
 
   // Browser session & downloads
   getWebviewPreloadUrl: () => Promise<string | null>;
-  browserGoBack: (webContentsId: number) => Promise<boolean>;
+  browserGetHistoryIndex: (webContentsId: number) => Promise<number>;
+  browserGoBack: (webContentsId: number, minIndex?: number) => Promise<boolean>;
   browserGoForward: (webContentsId: number) => Promise<boolean>;
   setActiveBrowserMod: (trackedModId: number | null) => Promise<void>;
   inspectBrowserPage: (webContentsId: number) => Promise<BrowserPageMetadata>;
@@ -732,4 +742,12 @@ export interface ElectronAPI {
   revealAppUpdateFile: (savedPath: string) => Promise<void>;
   openExternalUrl: (url: string) => Promise<void>;
   onAppUpdateProgress: (callback: (evt: AppUpdateDownloadProgress) => void) => () => void;
+}
+
+export interface WindowBoundsState {
+  width: number;
+  height: number;
+  x?: number;
+  y?: number;
+  isMaximized: boolean;
 }
