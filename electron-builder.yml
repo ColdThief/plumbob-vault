@@ -28,6 +28,7 @@ files:
 
 asarUnpack:
   - dist-electron/scan-worker.cjs
+  - dist-electron/webview-preload.cjs
   - "**/node_modules/7zip-bin/**"
   - "**/*.wasm"
 

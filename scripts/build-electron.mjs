@@ -34,9 +34,14 @@ await Promise.all([
   }),
   esbuild.build({
     ...commonOptions,
+    entryPoints: ['src/main/webview-preload.ts'],
+    outfile: 'dist-electron/webview-preload.cjs',
+  }),
+  esbuild.build({
+    ...commonOptions,
     entryPoints: ['src/main/scan-worker.ts'],
     outfile: 'dist-electron/scan-worker.cjs',
   }),
 ]);
 
-console.log('Built Electron main, preload, and scan-worker bundles.');
+console.log('Built Electron main, preload, webview-preload, and scan-worker bundles.');

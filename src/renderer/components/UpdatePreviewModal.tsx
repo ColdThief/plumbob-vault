@@ -14,6 +14,11 @@ import {
   CheckCircle2,
   ExternalLink,
   ShieldAlert,
+  FileText,
+  ChevronDown,
+  ChevronRight,
+  Search,
+  FolderOpen,
 } from 'lucide-react';
 import type {
   ApplyUpdateInput,
@@ -22,7 +27,6 @@ import type {
   OwnershipMode,
   SourceSite,
   TrackedModRecord,
-  UpdateDiffItem,
   UpdatePreview,
 } from '../../shared/types';
 import {
@@ -30,9 +34,14 @@ import {
   computeSubfolderDepth,
   detectSourceSite,
   doesPageMetaMatchArchive,
+  extractMeaningfulTokens,
   findMatchingExistingAuthorFolder,
+  normalizeModSourceUrl,
   parseArchiveNaming,
+  parseDateVersionToIso,
+  parseModFileName,
   setOffSuffix,
+  stripOffSuffix,
   toPosixRelPath,
 } from '../../shared/normalize';
 
@@ -65,6 +74,15 @@ const MATCH_REASON_LABELS: Record<string, string> = {
   user_override: 'Manual override',
 };
 
+const PLACEHOLDER_PAGE_TITLE_RE =
+  /^(?:downloading(?:\.\.\.|…)?|your download will begin.*|loading(?:\.\.\.|…)?|please wait(?:\.\.\.|…)?|download|files?)$/i;
+
+function isPlaceholderPageTitle(title: string | null | undefined): boolean {
+  const s = (title || '').trim();
+  if (!s) return true;
+  return PLACEHOLDER_PAGE_TITLE_RE.test(s);
+}
+
 function isUsableMirrorUrl(url: string | undefined): boolean {
   if (!url || !/^https?:\/\//i.test(url)) return false;
   // Avoid saving temporary signed CDN URLs with long token query strings
@@ -77,6 +95,52 @@ function sanitizeSubfolderLeaf(raw: string): string {
     .replace(/[<>:"/\\|?*]+/g, '_')
     .replace(/^\/+|\/+$/g, '')
     .trim();
+}
+
+function shortVariantLabel(allNames: string[], fileName: string): string {
+  const stripExt = (n: string) => n.replace(/\.(package|ts4script)(OFF)?$/i, '');
+  const stems = allNames.map(stripExt);
+  const stem = stripExt(fileName);
+  if (stems.length < 2) return stem;
+
+  let prefixLen = stems[0].length;
+  for (let i = 1; i < stems.length; i++) {
+    let j = 0;
+    const max = Math.min(prefixLen, stems[i].length);
+    while (j < max && stems[0][j].toLowerCase() === stems[i][j].toLowerCase()) j++;
+    prefixLen = j;
+  }
+  // Snap prefix back to a clean delimiter boundary when possible
+  const rawPrefix = stem.slice(0, prefixLen);
+  const sepIdx = Math.max(
+    rawPrefix.lastIndexOf('_'),
+    rawPrefix.lastIndexOf('-'),
+    rawPrefix.lastIndexOf(' '),
+    rawPrefix.lastIndexOf('.')
+  );
+  const cleanPrefixLen = sepIdx >= 2 ? sepIdx + 1 : prefixLen;
+
+  let suffixLen = stems[0].length - cleanPrefixLen;
+  for (let i = 1; i < stems.length; i++) {
+    let j = 0;
+    const max = Math.min(suffixLen, stems[i].length - cleanPrefixLen);
+    while (
+      j < max &&
+      stems[0][stems[0].length - 1 - j].toLowerCase() ===
+        stems[i][stems[i].length - 1 - j].toLowerCase()
+    ) {
+      j++;
+    }
+    suffixLen = j;
+  }
+  const rawSuffix = suffixLen > 0 ? stem.slice(stem.length - suffixLen) : '';
+  const suffixSepIdx = rawSuffix.search(/[_\-\s.]/);
+  const cleanSuffixLen = suffixSepIdx >= 0 ? rawSuffix.length - suffixSepIdx : suffixLen;
+
+  const mid = stem
+    .slice(cleanPrefixLen, cleanSuffixLen > 0 ? stem.length - cleanSuffixLen : stem.length)
+    .replace(/^[\s._-]+|[\s._-]+$/g, '');
+  return mid.length >= 2 ? mid : stem;
 }
 
 export const UpdatePreviewModal: React.FC<UpdatePreviewModalProps> = ({
@@ -96,16 +160,20 @@ export const UpdatePreviewModal: React.FC<UpdatePreviewModalProps> = ({
   const isNewInstall = preview.trackedModId === null;
   const [switchingToNew, setSwitchingToNew] = useState(false);
 
-  // Analyze archive filename & verify whether open browser page metadata actually matches it
+  // Analyze archive filename, open browser page metadata, and existing files on disk
   const initialContext = useMemo(() => {
     const archiveNaming = parseArchiveNaming(preview.archiveFileName);
+    const usablePageTitle =
+      pageMeta?.title && !isPlaceholderPageTitle(pageMeta.title) ? pageMeta.title.trim() : null;
+    const cleanDefaultSourceUrl = defaultSourceUrl ? normalizeModSourceUrl(defaultSourceUrl) : '';
+
     const metaCheck =
       isNewInstall && pageMeta
         ? doesPageMetaMatchArchive({
             archiveFileName: preview.archiveFileName,
-            pageTitle: pageMeta.title,
+            pageTitle: usablePageTitle,
             pageAuthor: pageMeta.author,
-            pageUrl: defaultSourceUrl || pageMeta.url,
+            pageUrl: cleanDefaultSourceUrl || pageMeta.url,
             downloadUrl: downloadOriginUrl,
           })
         : { matches: true, reason: 'not_applicable' };
@@ -113,21 +181,136 @@ export const UpdatePreviewModal: React.FC<UpdatePreviewModalProps> = ({
     const pageMetaSkipped = isNewInstall && Boolean(pageMeta) && !metaCheck.matches;
     const usePageMeta = isNewInstall && Boolean(pageMeta) && metaCheck.matches;
 
-    const initialModName = usePageMeta && pageMeta?.title ? pageMeta.title : preview.modName;
-    const initialAuthor =
+    const initialModName = usePageMeta && usablePageTitle ? usablePageTitle : preview.modName;
+    let initialAuthor =
       usePageMeta && pageMeta?.author
         ? pageMeta.author
         : archiveNaming.bracketAuthor || preview.author;
-    const initialVersion = usePageMeta
+
+    let initialVersion = usePageMeta
       ? overrideDetectedVersion ?? preview.detectedVersion ?? pageMeta?.version ?? ''
       : overrideDetectedVersion ??
         preview.detectedVersion ??
         (!isNewInstall ? pageMeta?.version ?? '' : '');
+
+    // When updating a tracked mod whose remote version is a newer date than the archive's
+    // date stamp (e.g., Patreon post updated Jul 21 without renaming an older Mar 21 zip),
+    // prefer the newer remote date so the mod cleanly marks Up to Date after applying.
+    if (!isNewInstall && preview.trackedModId !== null) {
+      const currentTracked = installedTrackedMods.find((m) => m.id === preview.trackedModId);
+      const remoteVer = currentTracked?.remoteVersion?.trim() || '';
+      if (remoteVer) {
+        if (!initialVersion) {
+          initialVersion = remoteVer;
+        } else {
+          const baseDateIso = parseDateVersionToIso(initialVersion);
+          const remoteDateIso = parseDateVersionToIso(remoteVer);
+          if (baseDateIso && remoteDateIso && remoteDateIso > baseDateIso) {
+            initialVersion = remoteVer;
+          }
+        }
+      }
+    }
+
     const initialSourceUrl = pageMetaSkipped
       ? isUsableMirrorUrl(downloadOriginUrl)
-        ? downloadOriginUrl
+        ? normalizeModSourceUrl(downloadOriginUrl)
         : ''
-      : defaultSourceUrl;
+      : cleanDefaultSourceUrl;
+
+    // For new installs, check if incoming archive files ALREADY exist on disk in an existing
+    // Mods/ subfolder (e.g., 22 SYB_Lift_*.package files already inside Mods/Syboulette/)
+    let matchedFileFolder: string | null = null;
+    let matchedFileCount = 0;
+    if (isNewInstall && installedFiles.length > 0) {
+      const cleanPreviewDir = toPosixRelPath(preview.targetRelDir);
+      const incomingEntries = preview.items
+        .filter((i) => i.action !== 'remove')
+        .map((i) => {
+          const rel = toPosixRelPath(i.targetActiveRelPath);
+          const suffix =
+            cleanPreviewDir && rel.toLowerCase().startsWith(`${cleanPreviewDir.toLowerCase()}/`)
+              ? rel.slice(cleanPreviewDir.length + 1)
+              : rel.split('/').pop() ?? rel;
+          const fileName = suffix.split('/').pop() ?? suffix;
+          const nestedDir = suffix.includes('/') ? suffix.slice(0, suffix.lastIndexOf('/')) : '';
+          const parsed = parseModFileName(fileName);
+          return {
+            id: i.id,
+            activeNameLower: stripOffSuffix(fileName).toLowerCase(),
+            canonicalLower: parsed?.canonicalName.toLowerCase() ?? null,
+            nestedDirLower: nestedDir.toLowerCase(),
+          };
+        });
+
+      if (incomingEntries.length > 0) {
+        const byActiveName = new Map<string, typeof incomingEntries>();
+        const byCanonical = new Map<string, typeof incomingEntries>();
+        for (const entry of incomingEntries) {
+          const aList = byActiveName.get(entry.activeNameLower) ?? [];
+          aList.push(entry);
+          byActiveName.set(entry.activeNameLower, aList);
+          if (entry.canonicalLower) {
+            const cList = byCanonical.get(entry.canonicalLower) ?? [];
+            cList.push(entry);
+            byCanonical.set(entry.canonicalLower, cList);
+          }
+        }
+
+        const folderMatchIds = new Map<string, { display: string; ids: Set<string>; exactCount: number }>();
+        for (const f of installedFiles) {
+          const fActiveLower = stripOffSuffix(f.fileName).toLowerCase();
+          const fCanonLower = f.canonicalName.toLowerCase();
+          const exactHits = byActiveName.get(fActiveLower) ?? [];
+          const hits = exactHits.length > 0 ? exactHits : (byCanonical.get(fCanonLower) ?? []);
+          if (hits.length === 0) continue;
+
+          const fFolder = toPosixRelPath(f.folderRelPath);
+          for (const hit of hits) {
+            let candidateDir = fFolder;
+            if (hit.nestedDirLower) {
+              const fLower = fFolder.toLowerCase();
+              if (fLower === hit.nestedDirLower) {
+                candidateDir = '';
+              } else if (fLower.endsWith(`/${hit.nestedDirLower}`)) {
+                candidateDir = fFolder.slice(0, fFolder.length - hit.nestedDirLower.length - 1);
+              }
+            }
+            const key = candidateDir.toLowerCase();
+            let bucket = folderMatchIds.get(key);
+            if (!bucket) {
+              bucket = { display: candidateDir, ids: new Set<string>(), exactCount: 0 };
+              folderMatchIds.set(key, bucket);
+            }
+            if (!bucket.ids.has(hit.id)) {
+              bucket.ids.add(hit.id);
+              if (exactHits.length > 0) bucket.exactCount += 1;
+            }
+          }
+        }
+
+        let best: { display: string; count: number; exactCount: number } | null = null;
+        for (const bucket of folderMatchIds.values()) {
+          const count = bucket.ids.size;
+          if (
+            !best ||
+            count > best.count ||
+            (count === best.count && bucket.exactCount > best.exactCount) ||
+            (count === best.count &&
+              bucket.exactCount === best.exactCount &&
+              bucket.display !== '' &&
+              best.display === '')
+          ) {
+            best = { display: bucket.display, count, exactCount: bucket.exactCount };
+          }
+        }
+
+        if (best && best.count > 0) {
+          matchedFileFolder = best.display;
+          matchedFileCount = best.count;
+        }
+      }
+    }
 
     // Check if an existing folder in Mods/ matches the creator/author (e.g. "Noir" for "Noir and Dark Sims 4")
     const matchedAuthorFolder = isNewInstall
@@ -136,12 +319,24 @@ export const UpdatePreviewModal: React.FC<UpdatePreviewModalProps> = ({
 
     let initialPlacement: FolderPlacementMode = 'dedicated';
     let initialParentFolder = existingFolders[0] ?? '';
+    let initialExistingSelectedDir = matchedAuthorFolder ?? existingFolders[0] ?? '';
     const defaultChildName = sanitizeSubfolderLeaf(archiveNaming.cleanTitle) || preview.targetRelDir;
     let initialChildSubfolder = defaultChildName;
     let initialTargetDir = preview.targetRelDir;
 
-    if (isNewInstall && matchedAuthorFolder) {
+    if (isNewInstall && matchedFileFolder !== null) {
+      initialPlacement = 'existing_shared';
+      initialExistingSelectedDir = matchedFileFolder;
+      initialTargetDir = matchedFileFolder;
+      if (matchedFileFolder) {
+        initialParentFolder = matchedFileFolder;
+        if (!initialAuthor) {
+          initialAuthor = matchedFileFolder.split('/')[0];
+        }
+      }
+    } else if (isNewInstall && matchedAuthorFolder) {
       initialParentFolder = matchedAuthorFolder;
+      initialExistingSelectedDir = matchedAuthorFolder;
       if (preview.items.length > 1) {
         // Multi-file CC set by an existing author -> neatly group inside Author/SetName/
         initialPlacement = 'existing_subfolder';
@@ -155,13 +350,18 @@ export const UpdatePreviewModal: React.FC<UpdatePreviewModalProps> = ({
 
     return {
       archiveNaming,
+      usablePageTitle,
+      cleanDefaultSourceUrl,
       pageMetaSkipped,
       initialModName,
       initialAuthor,
       initialVersion,
       initialSourceUrl,
+      matchedFileFolder,
+      matchedFileCount,
       matchedAuthorFolder,
       initialPlacement,
+      initialExistingSelectedDir,
       initialParentFolder,
       initialChildSubfolder,
       initialTargetDir,
@@ -174,6 +374,8 @@ export const UpdatePreviewModal: React.FC<UpdatePreviewModalProps> = ({
     downloadOriginUrl,
     overrideDetectedVersion,
     existingFolders,
+    installedTrackedMods,
+    installedFiles,
   ]);
 
   const [usingOpenPageMeta, setUsingOpenPageMeta] = useState(!initialContext.pageMetaSkipped);
@@ -188,16 +390,22 @@ export const UpdatePreviewModal: React.FC<UpdatePreviewModalProps> = ({
   );
   const [dedicatedDir, setDedicatedDir] = useState(preview.targetRelDir);
   const [existingSelectedDir, setExistingSelectedDir] = useState(
-    initialContext.matchedAuthorFolder ?? existingFolders[0] ?? ''
+    initialContext.initialExistingSelectedDir
   );
   const [parentSelectedDir, setParentSelectedDir] = useState(initialContext.initialParentFolder);
   const [childSubfolder, setChildSubfolder] = useState(initialContext.initialChildSubfolder);
   const [customDir, setCustomDir] = useState(initialContext.initialTargetDir);
   const [updateTargetDir, setUpdateTargetDir] = useState(preview.targetRelDir);
 
-  // User per-file overrides for disabled state and inclusion
+  // User per-file overrides for disabled state, inclusion, readme expansion, and extra folder cleanup
   const [disabledOverrides, setDisabledOverrides] = useState<Record<string, boolean>>({});
   const [excludedIds, setExcludedIds] = useState<Set<string>>(() => new Set());
+  const [expandedReadmePaths, setExpandedReadmePaths] = useState<Set<string>>(
+    () => new Set((preview.readmeFiles ?? []).filter((f) => f.isUrgent).map((f) => f.relPath))
+  );
+  const [showFolderFiles, setShowFolderFiles] = useState(false);
+  const [folderFilesSearch, setFolderFilesSearch] = useState('');
+  const [extraRemoveSet, setExtraRemoveSet] = useState<Set<string>>(() => new Set());
   const [applying, setApplying] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -205,6 +413,22 @@ export const UpdatePreviewModal: React.FC<UpdatePreviewModalProps> = ({
     () => new Set(existingFolders.map((f) => toPosixRelPath(f).toLowerCase())),
     [existingFolders]
   );
+
+  const installedByActiveRelPath = useMemo(() => {
+    const map = new Map<string, ModFileRecord>();
+    for (const f of installedFiles) {
+      map.set(stripOffSuffix(toPosixRelPath(f.relPath)).toLowerCase(), f);
+    }
+    return map;
+  }, [installedFiles]);
+
+  const trackedModNameById = useMemo(() => {
+    const map = new Map<number, string>();
+    for (const m of installedTrackedMods) {
+      map.set(m.id, m.name);
+    }
+    return map;
+  }, [installedTrackedMods]);
 
   // Compute the live targetRelDir and safe ownershipMode from the chosen placement mode
   const { targetRelDir, effectiveOwnershipMode, folderExistsNote } = useMemo(() => {
@@ -282,14 +506,14 @@ export const UpdatePreviewModal: React.FC<UpdatePreviewModalProps> = ({
       setModName(initialContext.archiveNaming.cleanTitle);
       setAuthor(initialContext.archiveNaming.bracketAuthor || preview.author);
       setVersion(preview.detectedVersion ?? '');
-      setSourceUrl(isUsableMirrorUrl(downloadOriginUrl) ? downloadOriginUrl : '');
+      setSourceUrl(isUsableMirrorUrl(downloadOriginUrl) ? normalizeModSourceUrl(downloadOriginUrl) : '');
     } else {
       // Switch to open browser page metadata
       setUsingOpenPageMeta(true);
-      setModName(pageMeta.title || preview.modName);
+      setModName(initialContext.usablePageTitle || preview.modName);
       setAuthor(pageMeta.author || preview.author);
       setVersion(preview.detectedVersion ?? pageMeta.version ?? '');
-      setSourceUrl(defaultSourceUrl);
+      setSourceUrl(initialContext.cleanDefaultSourceUrl);
     }
   };
 
@@ -311,8 +535,6 @@ export const UpdatePreviewModal: React.FC<UpdatePreviewModalProps> = ({
 
     return preview.items.map((item) => {
       const isExcluded = excludedIds.has(item.id);
-      const willBeDisabled =
-        disabledOverrides[item.id] !== undefined ? disabledOverrides[item.id] : item.willBeDisabled;
 
       let activeRelPath = item.targetActiveRelPath;
       if (item.action !== 'remove' && dirChanged) {
@@ -324,14 +546,53 @@ export const UpdatePreviewModal: React.FC<UpdatePreviewModalProps> = ({
         activeRelPath = toPosixRelPath(cleanTargetDir ? `${cleanTargetDir}/${suffix}` : suffix);
       }
 
+      // Live detection of existing untracked (or sibling) files on disk at the target path
+      const existingOnDisk =
+        item.action === 'add'
+          ? installedByActiveRelPath.get(stripOffSuffix(activeRelPath).toLowerCase())
+          : undefined;
+
+      const effectiveAction = existingOnDisk
+        ? existingOnDisk.isDisabled
+          ? 'keep_disabled'
+          : 'replace'
+        : item.action;
+
+      const defaultWillBeDisabled = existingOnDisk
+        ? existingOnDisk.isDisabled
+        : item.willBeDisabled;
+
+      const willBeDisabled =
+        disabledOverrides[item.id] !== undefined
+          ? disabledOverrides[item.id]
+          : defaultWillBeDisabled;
+
+      const matchedFromRelPath = existingOnDisk ? existingOnDisk.relPath : item.matchedFromRelPath;
+
+      let liveMatchDetail: string | null = null;
+      if (existingOnDisk) {
+        const ownerName =
+          existingOnDisk.trackedModId !== null &&
+          existingOnDisk.trackedModId !== preview.trackedModId
+            ? trackedModNameById.get(existingOnDisk.trackedModId)
+            : null;
+        if (ownerName) {
+          liveMatchDetail = `Replaces existing file (tracked by ${ownerName})`;
+        } else if (existingOnDisk.isDisabled) {
+          liveMatchDetail = 'Matched existing disabled (*OFF) file on disk';
+        } else {
+          liveMatchDetail = 'Matched existing file on disk';
+        }
+      }
+
       const finalRelPath =
-        item.action === 'remove'
+        effectiveAction === 'remove'
           ? item.finalRelPath
           : setOffSuffix(activeRelPath, willBeDisabled);
       const depth =
-        item.action === 'remove' ? item.depth : computeSubfolderDepth(activeRelPath);
+        effectiveAction === 'remove' ? item.depth : computeSubfolderDepth(activeRelPath);
       const depthWarning =
-        item.action === 'remove'
+        effectiveAction === 'remove'
           ? false
           : dirChanged
             ? item.fileType === 'ts4script'
@@ -339,9 +600,185 @@ export const UpdatePreviewModal: React.FC<UpdatePreviewModalProps> = ({
               : depth > 5
             : item.depthWarning;
 
-      return { ...item, willBeDisabled, finalRelPath, depth, depthWarning, isExcluded };
+      return {
+        ...item,
+        action: effectiveAction,
+        matchedFromRelPath,
+        liveMatchDetail,
+        willBeDisabled,
+        finalRelPath,
+        depth,
+        depthWarning,
+        isExcluded,
+      };
     });
-  }, [preview.items, preview.targetRelDir, targetRelDir, disabledOverrides, excludedIds]);
+  }, [
+    preview.items,
+    preview.targetRelDir,
+    preview.trackedModId,
+    targetRelDir,
+    disabledOverrides,
+    excludedIds,
+    installedByActiveRelPath,
+    trackedModNameById,
+  ]);
+
+  // Evaluate mutually exclusive in-archive variant conflicts live against user's ON/OFF/Skip state
+  const conflictGroupStates = useMemo(() => {
+    const groups = preview.inArchiveConflicts ?? [];
+    if (groups.length === 0) return [];
+    const byId = new Map(effectiveItems.map((i) => [i.id, i]));
+    const getItemName = (i: (typeof effectiveItems)[number]) =>
+      i.targetActiveRelPath.split('/').pop() ?? i.targetActiveRelPath;
+    return groups
+      .map((group) => {
+        const items = group.itemIds
+          .map((id) => byId.get(id))
+          .filter((x): x is (typeof effectiveItems)[number] => Boolean(x));
+        const enabledItems = items.filter((i) => !i.isExcluded && !i.willBeDisabled);
+        const itemNames = items.map(getItemName);
+        return {
+          group,
+          groupKey: group.itemIds.join('|'),
+          items,
+          enabledItems,
+          hasConflict: enabledItems.length >= 2,
+          itemNames: new Map(items.map((i) => [i.id, getItemName(i)])),
+          shortLabels: new Map(
+            items.map((i) => [i.id, shortVariantLabel(itemNames, getItemName(i))])
+          ),
+        };
+      })
+      .filter((g) => g.items.length >= 2);
+  }, [preview.inArchiveConflicts, effectiveItems]);
+
+  const conflictingItemIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const g of conflictGroupStates) {
+      if (g.hasConflict) {
+        for (const item of g.enabledItems) ids.add(item.id);
+      }
+    }
+    return ids;
+  }, [conflictGroupStates]);
+
+  // Build destination folder file inspector (files sitting in targetRelDir not already in the diff table)
+  const otherFolderFiles = useMemo(() => {
+    const cleanTargetDir = toPosixRelPath(targetRelDir);
+    const cleanTargetLower = cleanTargetDir.toLowerCase();
+
+    const handledRelPaths = new Set<string>();
+    for (const item of effectiveItems) {
+      const fPosix = toPosixRelPath(item.finalRelPath).toLowerCase();
+      handledRelPaths.add(fPosix);
+      handledRelPaths.add(stripOffSuffix(fPosix));
+      if (item.matchedFromRelPath) {
+        const mPosix = toPosixRelPath(item.matchedFromRelPath).toLowerCase();
+        handledRelPaths.add(mPosix);
+        handledRelPaths.add(stripOffSuffix(mPosix));
+      }
+    }
+
+    // Specific tokens describing THIS mod (excluding folder name tokens so shared author folders
+    // like "Syboulette" or "SpinningPlumbobs" don't flag unrelated sibling sets as related)
+    const folderTokens = new Set(extractMeaningfulTokens(cleanTargetDir));
+    const rawContextTokens = new Set<string>([
+      ...extractMeaningfulTokens(modName),
+      ...extractMeaningfulTokens(preview.archiveFileName),
+    ]);
+    for (const item of preview.items) {
+      if (item.action === 'remove') continue;
+      const itemFileName = item.targetActiveRelPath.split('/').pop() ?? item.targetActiveRelPath;
+      for (const t of extractMeaningfulTokens(itemFileName)) rawContextTokens.add(t);
+    }
+    const specificTokens = Array.from(rawContextTokens).filter((t) => !folderTokens.has(t));
+    const effectiveContextTokens = specificTokens.length > 0 ? specificTokens : Array.from(rawContextTokens);
+
+    const possiblyRelated: Array<{ file: ModFileRecord; displayRel: string }> = [];
+    const otherUntracked: Array<{ file: ModFileRecord; displayRel: string }> = [];
+    const otherTracked: Array<{ file: ModFileRecord; displayRel: string; ownerName: string }> = [];
+
+    for (const f of installedFiles) {
+      const fFolder = toPosixRelPath(f.folderRelPath);
+      const fFolderLower = fFolder.toLowerCase();
+      const inTarget =
+        cleanTargetLower === ''
+          ? fFolderLower === ''
+          : fFolderLower === cleanTargetLower || fFolderLower.startsWith(`${cleanTargetLower}/`);
+      if (!inTarget) continue;
+
+      const fRelLower = toPosixRelPath(f.relPath).toLowerCase();
+      if (handledRelPaths.has(fRelLower) || handledRelPaths.has(stripOffSuffix(fRelLower))) {
+        continue;
+      }
+
+      const displayRel =
+        cleanTargetDir && fRelLower.startsWith(`${cleanTargetLower}/`)
+          ? toPosixRelPath(f.relPath).slice(cleanTargetDir.length + 1)
+          : toPosixRelPath(f.relPath);
+
+      if (f.trackedModId !== null && f.trackedModId !== preview.trackedModId) {
+        otherTracked.push({
+          file: f,
+          displayRel,
+          ownerName: trackedModNameById.get(f.trackedModId) ?? `Mod #${f.trackedModId}`,
+        });
+        continue;
+      }
+
+      const fileTokens = extractMeaningfulTokens(f.fileName).filter((t) => !folderTokens.has(t));
+      const isRelated =
+        effectiveContextTokens.length > 0 &&
+        fileTokens.some((ft) =>
+          effectiveContextTokens.some(
+            (ct) =>
+              ft === ct ||
+              (ft.length >= 4 && ct.startsWith(ft)) ||
+              (ct.length >= 4 && ft.startsWith(ct))
+          )
+        );
+
+      if (isRelated) {
+        possiblyRelated.push({ file: f, displayRel });
+      } else {
+        otherUntracked.push({ file: f, displayRel });
+      }
+    }
+
+    const byRel = (a: { displayRel: string }, b: { displayRel: string }) =>
+      a.displayRel.localeCompare(b.displayRel);
+    possiblyRelated.sort(byRel);
+    otherUntracked.sort(byRel);
+    otherTracked.sort(byRel);
+
+    const allRelSet = new Set<string>([
+      ...possiblyRelated.map((x) => x.file.relPath),
+      ...otherUntracked.map((x) => x.file.relPath),
+      ...otherTracked.map((x) => x.file.relPath),
+    ]);
+
+    return {
+      possiblyRelated,
+      otherUntracked,
+      otherTracked,
+      totalCount: possiblyRelated.length + otherUntracked.length + otherTracked.length,
+      allRelSet,
+    };
+  }, [
+    targetRelDir,
+    effectiveItems,
+    installedFiles,
+    modName,
+    preview.archiveFileName,
+    preview.items,
+    preview.trackedModId,
+    trackedModNameById,
+  ]);
+
+  const validExtraRemovals = useMemo(
+    () => Array.from(extraRemoveSet).filter((rel) => otherFolderFiles.allRelSet.has(rel)),
+    [extraRemoveSet, otherFolderFiles.allRelSet]
+  );
 
   const liveDepthWarnings = useMemo(
     () => effectiveItems.filter((i) => !i.isExcluded && i.action !== 'remove' && i.depthWarning).length,
@@ -352,7 +789,7 @@ export const UpdatePreviewModal: React.FC<UpdatePreviewModalProps> = ({
     let keptDisabled = 0;
     let replaced = 0;
     let added = 0;
-    let removed = 0;
+    let removed = validExtraRemovals.length;
     for (const item of effectiveItems) {
       if (item.isExcluded) continue;
       if (item.action === 'remove') removed += 1;
@@ -361,7 +798,7 @@ export const UpdatePreviewModal: React.FC<UpdatePreviewModalProps> = ({
       else replaced += 1;
     }
     return { keptDisabled, replaced, added, removed };
-  }, [effectiveItems]);
+  }, [effectiveItems, validExtraRemovals.length]);
 
   const isSuspiciousZeroOverlap =
     !isNewInstall &&
@@ -379,10 +816,29 @@ export const UpdatePreviewModal: React.FC<UpdatePreviewModalProps> = ({
     }));
   }, [pageMeta?.requirements, installedTrackedMods, installedFiles]);
 
-  const toggleItemDisabled = (item: UpdateDiffItem) => {
-    const current =
-      disabledOverrides[item.id] !== undefined ? disabledOverrides[item.id] : item.willBeDisabled;
-    setDisabledOverrides((prev) => ({ ...prev, [item.id]: !current }));
+  const toggleItemDisabled = (item: { id: string; willBeDisabled: boolean }) => {
+    setDisabledOverrides((prev) => ({ ...prev, [item.id]: !item.willBeDisabled }));
+  };
+
+  const keepOnlyVariantOn = (groupItemIds: string[], keepId: string) => {
+    setDisabledOverrides((prev) => {
+      const next = { ...prev };
+      for (const id of groupItemIds) {
+        next[id] = id !== keepId;
+      }
+      return next;
+    });
+    setExcludedIds((prev) => {
+      let changed = false;
+      const next = new Set(prev);
+      for (const id of groupItemIds) {
+        if (next.has(id)) {
+          next.delete(id);
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
   };
 
   const toggleItemExcluded = (id: string) => {
@@ -394,23 +850,43 @@ export const UpdatePreviewModal: React.FC<UpdatePreviewModalProps> = ({
     });
   };
 
+  const toggleReadmeExpanded = (relPath: string) => {
+    setExpandedReadmePaths((prev) => {
+      const next = new Set(prev);
+      if (next.has(relPath)) next.delete(relPath);
+      else next.add(relPath);
+      return next;
+    });
+  };
+
+  const toggleExtraRemove = (relPath: string) => {
+    setExtraRemoveSet((prev) => {
+      const next = new Set(prev);
+      if (next.has(relPath)) next.delete(relPath);
+      else next.add(relPath);
+      return next;
+    });
+  };
+
   const handleConfirm = async () => {
     setApplying(true);
     setError(null);
     try {
-      const site: SourceSite = sourceUrl ? detectSourceSite(sourceUrl) : 'generic';
+      const cleanUrl = sourceUrl ? normalizeModSourceUrl(sourceUrl) : '';
+      const site: SourceSite = cleanUrl ? detectSourceSite(cleanUrl) : 'generic';
       await onApply({
         previewId: preview.previewId,
         targetRelDir,
         modName,
         author,
-        sourceUrl,
+        sourceUrl: cleanUrl,
         sourceSite: site,
         sourceExternalId: pageMeta?.sourceExternalId ?? null,
         newVersion: version.trim() || null,
         ownershipMode: effectiveOwnershipMode,
         disabledOverrides,
         excludedIds: Array.from(excludedIds),
+        extraRemoveRelPaths: validExtraRemovals,
       });
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -673,6 +1149,10 @@ export const UpdatePreviewModal: React.FC<UpdatePreviewModalProps> = ({
                         className="w-full px-2.5 py-1.5 rounded-md bg-slate-900 border border-slate-700 text-xs text-slate-100"
                       >
                         <option value="">Mods/ (root folder)</option>
+                        {existingSelectedDir &&
+                          !existingFolders.includes(existingSelectedDir) && (
+                            <option value={existingSelectedDir}>{existingSelectedDir}/</option>
+                          )}
                         {existingFolders.map((folder) => (
                           <option key={folder} value={folder}>
                             {folder}/
@@ -731,6 +1211,22 @@ export const UpdatePreviewModal: React.FC<UpdatePreviewModalProps> = ({
                     </div>
                   )}
                 </div>
+
+                {isNewInstall && initialContext.matchedFileFolder !== null && (
+                  <div className="text-[11px] text-sky-300/95 flex items-center gap-1.5">
+                    <Sparkles className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                    <span>
+                      Matched {initialContext.matchedFileCount} existing file
+                      {initialContext.matchedFileCount === 1 ? '' : 's'} already in{' '}
+                      <code className="text-sky-200">
+                        {initialContext.matchedFileFolder || 'Mods/ (root)'}
+                        {initialContext.matchedFileFolder ? '/' : ''}
+                      </code>{' '}
+                      — defaulted to Shared Folder mode so existing files are replaced safely with a
+                      rollback backup.
+                    </span>
+                  </div>
+                )}
 
                 {folderExistsNote && (
                   <div className="text-[11px] text-emerald-300/90 flex items-center gap-1.5">
@@ -819,6 +1315,178 @@ export const UpdatePreviewModal: React.FC<UpdatePreviewModalProps> = ({
             )}
           </div>
 
+          {/* Creator ReadMe / Instruction Files Included in Archive */}
+          {(preview.readmeFiles ?? []).length > 0 && (
+            <div className="rounded-xl border border-slate-800 bg-slate-950/75 overflow-hidden">
+              <div className="px-3.5 py-2 border-b border-slate-800/80 flex items-center justify-between gap-2 text-[11px]">
+                <div className="flex items-center gap-1.5 font-semibold text-slate-200">
+                  <FileText className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                  <span>
+                    Creator ReadMe &amp; Instructions ({(preview.readmeFiles ?? []).length})
+                  </span>
+                </div>
+                <span className="text-[10px] text-slate-500">
+                  Shown for reference — not copied into Mods/
+                </span>
+              </div>
+              <div className="divide-y divide-slate-800/70">
+                {(preview.readmeFiles ?? []).map((rf) => {
+                  const isExpanded = expandedReadmePaths.has(rf.relPath);
+                  const canExpand = rf.content !== null;
+                  return (
+                    <div
+                      key={rf.relPath}
+                      className={rf.isUrgent ? 'bg-amber-950/20' : 'bg-transparent'}
+                    >
+                      <div className="px-3.5 py-2 flex items-center justify-between gap-2 text-xs">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (canExpand) toggleReadmeExpanded(rf.relPath);
+                            else void window.api.openStagedFile(rf.stagedAbsPath);
+                          }}
+                          className="flex items-center gap-2 min-w-0 text-left flex-1 cursor-pointer hover:text-white"
+                        >
+                          {canExpand ? (
+                            isExpanded ? (
+                              <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                            ) : (
+                              <ChevronRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                            )
+                          ) : (
+                            <FileText className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                          )}
+                          <span className="font-mono text-[11px] text-slate-200 truncate">
+                            {rf.relPath}
+                          </span>
+                          {rf.isUrgent && (
+                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 text-amber-200 text-[10px] font-semibold shrink-0">
+                              <AlertTriangle className="w-2.5 h-2.5" />
+                              Please Read
+                            </span>
+                          )}
+                          {!canExpand && (
+                            <span className="text-[10px] text-slate-500 shrink-0">
+                              ({(rf.fileName.split('.').pop() || 'doc').toUpperCase()} document)
+                            </span>
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void window.api.openStagedFile(rf.stagedAbsPath)}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[10px] text-slate-300 hover:text-white shrink-0 cursor-pointer"
+                        >
+                          <ExternalLink className="w-2.5 h-2.5" />
+                          Open File
+                        </button>
+                      </div>
+                      {canExpand && isExpanded && (
+                        <div className="px-4 pb-3 pt-0.5">
+                          <div className="rounded-lg border border-slate-800 bg-slate-900/80 p-3 max-h-44 overflow-y-auto whitespace-pre-wrap break-words text-[11px] leading-relaxed text-slate-200 font-sans">
+                            {rf.content || '(Empty text file)'}
+                          </div>
+                          {rf.truncated && (
+                            <div className="mt-1 text-[10px] text-slate-400 flex items-center justify-between">
+                              <span>Preview truncated at 16 KB.</span>
+                              <button
+                                type="button"
+                                onClick={() => void window.api.openStagedFile(rf.stagedAbsPath)}
+                                className="text-sky-400 hover:text-sky-300 cursor-pointer"
+                              >
+                                Open full file externally
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* Mutually Exclusive In-Archive Variant Conflict Warning & 1-Click Helper */}
+          {conflictGroupStates.length > 0 && (
+            <div className="space-y-2">
+              {conflictGroupStates.map(
+                ({ group, groupKey, items, enabledItems, hasConflict, itemNames, shortLabels }) => (
+                  <div
+                    key={groupKey}
+                    className={`rounded-xl border px-3.5 py-3 text-xs space-y-2 ${
+                      hasConflict
+                        ? 'border-amber-500/50 bg-amber-950/35 text-amber-100'
+                        : 'border-emerald-500/35 bg-emerald-950/20 text-emerald-100'
+                    }`}
+                  >
+                    <div className="flex items-start gap-2">
+                      {hasConflict ? (
+                        <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                      ) : (
+                        <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                      )}
+                      <div className="space-y-0.5 min-w-0 flex-1">
+                        <div className="font-semibold">
+                          {hasConflict
+                            ? `Conflicting Mod Variants Detected (${enabledItems.length} Enabled) — Only 1 Should Be ON`
+                            : enabledItems.length === 1
+                              ? `Variant Selected: ${shortLabels.get(enabledItems[0].id) ?? itemNames.get(enabledItems[0].id)} (Others Kept OFF)`
+                              : 'Conflicting Mod Variants — All Currently Disabled/Skipped'}
+                        </div>
+                        <p className="text-[11px] opacity-85">
+                          {hasConflict ? (
+                            <>
+                              These packages inside the archive modify{' '}
+                              <strong>{group.sharedResourceCount}</strong> of the same Sims 4
+                              resources and are likely mutually exclusive flavors. Pick 1 to keep{' '}
+                              <strong>ON</strong> — the others will be installed as{' '}
+                              <code>.packageOFF</code> so Plumbob Vault remembers your choice on
+                              future updates.
+                            </>
+                          ) : (
+                            <>
+                              Keeping unused flavors installed as <code>.packageOFF</code> lets
+                              Plumbob Vault preserve your preferred flavor automatically on future
+                              updates. Click any option below to switch.
+                            </>
+                          )}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 flex-wrap pl-6">
+                      {items.map((variant) => {
+                        const vName = itemNames.get(variant.id) ?? variant.targetActiveRelPath;
+                        const label = shortLabels.get(variant.id) ?? vName;
+                        const isOnlyActive =
+                          !hasConflict &&
+                          enabledItems.length === 1 &&
+                          enabledItems[0].id === variant.id;
+                        return (
+                          <button
+                            key={variant.id}
+                            type="button"
+                            onClick={() => keepOnlyVariantOn(group.itemIds, variant.id)}
+                            title={`Set ${vName} to ON and set its conflicting sibling(s) to OFF (.packageOFF)`}
+                            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-semibold border cursor-pointer ${
+                              isOnlyActive
+                                ? 'bg-emerald-500/25 border-emerald-400/50 text-emerald-100'
+                                : hasConflict
+                                  ? 'bg-amber-500/20 hover:bg-amber-500/35 border-amber-400/45 text-amber-100'
+                                  : 'bg-slate-800/80 hover:bg-slate-700 border-slate-700 text-slate-200'
+                            }`}
+                          >
+                            <Power className="w-3 h-3" />
+                            {isOnlyActive ? `Keeping ${label} ON` : `Keep only ${label} ON`}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )
+              )}
+            </div>
+          )}
+
           {/* Summary Badges */}
           <div className="flex items-center gap-2 flex-wrap">
             {counts.keptDisabled > 0 && (
@@ -838,7 +1506,7 @@ export const UpdatePreviewModal: React.FC<UpdatePreviewModalProps> = ({
             {counts.removed > 0 && (
               <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-rose-500/15 border border-rose-500/30 text-rose-300 text-xs font-medium">
                 <Trash2 className="w-3.5 h-3.5" />
-                {counts.removed} Old Removed
+                {counts.removed} Removed
               </span>
             )}
           </div>
@@ -857,15 +1525,18 @@ export const UpdatePreviewModal: React.FC<UpdatePreviewModalProps> = ({
               <tbody className="divide-y divide-slate-800/70">
                 {effectiveItems.map((item) => {
                   const isRemove = item.action === 'remove';
+                  const isConflicting = conflictingItemIds.has(item.id);
                   return (
                     <tr
                       key={item.id}
                       className={`${
                         item.isExcluded
                           ? 'opacity-40 bg-slate-950/60'
-                          : item.willBeDisabled && !isRemove
-                            ? 'bg-violet-950/20'
-                            : 'bg-slate-900/40'
+                          : isConflicting
+                            ? 'bg-amber-950/20'
+                            : item.willBeDisabled && !isRemove
+                              ? 'bg-violet-950/20'
+                              : 'bg-slate-900/40'
                       }`}
                     >
                       <td className="py-2.5 px-3 whitespace-nowrap">
@@ -889,7 +1560,7 @@ export const UpdatePreviewModal: React.FC<UpdatePreviewModalProps> = ({
                           </span>
                         ) : (
                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 font-semibold text-[11px]">
-                            Update
+                            Replace
                           </span>
                         )}
                       </td>
@@ -909,6 +1580,11 @@ export const UpdatePreviewModal: React.FC<UpdatePreviewModalProps> = ({
                           >
                             {item.finalRelPath}
                           </span>
+                          {isConflicting && !isRemove && (
+                            <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-200 border border-amber-500/40 text-[10px] font-sans font-semibold">
+                              Flavor Conflict
+                            </span>
+                          )}
                           {item.depthWarning && !isRemove && (
                             <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[10px] font-sans font-semibold">
                               Depth {item.depth} warning
@@ -925,13 +1601,15 @@ export const UpdatePreviewModal: React.FC<UpdatePreviewModalProps> = ({
                       </td>
 
                       <td className="py-2.5 px-3 text-[11px] text-slate-400">
-                        {item.matchReason
-                          ? MATCH_REASON_LABELS[item.matchReason] ?? item.matchReason
-                          : isRemove
-                            ? item.isExcluded
-                              ? 'Protected — will stay untouched on disk'
-                              : 'No longer in new archive'
-                            : 'Newly introduced in this version'}
+                        {item.liveMatchDetail
+                          ? item.liveMatchDetail
+                          : item.matchReason
+                            ? MATCH_REASON_LABELS[item.matchReason] ?? item.matchReason
+                            : isRemove
+                              ? item.isExcluded
+                                ? 'Protected — will stay untouched on disk'
+                                : 'No longer in new archive'
+                              : 'Newly introduced in this version'}
                       </td>
 
                       <td className="py-2.5 px-3 text-right whitespace-nowrap">
@@ -990,6 +1668,167 @@ export const UpdatePreviewModal: React.FC<UpdatePreviewModalProps> = ({
               </tbody>
             </table>
           </div>
+
+          {/* Collapsible Destination Folder Inspector & Optional Leftover Cleanup */}
+          {otherFolderFiles.totalCount > 0 && (
+            <div className="rounded-xl border border-slate-800 bg-slate-950/60 overflow-hidden">
+              <button
+                type="button"
+                onClick={() => setShowFolderFiles((prev) => !prev)}
+                className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs hover:bg-slate-900/70 cursor-pointer text-left"
+              >
+                <div className="flex items-center gap-2 min-w-0 flex-wrap">
+                  {showFolderFiles ? (
+                    <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                  ) : (
+                    <ChevronRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                  )}
+                  <FolderOpen className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                  <span className="font-semibold text-slate-200">
+                    Other Existing Files in Mods/
+                    {targetRelDir ? `${targetRelDir}/` : '(root)'} ({otherFolderFiles.totalCount})
+                  </span>
+                  {otherFolderFiles.possiblyRelated.length > 0 && (
+                    <span className="px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/35 text-amber-200 text-[10px] font-semibold">
+                      {otherFolderFiles.possiblyRelated.length} possibly related
+                    </span>
+                  )}
+                  {validExtraRemovals.length > 0 && (
+                    <span className="px-2 py-0.5 rounded-full bg-rose-500/20 border border-rose-500/40 text-rose-200 text-[10px] font-semibold">
+                      {validExtraRemovals.length} marked for removal
+                    </span>
+                  )}
+                </div>
+                <span className="text-[10px] text-slate-500 shrink-0">
+                  {showFolderFiles ? 'Hide' : 'Inspect / Remove Old Leftovers'}
+                </span>
+              </button>
+
+              {showFolderFiles && (
+                <div className="border-t border-slate-800 p-3 space-y-2.5">
+                  <div className="flex items-center justify-between gap-3 flex-wrap">
+                    <p className="text-[11px] text-slate-400">
+                      Other files currently in this destination folder (untouched unless you mark
+                      them for removal). Any removed file is backed up for 1-Click Rollback.
+                    </p>
+                    {otherFolderFiles.totalCount > 8 && (
+                      <div className="relative min-w-[200px]">
+                        <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                        <input
+                          type="text"
+                          value={folderFilesSearch}
+                          onChange={(e) => setFolderFilesSearch(e.target.value)}
+                          placeholder="Filter folder files..."
+                          className="w-full pl-8 pr-2.5 py-1 rounded-md bg-slate-900 border border-slate-700 text-[11px] text-slate-200 placeholder:text-slate-500"
+                        />
+                      </div>
+                    )}
+                  </div>
+
+                  {(() => {
+                    const q = folderFilesSearch.trim().toLowerCase();
+                    const matchesSearch = (rel: string, owner?: string) =>
+                      !q ||
+                      rel.toLowerCase().includes(q) ||
+                      (owner ? owner.toLowerCase().includes(q) : false);
+
+                    const relFiltered = otherFolderFiles.possiblyRelated.filter((x) =>
+                      matchesSearch(x.displayRel)
+                    );
+                    const untrackedFiltered = otherFolderFiles.otherUntracked.filter((x) =>
+                      matchesSearch(x.displayRel)
+                    );
+                    const trackedFiltered = otherFolderFiles.otherTracked.filter((x) =>
+                      matchesSearch(x.displayRel, x.ownerName)
+                    );
+
+                    const shownTotal =
+                      relFiltered.length + untrackedFiltered.length + trackedFiltered.length;
+
+                    if (shownTotal === 0) {
+                      return (
+                        <div className="text-[11px] text-slate-500 py-2 text-center">
+                          No files match &ldquo;{folderFilesSearch}&rdquo;.
+                        </div>
+                      );
+                    }
+
+                    const renderRow = (
+                      file: ModFileRecord,
+                      displayRel: string,
+                      badge: 'related' | 'untracked' | 'tracked',
+                      ownerName?: string
+                    ) => {
+                      const marked = extraRemoveSet.has(file.relPath);
+                      return (
+                        <div
+                          key={file.relPath}
+                          className={`px-3 py-1.5 flex items-center justify-between gap-3 text-[11px] ${
+                            marked
+                              ? 'bg-rose-950/30'
+                              : badge === 'related'
+                                ? 'bg-amber-950/15'
+                                : 'bg-slate-900/35'
+                          }`}
+                        >
+                          <div className="flex items-center gap-2 min-w-0 flex-wrap">
+                            <span
+                              className={`font-mono truncate ${
+                                marked
+                                  ? 'line-through text-rose-300'
+                                  : file.isDisabled
+                                    ? 'text-violet-300'
+                                    : 'text-slate-200'
+                              }`}
+                              title={file.relPath}
+                            >
+                              {displayRel}
+                            </span>
+                            {file.isDisabled && (
+                              <span className="px-1.5 py-0.5 rounded bg-violet-500/20 text-violet-200 text-[10px]">
+                                OFF
+                              </span>
+                            )}
+                            {badge === 'related' && (
+                              <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-200 text-[10px] font-medium">
+                                Possibly Related
+                              </span>
+                            )}
+                            {badge === 'tracked' && ownerName && (
+                              <span className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700 text-[10px]">
+                                Tracked by: {ownerName}
+                              </span>
+                            )}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => toggleExtraRemove(file.relPath)}
+                            className={`px-2 py-0.5 rounded text-[10px] font-medium shrink-0 border cursor-pointer ${
+                              marked
+                                ? 'bg-rose-500/25 hover:bg-rose-500/35 border-rose-400/50 text-rose-100'
+                                : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-300 hover:text-rose-200'
+                            }`}
+                          >
+                            {marked ? 'Undo Remove' : 'Mark for Removal'}
+                          </button>
+                        </div>
+                      );
+                    };
+
+                    return (
+                      <div className="rounded-lg border border-slate-800 max-h-60 overflow-y-auto divide-y divide-slate-800/70">
+                        {relFiltered.map((x) => renderRow(x.file, x.displayRel, 'related'))}
+                        {untrackedFiltered.map((x) => renderRow(x.file, x.displayRel, 'untracked'))}
+                        {trackedFiltered.map((x) =>
+                          renderRow(x.file, x.displayRel, 'tracked', x.ownerName)
+                        )}
+                      </div>
+                    );
+                  })()}
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
         {/* Footer */}
@@ -1010,13 +1849,18 @@ export const UpdatePreviewModal: React.FC<UpdatePreviewModalProps> = ({
             <button
               type="button"
               onClick={handleConfirm}
-              disabled={applying || effectiveItems.every((i) => i.isExcluded)}
+              disabled={
+                applying ||
+                (effectiveItems.every((i) => i.isExcluded) && validExtraRemovals.length === 0)
+              }
               className="px-4 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 text-xs font-bold cursor-pointer"
             >
               {applying
                 ? 'Applying...'
                 : isNewInstall
-                  ? 'Install Mod'
+                  ? counts.replaced > 0 || counts.keptDisabled > 0
+                    ? 'Install & Replace Matched Files'
+                    : 'Install Mod'
                   : 'Apply Update & Keep Disabled States'}
             </button>
           </div>

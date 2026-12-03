@@ -18,6 +18,9 @@ import type {
   UpdateHistoryRecord,
   UpdateStatus,
 } from '../shared/types';
+import { APP_VERSION } from '../shared/version';
+
+const MAX_PRE_UPGRADE_DB_BACKUPS = 5;
 
 let sqlJsPromise: Promise<SqlJsStatic> | null = null;
 
@@ -58,12 +61,13 @@ export class AppDatabase {
     this.dbPath = dbPath;
   }
 
-  static async open(dbPath: string): Promise<AppDatabase> {
+  static async open(dbPath: string, currentVersion = APP_VERSION): Promise<AppDatabase> {
     const SQL = await getSqlJs();
     fs.mkdirSync(path.dirname(dbPath), { recursive: true });
 
+    const existedOnDisk = fs.existsSync(dbPath) && fs.statSync(dbPath).size > 0;
     let db: Database;
-    if (fs.existsSync(dbPath)) {
+    if (existedOnDisk) {
       const fileBytes = fs.readFileSync(dbPath);
       db = new SQL.Database(fileBytes);
     } else {
@@ -71,9 +75,75 @@ export class AppDatabase {
     }
 
     const instance = new AppDatabase(db, dbPath);
+
+    // Automatically snapshot plumbob-vault.sqlite before running migrations on an app version upgrade
+    if (existedOnDisk && currentVersion) {
+      instance.backupBeforeUpgradeIfNeeded(currentVersion);
+    }
+
     instance.migrate();
+    if (currentVersion) {
+      instance.recordAppVersion(currentVersion);
+    }
     instance.save();
     return instance;
+  }
+
+  private backupBeforeUpgradeIfNeeded(currentVersion: string): void {
+    try {
+      let prevVersion: string | null = null;
+      try {
+        const row = this.queryOne<{ value: string }>(
+          "SELECT value FROM settings WHERE key = 'lastAppVersion'"
+        );
+        prevVersion = row?.value?.trim() || null;
+      } catch {
+        // Legacy DB before settings table existed
+        prevVersion = null;
+      }
+
+      if (prevVersion === currentVersion) return;
+
+      const backupsDir = path.join(path.dirname(this.dbPath), 'db-backups');
+      fs.mkdirSync(backupsDir, { recursive: true });
+      const safeFrom = (prevVersion || 'legacy').replace(/[^a-z0-9._-]+/gi, '_');
+      const safeTo = currentVersion.replace(/[^a-z0-9._-]+/gi, '_');
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+      const backupName = `plumbob-vault-v${safeFrom}-to-v${safeTo}-${stamp}.sqlite`;
+      fs.copyFileSync(this.dbPath, path.join(backupsDir, backupName));
+
+      // Keep only the most recent rolling backups so disk usage stays tiny
+      const existing = fs
+        .readdirSync(backupsDir, { withFileTypes: true })
+        .filter((e) => e.isFile() && e.name.toLowerCase().endsWith('.sqlite'))
+        .map((e) => {
+          const full = path.join(backupsDir, e.name);
+          const stat = fs.statSync(full);
+          return { full, mtimeMs: stat.mtimeMs, name: e.name };
+        })
+        .sort((a, b) => b.mtimeMs - a.mtimeMs || b.name.localeCompare(a.name));
+
+      for (const stale of existing.slice(MAX_PRE_UPGRADE_DB_BACKUPS)) {
+        try {
+          fs.unlinkSync(stale.full);
+        } catch {
+          // ignore cleanup failure
+        }
+      }
+    } catch {
+      // Never block app startup if backup directory is read-only
+    }
+  }
+
+  private recordAppVersion(currentVersion: string): void {
+    const row = this.queryOne<{ value: string }>(
+      "SELECT value FROM settings WHERE key = 'lastAppVersion'"
+    );
+    if (row?.value === currentVersion) return;
+    this.execute(
+      'INSERT INTO settings(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
+      ['lastAppVersion', currentVersion]
+    );
   }
 
   private migrate(): void {

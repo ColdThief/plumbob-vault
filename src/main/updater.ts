@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type {
   ApplyUpdateInput,
+  InArchiveConflictGroup,
   MatchReason,
   ModFileRecord,
   OwnershipMode,
@@ -15,6 +16,7 @@ import type {
 } from '../shared/types';
 import {
   computeSubfolderDepth,
+  extractMeaningfulTokens,
   extractVersionFromText,
   parseArchiveNaming,
   setOffSuffix,
@@ -130,7 +132,7 @@ export class UpdateEngine {
     const items: UpdateDiffItem[] = [];
     const wholeModDisabled = trackedMod ? trackedMod.isDisabled && oldFilesSnapshot.length > 0 : false;
 
-    for (const staged of extracted.files) {
+    const stagedPrepared = extracted.files.map((staged) => {
       const stagedActiveRel = stripOffSuffix(staged.relPathInArchive);
       const targetActiveRelPath = toPosixRelPath(
         targetRelDir ? `${targetRelDir}/${stagedActiveRel}` : stagedActiveRel
@@ -139,70 +141,133 @@ export class UpdateEngine {
       const maxDepth =
         staged.fileType === 'ts4script' ? depthRules.maxScriptDepth : depthRules.maxPackageDepth;
       const depthWarning = depth > maxDepth;
+      return {
+        id: crypto.randomUUID(),
+        staged,
+        targetActiveRelPath,
+        depth,
+        depthWarning,
+        dbpfFingerprint: null as string[] | null,
+        matchedOldIdx: -1,
+        matchReason: undefined as MatchReason | undefined,
+      };
+    });
 
-      // 3-tier matching against old files of this tracked mod
-      let matchedIndex = -1;
-      let matchReason: MatchReason | undefined;
+    const getStagedFp = (entry: (typeof stagedPrepared)[number]): string[] => {
+      if (entry.staged.fileType !== 'package') return [];
+      if (entry.dbpfFingerprint === null) {
+        entry.dbpfFingerprint = extractDbpfFingerprint(entry.staged.stagedAbsPath);
+      }
+      return entry.dbpfFingerprint;
+    };
 
-      // Tier 1: Exact relative path (ignoring OFF suffix)
-      matchedIndex = oldFilesSnapshot.findIndex(
-        (old, idx) =>
-          !matchedOldIndices.has(idx) &&
-          old.activeRelPath.toLowerCase() === targetActiveRelPath.toLowerCase()
+    const filenameTokenSimilarity = (nameA: string, nameB: string): number => {
+      const normalizeToks = (name: string): Set<string> => {
+        const out = new Set<string>();
+        for (const t of extractMeaningfulTokens(name)) {
+          // Strip trailing revision digits (e.g. "traits2" -> "traits", "mesh3" -> "mesh")
+          const stripped = t.replace(/\d+$/, '');
+          out.add(stripped.length >= 3 ? stripped : t);
+        }
+        return out;
+      };
+      const tokA = normalizeToks(nameA);
+      const tokB = normalizeToks(nameB);
+      if (tokA.size === 0 || tokB.size === 0) return 0;
+      let common = 0;
+      for (const t of tokA) {
+        if (tokB.has(t)) common += 1;
+      }
+      const union = new Set([...tokA, ...tokB]).size;
+      return union > 0 ? common / union : 0;
+    };
+
+    // Global Multi-Pass 3-Tier Matcher:
+    // Pass 1 (Tier 1): Exact relative path across ALL incoming files first
+    for (const entry of stagedPrepared) {
+      const idx = oldFilesSnapshot.findIndex(
+        (old, i) =>
+          !matchedOldIndices.has(i) &&
+          old.activeRelPath.toLowerCase() === entry.targetActiveRelPath.toLowerCase()
       );
-      if (matchedIndex !== -1) {
-        matchReason = 'exact_path';
+      if (idx !== -1) {
+        matchedOldIndices.add(idx);
+        entry.matchedOldIdx = idx;
+        entry.matchReason = 'exact_path';
       }
+    }
 
-      // Tier 2: Normalized canonical filename (handles version bumps like _v4.2 -> _v4.5)
-      if (matchedIndex === -1) {
-        matchedIndex = oldFilesSnapshot.findIndex(
-          (old, idx) =>
-            !matchedOldIndices.has(idx) &&
-            old.fileType === staged.fileType &&
-            old.canonicalName === staged.canonicalName
-        );
-        if (matchedIndex !== -1) {
-          matchReason = 'canonical_name';
+    // Pass 2 (Tier 2): Normalized canonical filename across remaining files
+    for (const entry of stagedPrepared) {
+      if (entry.matchedOldIdx !== -1) continue;
+      const idx = oldFilesSnapshot.findIndex(
+        (old, i) =>
+          !matchedOldIndices.has(i) &&
+          old.fileType === entry.staged.fileType &&
+          old.canonicalName === entry.staged.canonicalName
+      );
+      if (idx !== -1) {
+        matchedOldIndices.add(idx);
+        entry.matchedOldIdx = idx;
+        entry.matchReason = 'canonical_name';
+      }
+    }
+
+    // Pass 3 (Tier 3): Global DBPF TGI resource fingerprint overlap + filename similarity tie-breaker
+    // (Prevents alphabetically earlier flavor variants like ExclusiveTraits from stealing InclusiveTraits' match)
+    const dbpfCandidates: Array<{
+      stagedIdx: number;
+      oldIdx: number;
+      score: number;
+    }> = [];
+    for (let sIdx = 0; sIdx < stagedPrepared.length; sIdx++) {
+      const entry = stagedPrepared[sIdx];
+      if (entry.matchedOldIdx !== -1 || entry.staged.fileType !== 'package') continue;
+      const stagedFp = getStagedFp(entry);
+      if (stagedFp.length === 0) continue;
+      const stagedSet = new Set(stagedFp);
+
+      for (let oIdx = 0; oIdx < oldFilesSnapshot.length; oIdx++) {
+        if (matchedOldIndices.has(oIdx)) continue;
+        const old = oldFilesSnapshot[oIdx];
+        if (old.fileType !== 'package' || old.dbpfFingerprint.length === 0) continue;
+        let overlap = 0;
+        for (const key of old.dbpfFingerprint) {
+          if (stagedSet.has(key)) overlap += 1;
+        }
+        const denom = Math.min(stagedFp.length, old.dbpfFingerprint.length);
+        const ratio = denom > 0 ? overlap / denom : 0;
+        if (overlap >= 1 && ratio >= 0.5) {
+          const nameSim = filenameTokenSimilarity(
+            entry.staged.fileName,
+            path.basename(old.activeRelPath)
+          );
+          dbpfCandidates.push({
+            stagedIdx: sIdx,
+            oldIdx: oIdx,
+            score: ratio * 100 + nameSim * 45,
+          });
         }
       }
+    }
+    dbpfCandidates.sort((a, b) => b.score - a.score);
+    const assignedStaged = new Set<number>();
+    for (const cand of dbpfCandidates) {
+      if (assignedStaged.has(cand.stagedIdx) || matchedOldIndices.has(cand.oldIdx)) continue;
+      assignedStaged.add(cand.stagedIdx);
+      matchedOldIndices.add(cand.oldIdx);
+      stagedPrepared[cand.stagedIdx].matchedOldIdx = cand.oldIdx;
+      stagedPrepared[cand.stagedIdx].matchReason = 'dbpf_fingerprint';
+    }
 
-      // Tier 3: DBPF TGI resource fingerprint overlap (handles renamed .package files)
-      if (matchedIndex === -1 && staged.fileType === 'package') {
-        const stagedFp = extractDbpfFingerprint(staged.stagedAbsPath);
-        if (stagedFp.length > 0) {
-          const stagedSet = new Set(stagedFp);
-          let bestScore = 0;
-          let bestIdx = -1;
-          for (let i = 0; i < oldFilesSnapshot.length; i++) {
-            if (matchedOldIndices.has(i)) continue;
-            const old = oldFilesSnapshot[i];
-            if (old.fileType !== 'package' || old.dbpfFingerprint.length === 0) continue;
-            let overlap = 0;
-            for (const key of old.dbpfFingerprint) {
-              if (stagedSet.has(key)) overlap += 1;
-            }
-            const denom = Math.min(stagedFp.length, old.dbpfFingerprint.length);
-            const ratio = denom > 0 ? overlap / denom : 0;
-            if (overlap >= 1 && ratio >= 0.5 && ratio > bestScore) {
-              bestScore = ratio;
-              bestIdx = i;
-            }
-          }
-          if (bestIdx !== -1) {
-            matchedIndex = bestIdx;
-            matchReason = 'dbpf_fingerprint';
-          }
-        }
-      }
-
+    for (const entry of stagedPrepared) {
       let willBeDisabled = false;
       let action: UpdateDiffItem['action'] = 'add';
       let matchedFromRelPath: string | undefined;
+      let matchReason = entry.matchReason;
 
-      if (matchedIndex !== -1) {
-        matchedOldIndices.add(matchedIndex);
-        const old = oldFilesSnapshot[matchedIndex];
+      if (entry.matchedOldIdx !== -1) {
+        const old = oldFilesSnapshot[entry.matchedOldIdx];
         matchedFromRelPath = old.relPath;
         if (old.isDisabled || wholeModDisabled) {
           willBeDisabled = true;
@@ -217,26 +282,91 @@ export class UpdateEngine {
         if (wholeModDisabled) {
           willBeDisabled = true;
           matchReason = 'mod_disabled';
-        } else if (staged.isDisabledInArchive) {
+        } else if (entry.staged.isDisabledInArchive) {
           willBeDisabled = true;
         }
       }
 
-      const finalRelPath = setOffSuffix(targetActiveRelPath, willBeDisabled);
+      const finalRelPath = setOffSuffix(entry.targetActiveRelPath, willBeDisabled);
       items.push({
-        id: crypto.randomUUID(),
+        id: entry.id,
         action,
-        stagedAbsPath: staged.stagedAbsPath,
-        targetActiveRelPath,
+        stagedAbsPath: entry.staged.stagedAbsPath,
+        targetActiveRelPath: entry.targetActiveRelPath,
         finalRelPath,
-        fileType: staged.fileType,
+        fileType: entry.staged.fileType,
         willBeDisabled,
         matchedFromRelPath,
         matchReason,
-        depth,
-        depthWarning,
-        sizeBytes: staged.sizeBytes,
+        depth: entry.depth,
+        depthWarning: entry.depthWarning,
+        sizeBytes: entry.staged.sizeBytes,
       });
+    }
+
+    // Detect mutually exclusive flavor variants inside the SAME archive (2+ incoming .package
+    // files sharing >= 50% DBPF TGI resources, e.g. ExclusiveTraits vs InclusiveTraits)
+    const inArchiveConflicts: InArchiveConflictGroup[] = [];
+    const pkgEntries = stagedPrepared.filter((e) => e.staged.fileType === 'package');
+    if (pkgEntries.length >= 2 && pkgEntries.length <= 60) {
+      const parent = pkgEntries.map((_, i) => i);
+      const findRoot = (i: number): number => {
+        while (parent[i] !== i) {
+          parent[i] = parent[parent[i]];
+          i = parent[i];
+        }
+        return i;
+      };
+      const union = (a: number, b: number) => {
+        const ra = findRoot(a);
+        const rb = findRoot(b);
+        if (ra !== rb) parent[rb] = ra;
+      };
+
+      const fpSets = pkgEntries.map((e) => new Set(getStagedFp(e)));
+      const pairOverlap = new Map<string, number>();
+
+      for (let i = 0; i < pkgEntries.length; i++) {
+        if (fpSets[i].size === 0) continue;
+        for (let j = i + 1; j < pkgEntries.length; j++) {
+          if (fpSets[j].size === 0) continue;
+          let overlap = 0;
+          const [smaller, larger] =
+            fpSets[i].size <= fpSets[j].size ? [fpSets[i], fpSets[j]] : [fpSets[j], fpSets[i]];
+          for (const key of smaller) {
+            if (larger.has(key)) overlap += 1;
+          }
+          const ratio = smaller.size > 0 ? overlap / smaller.size : 0;
+          if (overlap >= 1 && ratio >= 0.5) {
+            union(i, j);
+            pairOverlap.set(`${i}:${j}`, overlap);
+          }
+        }
+      }
+
+      const groups = new Map<number, number[]>();
+      for (let i = 0; i < pkgEntries.length; i++) {
+        const r = findRoot(i);
+        const arr = groups.get(r) ?? [];
+        arr.push(i);
+        groups.set(r, arr);
+      }
+
+      for (const indices of groups.values()) {
+        if (indices.length < 2) continue;
+        let maxShared = 0;
+        for (let a = 0; a < indices.length; a++) {
+          for (let b = a + 1; b < indices.length; b++) {
+            const ov = pairOverlap.get(`${indices[a]}:${indices[b]}`) ?? 0;
+            if (ov > maxShared) maxShared = ov;
+          }
+        }
+        inArchiveConflicts.push({
+          itemIds: indices.map((i) => pkgEntries[i].id),
+          fileNames: indices.map((i) => pkgEntries[i].staged.fileName),
+          sharedResourceCount: maxShared,
+        });
+      }
     }
 
     // Any old file belonging to this tracked mod not matched by an incoming file will be cleanly removed
@@ -269,10 +399,7 @@ export class UpdateEngine {
       previewId,
       trackedModId: trackedMod?.id ?? null,
       modName: trackedMod?.name ?? archiveNaming.cleanTitle,
-      author:
-        trackedMod?.author ??
-        archiveNaming.bracketAuthor ??
-        (targetRelDir.split('/')[0] || ''),
+      author: trackedMod?.author ?? archiveNaming.bracketAuthor ?? '',
       targetRelDir,
       ownershipMode,
       archivePath,
@@ -281,6 +408,8 @@ export class UpdateEngine {
       detectedVersion,
       flattenedFrom: extracted.flattenedFrom,
       items,
+      readmeFiles: extracted.readmeFiles.length > 0 ? extracted.readmeFiles : undefined,
+      inArchiveConflicts: inArchiveConflicts.length > 0 ? inArchiveConflicts : undefined,
       warnings,
       summary,
     };
@@ -378,6 +507,39 @@ export class UpdateEngine {
         });
       }
 
+      // 1b. Back up and remove any extra existing folder files explicitly marked for cleanup by the user
+      const resolvedModsRoot = path.resolve(modsDir);
+      for (const rawExtraRel of input.extraRemoveRelPaths ?? []) {
+        const extraRel = toPosixRelPath(rawExtraRel);
+        if (!extraRel) continue;
+        const extraAbs = path.resolve(resolvedModsRoot, extraRel);
+        if (!extraAbs.startsWith(resolvedModsRoot + path.sep)) continue;
+        if (!fs.existsSync(extraAbs) || !fs.statSync(extraAbs).isFile()) continue;
+        if (!backedUpFiles.some((b) => b.originalRelPath.toLowerCase() === extraRel.toLowerCase())) {
+          const backupAbs = path.join(backupFilesRoot, extraRel);
+          fs.mkdirSync(path.dirname(backupAbs), { recursive: true });
+          fs.copyFileSync(extraAbs, backupAbs);
+          backedUpFiles.push({
+            originalRelPath: extraRel,
+            backupRelPath: extraRel,
+          });
+        }
+        const stat = fs.statSync(extraAbs);
+        fs.unlinkSync(extraAbs);
+        finalItems.push({
+          id: crypto.randomUUID(),
+          action: 'remove',
+          targetActiveRelPath: stripOffSuffix(extraRel),
+          finalRelPath: extraRel,
+          fileType: extraRel.toLowerCase().includes('.ts4script') ? 'ts4script' : 'package',
+          willBeDisabled: /OFF$/i.test(extraRel),
+          matchedFromRelPath: extraRel,
+          depth: computeSubfolderDepth(extraRel),
+          depthWarning: false,
+          sizeBytes: stat.size,
+        });
+      }
+
       // 2. Copy incoming files with disabled states preserved / applied
       for (const item of preview.items) {
         if (item.action === 'remove') {
@@ -387,9 +549,6 @@ export class UpdateEngine {
           continue;
         }
         if (excluded.has(item.id) || !item.stagedAbsPath) continue;
-
-        const willBeDisabled =
-          overrides[item.id] !== undefined ? overrides[item.id] : item.willBeDisabled;
 
         let activeRelPath = item.targetActiveRelPath;
         if (dirChanged) {
@@ -403,8 +562,35 @@ export class UpdateEngine {
           );
         }
 
+        // Preserve existing on-disk *OFF disabled state even when replacing an untracked file
+        const existingOffAtDest = fs.existsSync(
+          path.join(modsDir, setOffSuffix(activeRelPath, true))
+        );
+        const willBeDisabled =
+          overrides[item.id] !== undefined
+            ? overrides[item.id]
+            : item.action === 'add' && existingOffAtDest
+              ? true
+              : item.willBeDisabled;
+
         const finalRelPath = setOffSuffix(activeRelPath, willBeDisabled);
         const destAbs = path.join(modsDir, finalRelPath);
+
+        // Back up any pre-existing untracked file already sitting at destAbs before overwriting
+        let replacedExistingOnDisk = false;
+        if (
+          fs.existsSync(destAbs) &&
+          !backedUpFiles.some((b) => b.originalRelPath.toLowerCase() === finalRelPath.toLowerCase())
+        ) {
+          const backupAbs = path.join(backupFilesRoot, finalRelPath);
+          fs.mkdirSync(path.dirname(backupAbs), { recursive: true });
+          fs.copyFileSync(destAbs, backupAbs);
+          backedUpFiles.push({
+            originalRelPath: finalRelPath,
+            backupRelPath: finalRelPath,
+          });
+          replacedExistingOnDisk = true;
+        }
 
         // Also remove any pre-existing opposite-state file at the exact same destination to avoid duplicates
         const oppositeRel = setOffSuffix(activeRelPath, !willBeDisabled);
@@ -421,6 +607,7 @@ export class UpdateEngine {
             originalRelPath: oppositeRel,
             backupRelPath: oppositeRel,
           });
+          replacedExistingOnDisk = true;
         }
 
         fs.mkdirSync(path.dirname(destAbs), { recursive: true });
@@ -433,7 +620,7 @@ export class UpdateEngine {
           finalRelPath,
           willBeDisabled,
           action:
-            item.action === 'add'
+            item.action === 'add' && !replacedExistingOnDisk
               ? 'add'
               : willBeDisabled
                 ? 'keep_disabled'

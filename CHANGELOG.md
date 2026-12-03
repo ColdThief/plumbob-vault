@@ -8,6 +8,40 @@ Versioning convention:
 
 ---
 
+## [0.7.3] - 2026-12-02
+
+### Added
+- **Automatic Pre-Upgrade SQLite Database Backups (`db.ts`):**
+  - Automatically copies `plumbob-vault.sqlite` into `db-backups/plumbob-vault-v<old>-to-v<new>-<timestamp>.sqlite` before running schema migrations whenever the Plumbob Vault version changes, keeping the 5 most recent backups automatically.
+- **Creator ReadMe & Instruction Viewer in Update Preview (`archive.ts`, `updater.ts`, `UpdatePreviewModal.tsx`, `main.ts`):**
+  - Extracts creator ReadMe / instruction files (`.txt`, `.md`, `.pdf`, `.rtf`, `.docx`) from downloaded archives without installing them into `Mods/`.
+  - Urgent instruction files (e.g. `ONLY_ONE_Package_PLEASEREAD.txt`) auto-expand in a prominent reference panel inside **Update Preview**, routine notes stay collapsed, and any file (including `.pdf`/`.rtf`) can be opened externally from staging with one click.
+- **In-Archive Mutually Exclusive Flavor Conflict Detection & 1-Click Variant Switcher (`updater.ts`, `UpdatePreviewModal.tsx`):**
+  - Detects when multiple `.package` files inside the same downloaded archive override the same Sims 4 DBPF resources (such as mutually exclusive flavor variants like `ExclusiveTraits` vs. `InclusiveTraits`).
+  - Highlights conflicting variants with a warning banner and 1-click **`Keep only <variant> ON`** buttons that set sibling flavors to `.packageOFF` so Plumbob Vault automatically remembers your preferred variant on future updates.
+- **Collapsible Destination Folder Inspector & Optional Leftover Cleanup (`UpdatePreviewModal.tsx`, `updater.ts`):**
+  - Shows a collapsible **`Other Existing Files in Mods/<folder>/`** drawer inside **Update Preview** with inline search, surfacing possibly-related untracked leftovers at the top while clearly labeling files tracked by sibling mods so shared creator folders stay safe.
+  - Supports marking leftover files for rollback-safe removal (backed up into `.plumbob-vault-backup/` and restored cleanly via **1-Click Rollback**).
+- **Rendered Markdown Release Notes in App Update Modal (`AppUpdateModal.tsx`):**
+  - Renders Gitea release notes with clean headings, nested bullet lists, **bold** callouts, `inline code` pills, clickable external links, and preserves lowercase `v0.7.x` version casing in the header.
+
+### Fixed
+- **Live Replace / Keep Disabled (`*OFF`) Detection for Existing Untracked Files & Auto-Folder Matching (`UpdatePreviewModal.tsx`, `updater.ts`):**
+  - New-mod archive installs automatically detect if incoming filenames already exist in a `Mods/` subfolder (e.g. an existing creator folder) and default to safe **Shared Folder (Manifest)** mode.
+  - Dynamically flags matching untracked files on disk as **`Replace`** or **`Kept OFF`** (including when switching target folders), preserves existing `.packageOFF` / `.ts4scriptOFF` disabled states, and creates rollback backups before overwriting any untracked file.
+- **Global Multi-Pass DBPF Matcher with Filename Token Tie-Breaking (`updater.ts`):**
+  - Upgraded the update matcher to run global Pass 1 (exact path) → Pass 2 (canonical filename) → Pass 3 (global DBPF TGI resource overlap + revision-normalized filename token similarity tie-breaker) so alphabetically earlier flavor variants (like `ExclusiveTraits`) can no longer steal the match from a closer-named installed variant (like `InclusiveTraits` → `InclusiveTraits2`).
+- **Hardware Mouse Buttons 4 & 5 Inside Embedded In-App Browser (`webview-preload.ts`, `main.ts`, `BrowserPane.tsx`, `build-electron.mjs`, `electron-builder.yml`):**
+  - Added a locked-down guest `<webview>` preload (exposing zero Node/Electron APIs to web pages) that captures hardware Mouse4 (Back) and Mouse5 (Forward) clicks directly inside the browser viewport on Windows/macOS/Linux.
+- **CurseForge & LoversLab Back-Button Re-Download Loop (`normalize.ts`, `main.ts`, `BrowserPane.tsx`):**
+  - Routed In-App Browser Back/Forward navigation (toolbar buttons and Mouse4/Mouse5) through a smart history navigator that skips transient download countdown/action entries (`/download/<fileId>`, `curseforge://`, `?do=download`) and suppresses phantom protocol re-triggers during Back/Forward transitions.
+- **CurseForge `/files` & `/download` Metadata Cleanup (`adapters.ts`, `normalize.ts`, `updater.ts`, `UpdatePreviewModal.tsx`):**
+  - Strips `/download/<id>` and `/files/<id>` subpaths from saved CurseForge Source URLs, ignores placeholder headings like `"Downloading..."`, extracts the CurseForge `UPLOADER` creator cleanly, and stops prefilling the archive filename stem as `Author`.
+- **Date-Versioned Mods Stuck on "Update Available" After Fresh Download (`normalize.ts`, `UpdatePreviewModal.tsx`):**
+  - Treats date-only remote versions (e.g. a Patreon post edited on Jul 21 without renaming an older Mar 21 zip) as **Up to Date** when the mod's on-disk files are strictly newer than the remote upload date, and defaults **Version Label** to the newer remote date when applying updates.
+
+---
+
 ## [0.7.2] - 2026-11-30
 
 ### Added

@@ -86,10 +86,16 @@ const api: ElectronAPI = {
   ) => ipcRenderer.invoke('updates:prepare-preview', archivePath, trackedModId, targetRelDir),
   applyUpdate: (input: ApplyUpdateInput) => ipcRenderer.invoke('updates:apply', input),
   discardPreview: (previewId: string) => ipcRenderer.invoke('updates:discard-preview', previewId),
+  openStagedFile: (stagedAbsPath: string) =>
+    ipcRenderer.invoke('updates:open-staged-file', stagedAbsPath),
   listUpdateHistory: () => ipcRenderer.invoke('updates:history'),
   rollbackUpdate: (historyId: number) => ipcRenderer.invoke('updates:rollback', historyId),
 
   // Browser session & downloads
+  getWebviewPreloadUrl: () => ipcRenderer.invoke('browser:get-webview-preload-url'),
+  browserGoBack: (webContentsId: number) => ipcRenderer.invoke('browser:go-back', webContentsId),
+  browserGoForward: (webContentsId: number) =>
+    ipcRenderer.invoke('browser:go-forward', webContentsId),
   setActiveBrowserMod: (trackedModId: number | null) =>
     ipcRenderer.invoke('browser:set-active-mod', trackedModId),
   inspectBrowserPage: (webContentsId: number) =>

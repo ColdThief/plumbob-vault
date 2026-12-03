@@ -56,6 +56,128 @@ function formatReleaseDate(iso: string | null): string | null {
   return d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
 }
 
+const INLINE_MD_TOKEN_RE = /(`[^`\n]+`|\*\*[^*\n]+\*\*|\[[^\]\n]+\]\(https?:\/\/[^\s)]+\))/g;
+
+function renderInlineMarkdown(text: string, keyPrefix: string): React.ReactNode[] {
+  const parts: React.ReactNode[] = [];
+  let lastIndex = 0;
+  let tokenIdx = 0;
+  INLINE_MD_TOKEN_RE.lastIndex = 0;
+
+  let match: RegExpExecArray | null;
+  while ((match = INLINE_MD_TOKEN_RE.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      parts.push(text.slice(lastIndex, match.index));
+    }
+    const token = match[0];
+    const key = `${keyPrefix}-t${tokenIdx++}`;
+    if (token.startsWith('`') && token.endsWith('`')) {
+      parts.push(
+        <code
+          key={key}
+          className="px-1 py-0.5 rounded bg-slate-800/90 border border-slate-700/70 text-emerald-200 font-mono text-[10px]"
+        >
+          {token.slice(1, -1)}
+        </code>
+      );
+    } else if (token.startsWith('**') && token.endsWith('**')) {
+      parts.push(
+        <strong key={key} className="font-semibold text-slate-100">
+          {token.slice(2, -2)}
+        </strong>
+      );
+    } else if (token.startsWith('[')) {
+      const linkMatch = /^\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)$/.exec(token);
+      if (linkMatch) {
+        const [, label, href] = linkMatch;
+        parts.push(
+          <button
+            key={key}
+            type="button"
+            onClick={() => void window.api.openExternalUrl(href)}
+            className="text-sky-400 hover:text-sky-300 underline underline-offset-2 cursor-pointer"
+          >
+            {label}
+          </button>
+        );
+      } else {
+        parts.push(token);
+      }
+    } else {
+      parts.push(token);
+    }
+    lastIndex = match.index + token.length;
+  }
+
+  if (lastIndex < text.length) {
+    parts.push(text.slice(lastIndex));
+  }
+  return parts;
+}
+
+function renderReleaseNotesMarkdown(rawNotes: string): React.ReactNode {
+  const lines = rawNotes.replace(/\r\n/g, '\n').split('\n');
+  const nodes: React.ReactNode[] = [];
+
+  for (let i = 0; i < lines.length; i++) {
+    const rawLine = lines[i];
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+
+    if (/^(?:-{3,}|\*{3,}|_{3,})$/.test(trimmed)) {
+      nodes.push(<hr key={`hr-${i}`} className="border-slate-800 my-1.5" />);
+      continue;
+    }
+
+    const headingMatch = /^(#{1,4})\s+(.+)$/.exec(trimmed);
+    if (headingMatch) {
+      const level = headingMatch[1].length;
+      nodes.push(
+        <div
+          key={`h-${i}`}
+          className={`font-semibold ${
+            level <= 2
+              ? 'text-xs text-slate-100 pt-1.5 first:pt-0'
+              : 'text-[11px] text-emerald-300 pt-1.5 first:pt-0'
+          }`}
+        >
+          {renderInlineMarkdown(headingMatch[2], `h-${i}`)}
+        </div>
+      );
+      continue;
+    }
+
+    const bulletMatch = /^(\s*)[-*+]\s+(.+)$/.exec(rawLine);
+    if (bulletMatch) {
+      const indentSpaces = bulletMatch[1].replace(/\t/g, '  ').length;
+      const depth = Math.min(2, Math.floor(indentSpaces / 2));
+      const indentClass = depth === 0 ? '' : depth === 1 ? 'pl-4' : 'pl-8';
+      nodes.push(
+        <div
+          key={`b-${i}`}
+          className={`flex items-start gap-2 text-[11px] leading-relaxed text-slate-300 ${indentClass}`}
+        >
+          <span
+            className={`mt-1.5 shrink-0 rounded-full ${
+              depth === 0 ? 'w-1.5 h-1.5 bg-emerald-400/80' : 'w-1 h-1 bg-slate-500'
+            }`}
+          />
+          <span className="min-w-0 flex-1">{renderInlineMarkdown(bulletMatch[2], `b-${i}`)}</span>
+        </div>
+      );
+      continue;
+    }
+
+    nodes.push(
+      <p key={`p-${i}`} className="text-[11px] leading-relaxed text-slate-300">
+        {renderInlineMarkdown(trimmed, `p-${i}`)}
+      </p>
+    );
+  }
+
+  return nodes;
+}
+
 export const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
   update,
   onSkipVersion,
@@ -185,8 +307,8 @@ export const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
           {/* Release Notes */}
           <div className="space-y-1.5">
             <div className="flex items-center justify-between">
-              <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                What&apos;s New in {update.releaseName || `v${update.latestVersion}`}
+              <span className="text-[11px] font-semibold tracking-wide text-slate-300">
+                What&apos;s New in {update.releaseName || `Plumbob Vault v${update.latestVersion}`}
               </span>
               {update.releaseUrl && (
                 <button
@@ -199,8 +321,14 @@ export const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
                 </button>
               )}
             </div>
-            <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3.5 max-h-52 overflow-y-auto space-y-1.5 text-[11px] leading-relaxed text-slate-300 whitespace-pre-wrap font-sans">
-              {update.releaseNotes || 'No release notes provided for this version.'}
+            <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3.5 max-h-56 overflow-y-auto space-y-1.5 font-sans">
+              {update.releaseNotes?.trim() ? (
+                renderReleaseNotesMarkdown(update.releaseNotes)
+              ) : (
+                <p className="text-[11px] text-slate-400">
+                  No release notes provided for this version.
+                </p>
+              )}
             </div>
           </div>
 

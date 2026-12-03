@@ -104,38 +104,40 @@ export const BrowserPane: React.FC<BrowserPaneProps> = ({
   const lastAutoInspectedNonceRef = useRef<number>(-1);
   const lastMouseNavAtRef = useRef<number>(0);
 
+  const smartGo = (dir: 'back' | 'forward', dedupe = false) => {
+    const now = Date.now();
+    if (dedupe && now - lastMouseNavAtRef.current < 180) return;
+    const wv = webviewRef.current;
+    if (!wv) return;
+    try {
+      if (dir === 'back' && !wv.canGoBack()) return;
+      if (dir === 'forward' && !wv.canGoForward()) return;
+      if (dedupe) lastMouseNavAtRef.current = now;
+      const wcId = wv.getWebContentsId();
+      if (dir === 'back') {
+        void window.api.browserGoBack(wcId).catch(() => wv.goBack());
+      } else {
+        void window.api.browserGoForward(wcId).catch(() => wv.goForward());
+      }
+    } catch {
+      // ignore if webview not yet ready
+    }
+  };
+
   // Handle mouse Back/Forward thumb buttons (Windows WM_APPCOMMAND + mouseup button 3/4 + macOS swipe)
   useEffect(() => {
     if (!visible) return;
-    const triggerNav = (dir: 'back' | 'forward') => {
-      const now = Date.now();
-      if (now - lastMouseNavAtRef.current < 160) return;
-      const wv = webviewRef.current;
-      if (!wv) return;
-      try {
-        if (dir === 'back' && wv.canGoBack()) {
-          lastMouseNavAtRef.current = now;
-          wv.goBack();
-        } else if (dir === 'forward' && wv.canGoForward()) {
-          lastMouseNavAtRef.current = now;
-          wv.goForward();
-        }
-      } catch {
-        // ignore if webview not yet ready
-      }
-    };
-
     const unsubIpc = window.api.onBrowserNavCommand((dir) => {
-      triggerNav(dir);
+      smartGo(dir, true);
     });
 
     const onMouseUp = (e: MouseEvent) => {
       if (e.button === 3) {
         e.preventDefault();
-        triggerNav('back');
+        smartGo('back', true);
       } else if (e.button === 4) {
         e.preventDefault();
-        triggerNav('forward');
+        smartGo('forward', true);
       }
     };
 
@@ -306,16 +308,16 @@ export const BrowserPane: React.FC<BrowserPaneProps> = ({
             <button
               type="button"
               disabled={!canGoBack}
-              onClick={() => webviewRef.current?.goBack()}
+              onClick={() => smartGo('back', false)}
               className="p-1.5 rounded-md bg-slate-800 hover:bg-slate-700 disabled:opacity-35 disabled:cursor-not-allowed text-slate-300 cursor-pointer"
-              title="Back"
+              title="Back (skips auto-download redirects)"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
             </button>
             <button
               type="button"
               disabled={!canGoForward}
-              onClick={() => webviewRef.current?.goForward()}
+              onClick={() => smartGo('forward', false)}
               className="p-1.5 rounded-md bg-slate-800 hover:bg-slate-700 disabled:opacity-35 disabled:cursor-not-allowed text-slate-300 cursor-pointer"
               title="Forward"
             >

@@ -526,7 +526,8 @@ export function findMatchingExistingAuthorFolder(
 
 /**
  * Strip transient download-action query parameters (such as LoversLab's ?do=download&csrfKey=...)
- * and hash fragments so a mod's saved Source URL always points to its clean canonical mod page.
+ * and CurseForge transient subpaths (/download/<fileId>, /files/<fileId>) so a mod's saved
+ * Source URL always points to its clean canonical mod page.
  */
 export function normalizeModSourceUrl(rawUrl: string): string {
   const trimmed = rawUrl.trim();
@@ -534,6 +535,23 @@ export function normalizeModSourceUrl(rawUrl: string): string {
   try {
     const parsed = new URL(trimmed);
     parsed.hash = '';
+    const host = parsed.hostname.toLowerCase();
+    if (host === 'curseforge.com' || host.endsWith('.curseforge.com')) {
+      const parts = parsed.pathname.split('/').filter(Boolean);
+      const simsIdx = parts.findIndex((p) => p.toLowerCase() === 'sims4');
+      if (
+        simsIdx !== -1 &&
+        parts[simsIdx + 1] &&
+        parts[simsIdx + 2] &&
+        parts[simsIdx + 1].toLowerCase() !== 'search' &&
+        parts[simsIdx + 1].toLowerCase() !== 'download'
+      ) {
+        const sub = parts[simsIdx + 3]?.toLowerCase();
+        if (sub === 'download' || sub === 'files') {
+          parsed.pathname = `/${parts.slice(0, simsIdx + 3).join('/')}`;
+        }
+      }
+    }
     const transientParams = ['do', 'csrfKey', 'r', 'confirm', 'download', 'tab'];
     for (const key of transientParams) {
       parsed.searchParams.delete(key);
@@ -542,6 +560,55 @@ export function normalizeModSourceUrl(rawUrl: string): string {
   } catch {
     return trimmed;
   }
+}
+
+/**
+ * Identify transient auto-download / bounce URLs (such as CurseForge's `/download/<fileId>`
+ * countdown page or LoversLab's `?do=download`) that should be skipped when navigating Back
+ * or Forward in the In-App Browser so Back never loops and re-triggers the same download.
+ */
+export function isTransientDownloadPageUrl(rawUrl: string | null | undefined): boolean {
+  const s = (rawUrl || '').trim();
+  if (!s) return false;
+  if (/^(?:curseforge|cf):\/\//i.test(s)) return true;
+  try {
+    const parsed = new URL(s);
+    const host = parsed.hostname.toLowerCase();
+    if (host === 'curseforge.com' || host.endsWith('.curseforge.com')) {
+      if (/\/download(?:\/\d+)?\/?$/i.test(parsed.pathname)) return true;
+    }
+    if (host === 'loverslab.com' || host.endsWith('.loverslab.com')) {
+      if (parsed.searchParams.get('do')?.toLowerCase() === 'download') return true;
+    }
+  } catch {
+    // ignore invalid URLs
+  }
+  return false;
+}
+
+/**
+ * Compute the best target history index when stepping Back or Forward in the In-App Browser,
+ * automatically jumping past transient auto-download pages (CurseForge `/download/<id>`,
+ * LoversLab `?do=download`, etc.) to prevent re-download loops.
+ */
+export function findSmartHistoryTargetIndex(
+  entries: Array<{ url: string }>,
+  activeIndex: number,
+  direction: 'back' | 'forward'
+): number | null {
+  if (!entries.length || activeIndex < 0 || activeIndex >= entries.length) return null;
+  const step = direction === 'back' ? -1 : 1;
+  let candidate = activeIndex + step;
+  if (candidate < 0 || candidate >= entries.length) return null;
+
+  const fallback = candidate;
+  while (candidate >= 0 && candidate < entries.length) {
+    if (!isTransientDownloadPageUrl(entries[candidate].url)) {
+      return candidate;
+    }
+    candidate += step;
+  }
+  return fallback;
 }
 
 /**
@@ -738,8 +805,23 @@ export function evaluateModUpdate(input: {
   if (installed && remote) {
     const versionIndicatesUpdate = isVersionDifferent(installed, remote);
     if (versionIndicatesUpdate) {
-      // Guard against non-date string format mismatch when on-disk date clearly matches/exceeds upload date?
-      // Only if versions are genuinely comparable (semver/date) or string-different we trust explicit version.
+      // If the remote "version" is purely a date (e.g. a Patreon master post edited on 2026-07-21
+      // while the zip filename still says 03_21_2026) and the user's files on disk are ALREADY
+      // strictly newer than that remote date, do not falsely flag an update!
+      const remoteIsDateOnly = parseDateVersionToIso(remote) !== null;
+      if (
+        remoteIsDateOnly &&
+        remoteDateMs !== null &&
+        localMs !== null &&
+        localMs > remoteDateMs + ONE_DAY_MS
+      ) {
+        return {
+          status: 'up_to_date',
+          hasUpdate: false,
+          reason: 'up_to_date_date',
+          remoteDateMs,
+        };
+      }
       return {
         status: 'update_available',
         hasUpdate: true,

@@ -5,7 +5,7 @@ import AdmZip from 'adm-zip';
 import { path7za } from '7zip-bin';
 import { createExtractorFromData } from 'node-unrar-js';
 import { parseModFileName, toPosixRelPath } from '../shared/normalize';
-import type { ModFileType } from '../shared/types';
+import type { ArchiveReadmeFile, ModFileType } from '../shared/types';
 
 export interface StagedModFile {
   stagedAbsPath: string;
@@ -21,10 +21,16 @@ export interface ExtractedArchiveResult {
   stagingDir: string;
   flattenedFrom: string | null;
   files: StagedModFile[];
+  readmeFiles: ArchiveReadmeFile[];
   skippedNonModCount: number;
 }
 
-const IGNORED_ENTRIES = new Set(['__MACOSX', '.DS_Store', 'Thumbs.db']);
+const IGNORED_ENTRIES = new Set(['__MACOSX', '.DS_Store', 'Thumbs.db', 'desktop.ini']);
+const TEXT_README_EXTS = new Set(['.txt', '.md']);
+const DOC_README_EXTS = new Set(['.pdf', '.rtf', '.docx']);
+const URGENT_README_NAME_RE =
+  /(?:read[\s_-]?me|please[\s_-]?read|only[\s_-]?one|\bonly\b|important|warning|choose|pick|conflict|instruction|how[\s_-]?to|attention|notice|must[\s_-]?read)/i;
+const MAX_README_TEXT_BYTES = 16 * 1024;
 
 let unrarWasmCache: ArrayBuffer | null = null;
 
@@ -140,8 +146,9 @@ export async function extractModArchive(
     );
   }
 
-  // Collect all extracted files
+  // Collect all extracted files (and creator ReadMe / instruction files without installing them into Mods/)
   const allFoundModFiles: Array<{ absPath: string; relPath: string }> = [];
+  const readmeFiles: ArchiveReadmeFile[] = [];
   let skippedNonModCount = 0;
 
   function walk(dir: string, relDir: string): void {
@@ -157,12 +164,49 @@ export async function extractModArchive(
           allFoundModFiles.push({ absPath: abs, relPath: toPosixRelPath(rel) });
         } else {
           skippedNonModCount += 1;
+          const fileExt = path.extname(entry.name).toLowerCase();
+          if (TEXT_README_EXTS.has(fileExt) || DOC_README_EXTS.has(fileExt)) {
+            try {
+              const stat = fs.statSync(abs);
+              const isText = TEXT_README_EXTS.has(fileExt);
+              let content: string | null = null;
+              let truncated = false;
+              if (isText && stat.size > 0 && stat.size <= 512 * 1024) {
+                const rawBuf = fs.readFileSync(abs);
+                truncated = rawBuf.length > MAX_README_TEXT_BYTES;
+                const slice = truncated ? rawBuf.subarray(0, MAX_README_TEXT_BYTES) : rawBuf;
+                content = slice
+                  .toString('utf8')
+                  .replace(/^\uFEFF/, '')
+                  .replace(/\r\n/g, '\n')
+                  .trim();
+              }
+              if (content || !isText) {
+                readmeFiles.push({
+                  fileName: entry.name,
+                  relPath: toPosixRelPath(rel),
+                  stagedAbsPath: abs,
+                  content,
+                  truncated,
+                  isUrgent: URGENT_README_NAME_RE.test(entry.name),
+                  sizeBytes: stat.size,
+                });
+              }
+            } catch {
+              // ignore unreadable text attachment
+            }
+          }
         }
       }
     }
   }
 
   walk(rawExtractDir, '');
+
+  readmeFiles.sort((a, b) => {
+    if (a.isUrgent !== b.isUrgent) return a.isUrgent ? -1 : 1;
+    return a.fileName.localeCompare(b.fileName, undefined, { sensitivity: 'base' });
+  });
 
   // Smart-flatten redundant common wrapper directories (e.g. "WickedWhimsMod_v185k/...")
   let flattenedFrom: string | null = null;
@@ -214,6 +258,7 @@ export async function extractModArchive(
     stagingDir,
     flattenedFrom,
     files,
+    readmeFiles,
     skippedNonModCount,
   };
 }

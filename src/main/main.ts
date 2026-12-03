@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import {
   app,
   BrowserWindow,
@@ -75,6 +76,7 @@ import {
   canonicalSourceUrlKey,
   detectSourceSite,
   doesPageMetaMatchArchive,
+  findSmartHistoryTargetIndex,
   normalizeModSourceUrl,
   parseModFileName,
   pickBestTrackedModForDownload,
@@ -91,6 +93,47 @@ let thumbnails: ThumbnailService;
 let adBlocker: BrowserAdBlocker;
 let activeBrowserTrackedModId: number | null = null;
 let adBlockEmitTimer: NodeJS.Timeout | null = null;
+const recentHistoryNavAtByWc = new Map<number, number>();
+const lastGuestMouseNavAtByWc = new Map<number, number>();
+
+function resolveWebviewPreloadPath(): string | null {
+  const toUnpacked = (p: string) => p.replace(/app\.asar([\\/])/i, 'app.asar.unpacked$1');
+  const rawCandidates = [
+    path.join(__dirname, 'webview-preload.cjs'),
+    path.join(process.cwd(), 'dist-electron', 'webview-preload.cjs'),
+  ];
+  for (const c of rawCandidates.flatMap((x) => [toUnpacked(x), x])) {
+    if (fs.existsSync(c)) return c;
+  }
+  return null;
+}
+
+/**
+ * Smart Back/Forward navigation for the In-App Browser <webview>:
+ * Automatically skips transient auto-download pages (CurseForge `/download/<id>`,
+ * LoversLab `?do=download`, `curseforge://`) so clicking Back never loops & re-downloads.
+ */
+function smartNavigateWebContents(
+  wc: Electron.WebContents | null | undefined,
+  direction: 'back' | 'forward',
+  dedupeWindowMs = 0
+): boolean {
+  if (!wc || wc.isDestroyed()) return false;
+  const now = Date.now();
+  if (dedupeWindowMs > 0) {
+    const prev = lastGuestMouseNavAtByWc.get(wc.id) ?? 0;
+    if (now - prev < dedupeWindowMs) return false;
+  }
+  const nav = wc.navigationHistory;
+  const entries = nav.getAllEntries();
+  const activeIndex = nav.getActiveIndex();
+  const targetIdx = findSmartHistoryTargetIndex(entries, activeIndex, direction);
+  if (targetIdx === null) return false;
+  lastGuestMouseNavAtByWc.set(wc.id, now);
+  recentHistoryNavAtByWc.set(wc.id, now);
+  nav.goToIndex(targetIdx);
+  return true;
+}
 
 function requireModsDir(): string {
   const modsDir = db.getSettings().modsDir;
@@ -309,6 +352,11 @@ function setupBrowserSession(): void {
   ): boolean => {
     const parsed = parseCurseForgeInstallUrl(rawUrl);
     if (!parsed) return false;
+
+    // Ignore phantom curseforge:// protocol triggers fired automatically during Back/Forward navigation
+    if (wc && Date.now() - (recentHistoryNavAtByWc.get(wc.id) ?? 0) < 2200) {
+      return true;
+    }
 
     const dedupeKey = `${parsed.addonId}:${parsed.fileId ?? 'latest'}`;
     const nowMs = Date.now();
@@ -715,6 +763,14 @@ function registerIpcHandlers(): void {
     updater.discardPreview(previewId)
   );
 
+  ipcMain.handle('updates:open-staged-file', async (_e, stagedAbsPath: string) => {
+    const stagingRoot = path.resolve(path.join(os.tmpdir(), 'plumbob-vault-staging'));
+    const resolved = path.resolve(stagedAbsPath || '');
+    if (resolved.startsWith(stagingRoot + path.sep) && fs.existsSync(resolved)) {
+      await shell.openPath(resolved);
+    }
+  });
+
   ipcMain.handle('updates:history', () => db.listUpdateHistory());
 
   ipcMain.handle('updates:rollback', (_e, historyId: number) =>
@@ -722,6 +778,26 @@ function registerIpcHandlers(): void {
   );
 
   // -------------------- In-App Browser Controls --------------------
+  ipcMain.handle('browser:get-webview-preload-url', () => {
+    const p = resolveWebviewPreloadPath();
+    return p ? pathToFileURL(p).href : null;
+  });
+
+  ipcMain.handle('browser:go-back', (_e, webContentsId: number) => {
+    const wc = webContents.fromId(webContentsId);
+    return smartNavigateWebContents(wc, 'back');
+  });
+
+  ipcMain.handle('browser:go-forward', (_e, webContentsId: number) => {
+    const wc = webContents.fromId(webContentsId);
+    return smartNavigateWebContents(wc, 'forward');
+  });
+
+  ipcMain.on('browser:guest-nav', (event, direction: 'back' | 'forward') => {
+    if (direction !== 'back' && direction !== 'forward') return;
+    smartNavigateWebContents(event.sender, direction, 180);
+  });
+
   ipcMain.handle('browser:set-active-mod', (_e, trackedModId: number | null) => {
     activeBrowserTrackedModId = trackedModId;
   });
@@ -953,6 +1029,17 @@ function createWindow(): void {
   });
 
   mainWindow.setMenuBarVisibility(false);
+
+  // Automatically inject the locked-down guest preload into the In-App Browser <webview>
+  // so Mouse4 / Mouse5 thumb buttons work reliably inside the webview viewport on Windows/macOS.
+  mainWindow.webContents.on('will-attach-webview', (_event, webPreferences) => {
+    const preloadPath = resolveWebviewPreloadPath();
+    if (preloadPath) {
+      webPreferences.preload = preloadPath;
+    }
+    webPreferences.nodeIntegration = false;
+    webPreferences.contextIsolation = true;
+  });
 
   // Route hardware mouse Back/Forward thumb buttons (Windows WM_APPCOMMAND)
   // and macOS trackpad horizontal swipes to the In-App Browser

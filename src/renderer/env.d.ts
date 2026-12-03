@@ -11,6 +11,7 @@ declare global {
         React.HTMLAttributes<HTMLElement> & {
           src?: string;
           partition?: string;
+          preload?: string;
           allowpopups?: boolean;
           useragent?: string;
         },

@@ -109,6 +109,22 @@ export interface UpdateDiffItem {
   sizeBytes: number;
 }
 
+export interface ArchiveReadmeFile {
+  fileName: string;
+  relPath: string;
+  stagedAbsPath: string;
+  content: string | null;
+  truncated: boolean;
+  isUrgent: boolean;
+  sizeBytes: number;
+}
+
+export interface InArchiveConflictGroup {
+  itemIds: string[];
+  fileNames: string[];
+  sharedResourceCount: number;
+}
+
 export interface UpdatePreview {
   previewId: string;
   trackedModId: number | null;
@@ -122,6 +138,8 @@ export interface UpdatePreview {
   detectedVersion: string | null;
   flattenedFrom: string | null;
   items: UpdateDiffItem[];
+  readmeFiles?: ArchiveReadmeFile[];
+  inArchiveConflicts?: InArchiveConflictGroup[];
   warnings: string[];
   summary: UpdateDiffSummary;
 }
@@ -140,6 +158,8 @@ export interface ApplyUpdateInput {
   disabledOverrides?: Record<string, boolean>;
   /** Optional list of UpdateDiffItem.id to skip installing */
   excludedIds?: string[];
+  /** Optional extra existing files in the target folder explicitly marked for rollback-safe removal */
+  extraRemoveRelPaths?: string[];
 }
 
 export interface UpdateHistoryRecord {
@@ -631,10 +651,14 @@ export interface ElectronAPI {
     trackedMod: TrackedModRecord;
   }>;
   discardPreview: (previewId: string) => Promise<void>;
+  openStagedFile: (stagedAbsPath: string) => Promise<void>;
   listUpdateHistory: () => Promise<UpdateHistoryRecord[]>;
   rollbackUpdate: (historyId: number) => Promise<void>;
 
   // Browser session & downloads
+  getWebviewPreloadUrl: () => Promise<string | null>;
+  browserGoBack: (webContentsId: number) => Promise<boolean>;
+  browserGoForward: (webContentsId: number) => Promise<boolean>;
   setActiveBrowserMod: (trackedModId: number | null) => Promise<void>;
   inspectBrowserPage: (webContentsId: number) => Promise<BrowserPageMetadata>;
   clearBrowserSession: () => Promise<void>;

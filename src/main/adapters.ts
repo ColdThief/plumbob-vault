@@ -1658,12 +1658,50 @@ export const BROWSER_PAGE_INSPECT_SCRIPT = `(() => {
     lower.includes('enable javascript and cookies to continue') ||
     (site === 'wickedcc' && lower.includes('18+') && lower.includes('age') && !lower.includes('download'));
 
+  const isPlaceholderHeading = (txt) => {
+    if (!txt) return true;
+    const t = String(txt).trim().toLowerCase();
+    return (
+      !t ||
+      /^downloading\\b/.test(t) ||
+      /^your\\s+download\\b/.test(t) ||
+      /^loading\\b/.test(t) ||
+      /^please\\s+wait\\b/.test(t) ||
+      t === 'download' ||
+      t === 'files'
+    );
+  };
+
   const h1El = document.querySelector('h1.ipsType_pageTitle') || document.querySelector('h1');
-  const h1 = h1El ? (h1El.innerText || '').trim() : null;
+  const rawH1 = h1El ? (h1El.innerText || '').trim() : null;
+  const h1 = rawH1 && !isPlaceholderHeading(rawH1) ? rawH1 : null;
   const ogTitle = document.querySelector('meta[property="og:title"]')?.getAttribute('content')?.trim() || null;
-  let rawTitle = (h1 || ogTitle || document.title || '')
-    .replace(/\\s*[-|–]\\s*(LoversLab|Wicked\\.?CC|CurseForge|Patreon).*$/i, '')
+  let cfProjectTitle = null;
+  if (site === 'curseforge') {
+    const cfTitleEl =
+      document.querySelector('.project-header h1, .project-header .name, [class*="project-header"] a[href*="/sims4/"], nav[aria-label*="breadcrumb" i] a[href*="/sims4/"]');
+    const candidate = (cfTitleEl?.innerText || cfTitleEl?.textContent || '').trim();
+    if (candidate && !isPlaceholderHeading(candidate)) {
+      cfProjectTitle = candidate;
+    }
+  }
+  const cleanDocTitle = (document.title || '')
+    .replace(/\\s*[-|–]\\s*(?:Download|Files)\\s*[-|–].*$/i, '')
+    .replace(/\\s*[-|–]\\s*(?:The\\s+Sims\\s+4\\s+(?:Mods|CC|Build\\s*\\/\\s*Buy|Create\\s+a\\s+Sim)[^-|–]*[-|–]\\s*)?(LoversLab|Wicked\\.?CC|CurseForge|Patreon).*$/i, '')
     .trim();
+  const safeOgTitle = ogTitle && !isPlaceholderHeading(ogTitle) ? ogTitle : null;
+  let rawTitle = (cfProjectTitle || h1 || safeOgTitle || (!isPlaceholderHeading(cleanDocTitle) ? cleanDocTitle : '') || '')
+    .replace(/\\s*[-|–]\\s*(?:Download|Files)\\s*[-|–].*$/i, '')
+    .replace(/\\s*[-|–]\\s*(?:The\\s+Sims\\s+4\\s+[^-|–]*[-|–]\\s*)?(LoversLab|Wicked\\.?CC|CurseForge|Patreon).*$/i, '')
+    .trim();
+  if (!rawTitle && site === 'curseforge') {
+    const slugMatch = /\\/sims4\\/[^/]+\\/([^/?#]+)/i.exec(window.location.pathname || '');
+    if (slugMatch && slugMatch[1] && slugMatch[1].toLowerCase() !== 'download') {
+      rawTitle = decodeURIComponent(slugMatch[1])
+        .replace(/[-_]+/g, ' ')
+        .replace(/\\b\\w/g, (ch) => ch.toUpperCase());
+    }
+  }
   let patreonTitleAuthor = null;
   if (site === 'patreon' && ogTitle) {
     const pm = /^(.+?)\\s*\\|\\s*([^|]+?)\\s+on\\s+Patreon$/i.exec(ogTitle);
@@ -1902,8 +1940,14 @@ export const BROWSER_PAGE_INSPECT_SCRIPT = `(() => {
     rawAuthor = (wccAuthorEl?.innerText || wccAuthorEl?.textContent || '').trim() || null;
   }
   if (!rawAuthor && site === 'curseforge') {
-    const cfAuthorEl = document.querySelector('a[href*="/members/"]');
+    const cfAuthorEl =
+      document.querySelector('a[href*="/members/"]') ||
+      document.querySelector('[class*="author"] a, [data-testid*="author"] a');
     rawAuthor = (cfAuthorEl?.innerText || cfAuthorEl?.textContent || '').trim() || null;
+    if (!rawAuthor) {
+      const uploaderMatch = /\\bUPLOADER\\s*\\n+\\s*([^\\n\\r]{2,60})/i.exec(bodyText);
+      if (uploaderMatch) rawAuthor = uploaderMatch[1].trim();
+    }
   }
   const author = cleanMetaText(rawAuthor);
 
