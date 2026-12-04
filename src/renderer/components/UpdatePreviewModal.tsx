@@ -60,6 +60,7 @@ interface UpdatePreviewModalProps {
   existingFolders?: string[];
   installedTrackedMods?: TrackedModRecord[];
   installedFiles?: ModFileRecord[];
+  ownedPackCodes?: string[];
   onSwitchToNewInstall?: () => Promise<void>;
   onOpenRequirementUrl?: (url: string) => void;
   onApply: (input: ApplyUpdateInput) => Promise<void>;
@@ -152,6 +153,7 @@ export const UpdatePreviewModal: React.FC<UpdatePreviewModalProps> = ({
   existingFolders = [],
   installedTrackedMods = [],
   installedFiles = [],
+  ownedPackCodes = [],
   onSwitchToNewInstall,
   onOpenRequirementUrl,
   onApply,
@@ -812,9 +814,9 @@ export const UpdatePreviewModal: React.FC<UpdatePreviewModalProps> = ({
     if (reqs.length === 0) return [];
     return reqs.map((req) => ({
       req,
-      status: checkRequirementInstalled(req, installedTrackedMods, installedFiles),
+      status: checkRequirementInstalled(req, installedTrackedMods, installedFiles, ownedPackCodes),
     }));
-  }, [pageMeta?.requirements, installedTrackedMods, installedFiles]);
+  }, [pageMeta?.requirements, installedTrackedMods, installedFiles, ownedPackCodes]);
 
   const toggleItemDisabled = (item: { id: string; willBeDisabled: boolean }) => {
     setDisabledOverrides((prev) => ({ ...prev, [item.id]: !item.willBeDisabled }));
@@ -979,20 +981,39 @@ export const UpdatePreviewModal: React.FC<UpdatePreviewModalProps> = ({
               <div className="text-[11px] font-semibold text-slate-300 flex items-center justify-between gap-2">
                 <span>Detected Page Requirements</span>
                 <span className="text-[10px] font-normal text-slate-500">
-                  Checked against your installed Mods/ folder
+                  Checked against your Mods/ folder &amp; owned Sims 4 packs
                 </span>
               </div>
               <div className="flex items-center gap-1.5 flex-wrap">
-                {checkedRequirements.map(({ req, status }) => (
+                {checkedRequirements.map(({ req, status }) => {
+                  const statusLabel =
+                    status.kind === 'base_game'
+                      ? 'Base Game'
+                      : status.kind === 'pack'
+                        ? status.installed
+                          ? `Owned (${status.packCode})`
+                          : `Pack not owned (${status.packCode})`
+                        : status.installed
+                          ? 'Installed'
+                          : status.disabledOnly
+                            ? 'Disabled (*OFF)'
+                            : 'Not detected';
+                  const statusTitle =
+                    status.kind === 'base_game'
+                      ? 'Included with The Sims 4 Base Game'
+                      : status.kind === 'pack'
+                        ? status.installed
+                          ? `Marked as owned in Settings (${status.matchedBy})`
+                          : `${status.matchedBy ?? req.name} is not marked as owned — auto-detect or check your Sims 4 packs in Settings`
+                        : status.installed
+                          ? `Found in your Mods folder (${status.matchedBy})`
+                          : status.disabledOnly
+                            ? `Found in Mods folder, but currently disabled (*OFF): ${status.matchedBy}`
+                            : 'Not detected in your Mods folder — make sure this requirement is installed';
+                  return (
                   <div
                     key={req.name}
-                    title={
-                      status.installed
-                        ? `Found in your Mods folder (${status.matchedBy})`
-                        : status.disabledOnly
-                          ? `Found in Mods folder, but currently disabled (*OFF): ${status.matchedBy}`
-                          : 'Not detected in your Mods folder — make sure this requirement is installed'
-                    }
+                    title={statusTitle}
                     className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[11px] ${
                       status.installed
                         ? 'bg-emerald-500/10 border-emerald-500/35 text-emerald-200'
@@ -1007,13 +1028,7 @@ export const UpdatePreviewModal: React.FC<UpdatePreviewModalProps> = ({
                       <AlertTriangle className="w-3 h-3 text-amber-400 shrink-0" />
                     )}
                     <span className="font-medium">{req.name}</span>
-                    <span className="text-[10px] opacity-80">
-                      {status.installed
-                        ? 'Installed'
-                        : status.disabledOnly
-                          ? 'Disabled (*OFF)'
-                          : 'Not detected'}
-                    </span>
+                    <span className="text-[10px] opacity-80">{statusLabel}</span>
                     {!status.installed && req.url && onOpenRequirementUrl && (
                       <button
                         type="button"
@@ -1025,7 +1040,8 @@ export const UpdatePreviewModal: React.FC<UpdatePreviewModalProps> = ({
                       </button>
                     )}
                   </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           )}

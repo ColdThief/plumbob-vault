@@ -25,6 +25,9 @@ const api: ElectronAPI = {
   pickArchiveFile: () => ipcRenderer.invoke('dialog:pick-archive'),
   createSandboxMods: (customDir?: string) => ipcRenderer.invoke('sandbox:create', customDir),
   detectDefaultModsDir: () => ipcRenderer.invoke('settings:detect-default-mods'),
+  pickGameInstallFolder: () => ipcRenderer.invoke('settings:pick-game-install-folder'),
+  detectOwnedPacks: (customInstallDir?: string | null) =>
+    ipcRenderer.invoke('settings:detect-owned-packs', customInstallDir),
 
   // Scanning & library
   scanMods: () => ipcRenderer.invoke('mods:scan'),

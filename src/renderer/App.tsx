@@ -992,6 +992,7 @@ export default function App() {
         patch.remoteUpdatedAt = input.remoteUpdatedAt ?? null;
         patch.updateStatus = 'unknown';
         patch.lastError = null;
+        patch.isPaywalled = false;
       }
       await window.api.updateTrackedModMeta(editingId, patch);
       if (options?.unlinkFileIds && options.unlinkFileIds.length > 0) {
@@ -1385,6 +1386,7 @@ export default function App() {
           existingFolders={flattenFolderPaths(scan?.folders ?? [])}
           installedTrackedMods={scan?.trackedMods ?? []}
           installedFiles={scan?.files ?? []}
+          ownedPackCodes={settings.ownedPackCodes ?? []}
           onSwitchToNewInstall={async () => {
             const cur = activePreview;
             await window.api.discardPreview(cur.preview.previewId);

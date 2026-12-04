@@ -41,6 +41,7 @@ import {
   undoTroubleshootStepOnDisk,
 } from './phase6';
 import { BrowserAdBlocker } from './adblocker';
+import { detectInstalledSims4Packs } from './packs';
 import {
   toggleFolderDisabledOnDisk,
   toggleModFileOnDisk,
@@ -553,6 +554,20 @@ function registerIpcHandlers(): void {
       modsDir: fs.existsSync(modsDir) ? modsDir : null,
       gameDataDir: fs.existsSync(gameDataDir) ? gameDataDir : null,
     };
+  });
+
+  ipcMain.handle('settings:pick-game-install-folder', async () => {
+    const res = await dialog.showOpenDialog({
+      title: 'Select The Sims 4 Game Install Folder (contains EP01, GP01, SP01 folders)',
+      properties: ['openDirectory'],
+    });
+    return res.canceled || res.filePaths.length === 0 ? null : res.filePaths[0];
+  });
+
+  ipcMain.handle('settings:detect-owned-packs', (_e, customInstallDir?: string | null) => {
+    const targetDir =
+      customInstallDir !== undefined ? customInstallDir : db.getSettings().gameInstallDir;
+    return detectInstalledSims4Packs(targetDir);
   });
 
   ipcMain.handle('dialog:pick-dir', async (_e, title?: string) => {

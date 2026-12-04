@@ -25,6 +25,7 @@ import {
   Square,
   AlertTriangle,
   ListChecks,
+  Lock,
 } from 'lucide-react';
 import type { SourceSite, TrackedModRecord, UpdateHistoryRecord } from '../../shared/types';
 import { parseFlexibleDateToMs } from '../../shared/normalize';
@@ -94,6 +95,14 @@ const SITE_LABELS: Record<TrackedModRecord['sourceSite'], { label: string; cls: 
     label: 'Mod The Sims',
     cls: 'bg-sky-500/15 text-sky-300 border-sky-500/30',
   },
+  simfileshare: {
+    label: 'Sim File Share',
+    cls: 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30',
+  },
+  mediafire: {
+    label: 'MediaFire',
+    cls: 'bg-blue-500/15 text-blue-300 border-blue-500/30',
+  },
   generic: {
     label: 'Custom URL',
     cls: 'bg-slate-800 text-slate-300 border-slate-700',
@@ -161,6 +170,8 @@ export const UpdatesView: React.FC<UpdatesViewProps> = ({
     let wickedcc = 0;
     let patreon = 0;
     let modthesims = 0;
+    let simfileshare = 0;
+    let mediafire = 0;
     let generic = 0;
     for (const m of trackedMods) {
       if (m.updateStatus === 'update_available') updates += 1;
@@ -174,6 +185,8 @@ export const UpdatesView: React.FC<UpdatesViewProps> = ({
       else if (m.sourceSite === 'wickedcc') wickedcc += 1;
       else if (m.sourceSite === 'patreon') patreon += 1;
       else if (m.sourceSite === 'modthesims') modthesims += 1;
+      else if (m.sourceSite === 'simfileshare') simfileshare += 1;
+      else if (m.sourceSite === 'mediafire') mediafire += 1;
       else generic += 1;
     }
     return {
@@ -187,6 +200,8 @@ export const UpdatesView: React.FC<UpdatesViewProps> = ({
       wickedcc,
       patreon,
       modthesims,
+      simfileshare,
+      mediafire,
       generic,
     };
   }, [trackedMods]);
@@ -485,6 +500,28 @@ export const UpdatesView: React.FC<UpdatesViewProps> = ({
                   tone="sky"
                   onClick={() =>
                     setFilterChip(filterChip === 'modthesims' ? 'all' : 'modthesims')
+                  }
+                />
+              )}
+              {counts.simfileshare > 0 && (
+                <FilterPill
+                  active={filterChip === 'simfileshare'}
+                  label="Sim File Share"
+                  count={counts.simfileshare}
+                  tone="sky"
+                  onClick={() =>
+                    setFilterChip(filterChip === 'simfileshare' ? 'all' : 'simfileshare')
+                  }
+                />
+              )}
+              {counts.mediafire > 0 && (
+                <FilterPill
+                  active={filterChip === 'mediafire'}
+                  label="MediaFire"
+                  count={counts.mediafire}
+                  tone="sky"
+                  onClick={() =>
+                    setFilterChip(filterChip === 'mediafire' ? 'all' : 'mediafire')
                   }
                 />
               )}
@@ -797,6 +834,14 @@ export const UpdatesView: React.FC<UpdatesViewProps> = ({
                           )}
                         </span>
                         <StatusPill status={mod.updateStatus} />
+                        {mod.isPaywalled && (
+                          <span
+                            title="This Patreon post is locked behind a paid membership tier. Subscribe and sign in via the In-App Browser to download."
+                            className="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/40"
+                          >
+                            <Lock className="w-2.5 h-2.5" /> Subscription Required
+                          </span>
+                        )}
                       </div>
 
                       <div className="flex items-center gap-4 text-xs text-slate-400 flex-wrap">
@@ -863,6 +908,13 @@ export const UpdatesView: React.FC<UpdatesViewProps> = ({
                       </div>
 
                       {mod.notes && <p className="text-[11px] text-slate-500">{mod.notes}</p>}
+
+                      {mod.isPaywalled && !mod.lastError && (
+                        <p className="text-[11px] text-amber-300/90 flex items-center gap-1">
+                          <Lock className="w-3 h-3 shrink-0" />
+                          Locked on Patreon — an active paid membership is required to access downloads for this post.
+                        </p>
+                      )}
 
                       {mod.lastError && (
                         <p className="text-[11px] text-amber-300/90 flex items-center gap-1">

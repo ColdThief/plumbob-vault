@@ -4,6 +4,8 @@ export type SourceSite =
   | 'curseforge'
   | 'patreon'
   | 'modthesims'
+  | 'simfileshare'
+  | 'mediafire'
   | 'generic';
 
 export type ModFileType = 'package' | 'ts4script';
@@ -69,6 +71,7 @@ export interface TrackedModRecord {
   updateStatus: UpdateStatus;
   directDownloadStatus: DirectDownloadStatus;
   lastError: string | null;
+  isPaywalled?: boolean;
   isDisabled: boolean;
   notes: string;
   filesCount: number;
@@ -308,6 +311,8 @@ export interface HealthReport {
 export interface AppSettings {
   modsDir: string | null;
   gameDataDir: string | null;
+  gameInstallDir?: string | null;
+  ownedPackCodes?: string[];
   sandboxModsDir?: string | null;
   curseforgeApiKey: string;
   autoFlattenArchives: boolean;
@@ -318,6 +323,13 @@ export interface AppSettings {
   appUpdateAutoCheck: boolean;
   appUpdateSkippedVersion: string | null;
   autoCheckModUpdatesOnLaunch: boolean;
+}
+
+export interface DetectPacksResult {
+  installDir: string | null;
+  detectedPackCodes: string[];
+  searchedPaths: string[];
+  message: string;
 }
 
 export type AppBuildFlavor =
@@ -522,6 +534,7 @@ export interface SiteCheckResult {
   remoteUpdatedAt: string | null;
   detectedTitle?: string | null;
   directDownloadUrl?: string | null;
+  isPaywalled?: boolean;
   message: string;
 }
 
@@ -612,6 +625,8 @@ export interface ElectronAPI {
     createdFiles: number;
   }>;
   detectDefaultModsDir: () => Promise<{ modsDir: string | null; gameDataDir: string | null }>;
+  pickGameInstallFolder: () => Promise<string | null>;
+  detectOwnedPacks: (customInstallDir?: string | null) => Promise<DetectPacksResult>;
 
   // Scanning & library
   scanMods: () => Promise<ScanResult>;

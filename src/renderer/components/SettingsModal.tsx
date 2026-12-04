@@ -14,6 +14,9 @@ import {
   RefreshCw,
   Download,
   Sparkles,
+  Package,
+  ChevronDown,
+  ChevronRight,
 } from 'lucide-react';
 import type {
   AppSettings,
@@ -21,6 +24,7 @@ import type {
   CurseForgeApiTestResult,
   ModsFolderPreview,
 } from '../../shared/types';
+import { SIMS4_PACKS } from '../../shared/sims4-packs';
 import { APP_VERSION_LABEL } from '../../shared/version';
 
 interface SettingsModalProps {
@@ -65,6 +69,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [autoCheckModUpdatesOnLaunch, setAutoCheckModUpdatesOnLaunch] = useState(
     settings.autoCheckModUpdatesOnLaunch
   );
+  const [gameInstallDir, setGameInstallDir] = useState(settings.gameInstallDir ?? '');
+  const [ownedPackCodes, setOwnedPackCodes] = useState<string[]>(
+    () => settings.ownedPackCodes ?? []
+  );
+  const [packsExpanded, setPacksExpanded] = useState(false);
+  const [detectingPacks, setDetectingPacks] = useState(false);
+  const [packDetectMsg, setPackDetectMsg] = useState<{ text: string; ok: boolean } | null>(null);
   const [checkingAppUpdate, setCheckingAppUpdate] = useState(false);
   const [appUpdateResult, setAppUpdateResult] = useState<AppUpdateCheckResult | null>(
     lastAppUpdateCheck ?? null
@@ -181,6 +192,44 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
   };
 
+  const handleAutoDetectPacks = async (customDir?: string | null) => {
+    setDetectingPacks(true);
+    setPackDetectMsg(null);
+    try {
+      const res = await window.api.detectOwnedPacks(customDir);
+      if (res.installDir) {
+        setGameInstallDir(res.installDir);
+      }
+      if (res.detectedPackCodes.length > 0) {
+        setOwnedPackCodes(res.detectedPackCodes);
+        setPackDetectMsg({ text: res.message, ok: true });
+      } else {
+        setPackDetectMsg({ text: res.message, ok: false });
+      }
+    } catch (err) {
+      setPackDetectMsg({
+        text: err instanceof Error ? err.message : String(err),
+        ok: false,
+      });
+    } finally {
+      setDetectingPacks(false);
+    }
+  };
+
+  const handlePickGameInstallDir = async () => {
+    const dir = await window.api.pickGameInstallFolder();
+    if (dir) {
+      setGameInstallDir(dir);
+      void handleAutoDetectPacks(dir);
+    }
+  };
+
+  const togglePackCode = (code: string) => {
+    setOwnedPackCodes((prev) =>
+      prev.includes(code) ? prev.filter((c) => c !== code) : [...prev, code]
+    );
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setSaving(true);
@@ -197,6 +246,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       await onSave({
         modsDir: nextModsDir,
         gameDataDir: nextGameDataDir,
+        gameInstallDir: gameInstallDir.trim() || null,
+        ownedPackCodes,
         curseforgeApiKey: curseforgeApiKey.trim(),
         autoFlattenArchives,
         adBlockerEnabled,
@@ -455,6 +506,152 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </div>
             </div>
           </label>
+
+          {/* Owned Sims 4 Packs (Requirements Check) */}
+          <div className="space-y-2.5 p-3.5 rounded-xl bg-slate-950/70 border border-slate-800">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <button
+                type="button"
+                onClick={() => setPacksExpanded((v) => !v)}
+                className="flex items-center gap-1.5 text-slate-200 font-semibold cursor-pointer hover:text-emerald-300"
+              >
+                {packsExpanded ? (
+                  <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+                ) : (
+                  <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+                )}
+                <Package className="w-3.5 h-3.5 text-emerald-400" />
+                <span>Owned Sims 4 Packs</span>
+                <span className="text-[10px] font-normal px-2 py-0.5 rounded-full bg-slate-800 border border-slate-700 text-slate-300">
+                  Base Game + {ownedPackCodes.length} pack{ownedPackCodes.length === 1 ? '' : 's'}
+                </span>
+              </button>
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <button
+                  type="button"
+                  disabled={detectingPacks}
+                  onClick={() => void handleAutoDetectPacks(null)}
+                  title="Scan standard EA App / Origin / Steam Sims 4 install paths for installed EP/GP/SP folders"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-emerald-500/15 hover:bg-emerald-500/25 disabled:opacity-40 border border-emerald-500/35 text-emerald-200 text-[11px] font-medium cursor-pointer"
+                >
+                  <RefreshCw className={`w-3 h-3 ${detectingPacks ? 'animate-spin' : ''}`} />
+                  {detectingPacks ? 'Scanning...' : 'Auto-Detect Packs'}
+                </button>
+                <button
+                  type="button"
+                  disabled={detectingPacks}
+                  onClick={() => void handlePickGameInstallDir()}
+                  title="Select your Sims 4 game installation directory (where EP01, GP01, SP01 folders live)"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-[11px] cursor-pointer"
+                >
+                  <FolderOpen className="w-3 h-3" />
+                  Pick Game Folder...
+                </button>
+              </div>
+            </div>
+
+            <p className="text-[11px] text-slate-500">
+              Used by Update Preview&apos;s Requirements Check so Base Game and owned Expansion /
+              Game / Stuff Packs show as installed instead of missing mods.
+            </p>
+
+            {gameInstallDir && (
+              <div className="text-[10px] text-slate-400 truncate">
+                Game install folder: <code className="text-slate-300">{gameInstallDir}</code>
+              </div>
+            )}
+
+            {packDetectMsg && (
+              <div
+                className={`rounded-lg border px-2.5 py-1.5 text-[11px] flex items-center gap-1.5 ${
+                  packDetectMsg.ok
+                    ? 'border-emerald-500/35 bg-emerald-950/30 text-emerald-200'
+                    : 'border-amber-500/35 bg-amber-950/30 text-amber-200'
+                }`}
+              >
+                {packDetectMsg.ok ? (
+                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                ) : (
+                  <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                )}
+                <span>{packDetectMsg.text}</span>
+              </div>
+            )}
+
+            {packsExpanded && (
+              <div className="space-y-3 pt-2 border-t border-slate-800">
+                <div className="flex items-center justify-between gap-2 text-[11px]">
+                  <span className="text-slate-400">
+                    Check or uncheck individual packs manually:
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setOwnedPackCodes(SIMS4_PACKS.map((p) => p.code))}
+                      className="text-emerald-300 hover:text-emerald-200 cursor-pointer"
+                    >
+                      Select All
+                    </button>
+                    <span className="text-slate-700">•</span>
+                    <button
+                      type="button"
+                      onClick={() => setOwnedPackCodes([])}
+                      className="text-slate-400 hover:text-slate-200 cursor-pointer"
+                    >
+                      Clear All
+                    </button>
+                  </div>
+                </div>
+
+                {(
+                  [
+                    { kind: 'expansion', label: 'Expansion Packs' },
+                    { kind: 'game', label: 'Game Packs' },
+                    { kind: 'stuff', label: 'Stuff Packs' },
+                  ] as const
+                ).map(({ kind, label }) => {
+                  const group = SIMS4_PACKS.filter((p) => p.kind === kind);
+                  const ownedInGroup = group.filter((p) => ownedPackCodes.includes(p.code)).length;
+                  return (
+                    <div key={kind} className="space-y-1.5">
+                      <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 flex items-center justify-between">
+                        <span>{label}</span>
+                        <span className="font-normal text-slate-500">
+                          {ownedInGroup}/{group.length}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-1">
+                        {group.map((pack) => {
+                          const checked = ownedPackCodes.includes(pack.code);
+                          return (
+                            <label
+                              key={pack.code}
+                              className={`flex items-center gap-1.5 px-2 py-1 rounded border text-[11px] cursor-pointer transition-colors ${
+                                checked
+                                  ? 'bg-emerald-500/10 border-emerald-500/35 text-emerald-200'
+                                  : 'bg-slate-900/70 border-slate-800 text-slate-400 hover:text-slate-200'
+                              }`}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={() => togglePackCode(pack.code)}
+                                className="accent-emerald-500 shrink-0"
+                              />
+                              <span className="font-mono text-[9px] text-slate-500 shrink-0">
+                                {pack.code}
+                              </span>
+                              <span className="truncate">{pack.name}</span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
 
           {/* Optional CurseForge API Key */}
           <div className="space-y-2 p-3 rounded-lg bg-slate-950/70 border border-slate-800">

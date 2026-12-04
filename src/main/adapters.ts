@@ -422,6 +422,9 @@ export function parseWickedCcHtml(html: string, url: string): BrowserPageMetadat
 
   const textWithLines = stripHtmlPreserveLines(html);
 
+  const isBareEditionTag = (v: string | null): boolean =>
+    Boolean(v && /^v\d{1,2}$/i.test(v.trim()));
+
   // Extract downloadable filenames (.zip/.rar/.7z/.package/.ts4script) from wicked.cc download rows
   const seenFiles = new Set<string>();
   const remoteFiles: RemoteFileCandidate[] = [];
@@ -434,8 +437,10 @@ export function parseWickedCcHtml(html: string, url: string): BrowserPageMetadat
     if (seenFiles.has(key)) return;
     seenFiles.add(key);
     const v = extractVersionFromText(clean);
-    const dateIso = v ? parseDateVersionToIso(v) : extractNewestDateFromText(clean);
-    const nonDateVer = v && !parseDateVersionToIso(v) ? v : null;
+    const dateIso = (v ? parseDateVersionToIso(v) : null) ?? extractNewestDateFromText(clean);
+    const rawNonDateVer = v && !parseDateVersionToIso(v) ? v : null;
+    const nonDateVer =
+      rawNonDateVer && !(dateIso && isBareEditionTag(rawNonDateVer)) ? rawNonDateVer : null;
     if (nonDateVer && !attachmentNonDateVer) attachmentNonDateVer = nonDateVer;
     if (dateIso && (!newestAttachmentDate || dateIso > newestAttachmentDate)) {
       newestAttachmentDate = dateIso;
@@ -491,10 +496,19 @@ export function parseWickedCcHtml(html: string, url: string): BrowserPageMetadat
   const pageUpdatedAt = pageUpdatedFromText ?? pageUpdatedFromTag;
 
   // Prefer explicit version ("LL.4.0") or archive/title release date ("2025-12-19") over generic
-  // page-edit timestamps ("Updated: 2026-02-18" from tag/description edits).
+  // page-edit timestamps ("Updated: 2026-02-18" from tag/description edits) and over bare
+  // single-number edition tags ("V7") when an explicit release date ("[2026-09-29]") is present.
   const fileOrTitleDate = newestAttachmentDate ?? titleDateIso;
+  const preferredAttachmentVer =
+    attachmentNonDateVer && !(fileOrTitleDate && isBareEditionTag(attachmentNonDateVer))
+      ? attachmentNonDateVer
+      : null;
+  const preferredTitleVer =
+    titleNonDateVer && !(fileOrTitleDate && isBareEditionTag(titleNonDateVer))
+      ? titleNonDateVer
+      : null;
   const version =
-    explicitVer ?? attachmentNonDateVer ?? titleNonDateVer ?? fileOrTitleDate ?? null;
+    explicitVer ?? preferredAttachmentVer ?? preferredTitleVer ?? fileOrTitleDate ?? null;
   const updatedAt = fileOrTitleDate ?? pageUpdatedAt;
 
   // Fill resolved page version/date onto unversioned multi-download rows (e.g. SI7_*_MERGED.zip)
@@ -634,6 +648,178 @@ export function parseModTheSimsHtml(html: string, url: string): BrowserPageMetad
 }
 
 /**
+ * Parse Sim File Share (simfileshare.net) HTML for single-file info pages (/download/<id>/)
+ * and shared folder pages (/folder/<id>/), extracting filename(s), creator ("Shared by:"),
+ * and Uploaded / Updated timestamps.
+ */
+export function parseSimFileShareHtml(html: string, url: string): BrowserPageMetadata {
+  const lower = html.toLowerCase();
+  const isAuthOrChallengePage =
+    lower.includes('cf-browser-verification') ||
+    lower.includes('just a moment...') ||
+    lower.includes('challenges.cloudflare.com');
+
+  const textWithLines = stripHtmlPreserveLines(html);
+  const isFolderPage = /\/folder\/\d+/i.test(url);
+
+  const isGenericSfsTitle = (s: string | null | undefined): boolean => {
+    if (!s) return true;
+    const t = s.trim().toLowerCase();
+    return (
+      !t ||
+      /^sim\s*file\s*share\b/.test(t) ||
+      /^filehousing\s+for\s+simmers\b/.test(t) ||
+      /^download(?:\s+file)?$/.test(t)
+    );
+  };
+
+  const cleanSfsFileName = (raw: string): string =>
+    stripHtml(raw)
+      .replace(/\s*\(\s*\d+(?:\.\d+)?\s*(?:bytes?|b|kb|mb|gb)\s*\)\s*$/i, '')
+      .trim();
+
+  const fileNameToDisplayTitle = (fname: string): string =>
+    fname
+      .replace(/\.(package|ts4script|zip|rar|7z)$/i, '')
+      .replace(/[_]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+  // Extract author ("Shared by: CreatorName" or table row <th>Shared by:</th><td>CreatorName</td>)
+  let author: string | null = null;
+  const sharedByMatch =
+    /\b(?:Shared\s+by|Uploaded\s+by|Creator|Author)\s*:?\s*([^\n]{2,60})/i.exec(textWithLines);
+  if (sharedByMatch) {
+    const cand = sharedByMatch[1].trim();
+    if (cand && !/^sim\s*file\s*share$/i.test(cand) && !/^unknown$/i.test(cand)) {
+      author = cand;
+    }
+  }
+
+  // Extract page-level Updated / Uploaded dates (e.g. "Sept. 1, 2023, 11:59 a.m.")
+  const updatedMatch = /\bUpdated\s*:?\s*([^\n]{4,100})/i.exec(textWithLines);
+  const uploadedMatch = /\bUploaded\s*:?\s*([^\n]{4,100})/i.exec(textWithLines);
+  const updatedIso = updatedMatch ? extractNewestDateFromText(updatedMatch[1]) : null;
+  const uploadedIso = uploadedMatch ? extractNewestDateFromText(uploadedMatch[1]) : null;
+  const pageDateIso = updatedIso ?? uploadedIso;
+
+  const seenFiles = new Set<string>();
+  const remoteFiles: RemoteFileCandidate[] = [];
+  let newestFileDate: string | null = null;
+
+  const addSfsFile = (rawName: string, rowDateIso?: string | null) => {
+    const cleaned = cleanSfsFileName(rawName);
+    if (!cleaned || cleaned.length > 180 || !/\.(zip|rar|7z|package|ts4script)$/i.test(cleaned)) {
+      return;
+    }
+    const key = cleaned.toLowerCase();
+    if (seenFiles.has(key)) return;
+    seenFiles.add(key);
+
+    const rawV = extractVersionFromText(cleaned);
+    const nameDateIso =
+      (rawV ? parseDateVersionToIso(rawV) : null) ?? extractNewestDateFromText(cleaned);
+    const nonDateV = rawV && !parseDateVersionToIso(rawV) ? rawV : null;
+    const effectiveDate = rowDateIso ?? nameDateIso ?? pageDateIso ?? null;
+    if (effectiveDate && (!newestFileDate || effectiveDate > newestFileDate)) {
+      newestFileDate = effectiveDate;
+    }
+    remoteFiles.push({
+      fileName: cleaned,
+      version: nonDateV ?? effectiveDate ?? null,
+      updatedAt: effectiveDate,
+    });
+  };
+
+  if (isFolderPage) {
+    // Parse SFS folder table rows (each <tr> typically contains filename link + upload date)
+    for (const tr of html.matchAll(/<tr[^>]*>([\s\S]*?)<\/tr>/gi)) {
+      const rowHtml = tr[1];
+      const linkMatch =
+        /<a[^>]+href="[^"]*\/download(?:s)?\/\d+[^"]*"[^>]*>([\s\S]{1,220}?)<\/a>/i.exec(rowHtml) ??
+        />\s*([^<>\r\n]{3,160}\.(?:zip|rar|7z|package|ts4script))(?:\s*\([^)]*\))?\s*</i.exec(
+          rowHtml
+        );
+      if (linkMatch) {
+        const rowDate = extractNewestDateFromText(stripHtml(rowHtml));
+        addSfsFile(linkMatch[1], rowDate);
+      }
+    }
+  } else {
+    // Single-file info page: check direct download anchors and headings first
+    for (const m of html.matchAll(
+      /<a[^>]+href="[^"]*\/downloads?\/\d+[^"]*"[^>]*>([\s\S]{1,220}?)<\/a>/gi
+    )) {
+      addSfsFile(m[1], pageDateIso);
+    }
+    for (const m of html.matchAll(/<h[1-4][^>]*>([\s\S]{1,240}?)<\/h[1-4]>/gi)) {
+      const heading = stripHtml(m[1]);
+      if (/\.(zip|rar|7z|package|ts4script)\b/i.test(heading)) {
+        addSfsFile(heading, pageDateIso);
+      }
+    }
+  }
+
+  // Fallback scan for any mod filenames in text
+  if (remoteFiles.length === 0) {
+    for (const m of textWithLines.matchAll(
+      /(?:^|[\s"'<>|(])([A-Za-z0-9[\]()_.-]{3,160}\.(?:zip|rar|7z|package|ts4script))(?=$|[\s"'<>|),])/gi
+    )) {
+      addSfsFile(m[1], pageDateIso);
+    }
+  }
+
+  // Resolve clean display title
+  const h1Match =
+    /<h1[^>]*>([\s\S]*?)<\/h1>/i.exec(html) ??
+    /<h2[^>]*>([\s\S]*?)<\/h2>/i.exec(html) ??
+    /<h3[^>]*>([\s\S]*?)<\/h3>/i.exec(html) ??
+    /<title>([\s\S]*?)<\/title>/i.exec(html);
+  const rawHeading = h1Match
+    ? stripHtml(h1Match[1])
+        .replace(/^\s*Sim\s*File\s*Share\s*[-–:|]\s*/i, '')
+        .replace(/\s*[-–:|]\s*Sim\s*File\s*Share\s*$/i, '')
+        .replace(/\s*[-–:|]\s*Filehousing\s+for\s+Simmers\s*$/i, '')
+        .trim()
+    : null;
+
+  let title: string | null = null;
+  if (rawHeading && !isGenericSfsTitle(rawHeading)) {
+    const cleanedHeadingFile = cleanSfsFileName(rawHeading);
+    title = /\.(zip|rar|7z|package|ts4script)$/i.test(cleanedHeadingFile)
+      ? fileNameToDisplayTitle(cleanedHeadingFile)
+      : cleanedHeadingFile;
+  } else if (remoteFiles.length > 0) {
+    title = fileNameToDisplayTitle(remoteFiles[0].fileName);
+  }
+
+  const effectiveUpdatedAt = pageDateIso ?? newestFileDate ?? null;
+  const primaryFileVer = remoteFiles.length === 1 ? remoteFiles[0].version : null;
+  const titleVerRaw = title ? extractVersionFromText(title) : null;
+  const titleNonDateVer = titleVerRaw && !parseDateVersionToIso(titleVerRaw) ? titleVerRaw : null;
+  const version =
+    (primaryFileVer && !parseDateVersionToIso(primaryFileVer) ? primaryFileVer : null) ??
+    titleNonDateVer ??
+    effectiveUpdatedAt ??
+    primaryFileVer ??
+    null;
+
+  const idMatch = /\/(?:download|folder)\/(\d+)/i.exec(url);
+
+  return {
+    url: normalizeModSourceUrl(url),
+    site: 'simfileshare',
+    sourceExternalId: idMatch ? idMatch[1] : null,
+    title,
+    author,
+    version,
+    updatedAt: effectiveUpdatedAt,
+    remoteFiles: remoteFiles.length > 0 ? remoteFiles : undefined,
+    isAuthOrChallengePage,
+  };
+}
+
+/**
  * Extract CurseForge slug from any Sims 4 CurseForge URL:
  *   https://www.curseforge.com/sims4/mods/mc-command-center
  *   https://www.curseforge.com/sims4/create-a-sim/my-hair
@@ -681,6 +867,226 @@ export function extractGitHubRepo(url: string): { owner: string; repo: string } 
   return null;
 }
 
+export interface MediaFireTarget {
+  kind: 'folder' | 'file';
+  key: string;
+  slugName?: string;
+}
+
+/**
+ * Extract MediaFire folder_key or file quick_key from URLs such as:
+ *   https://www.mediafire.com/folder/oyp1iqkwcajwq/Eve10%2B_Skins
+ *   https://www.mediafire.com/file/abc123def456/MyMod_v2.zip/file
+ *   https://www.mediafire.com/?abc123def456
+ */
+export function extractMediaFireTarget(url: string): MediaFireTarget | null {
+  try {
+    const parsed = new URL(url);
+    const host = parsed.hostname.toLowerCase();
+    if (!host.includes('mediafire.com')) return null;
+
+    const parts = parsed.pathname.split('/').filter(Boolean);
+    if (parts.length >= 2) {
+      const first = parts[0].toLowerCase();
+      if (first === 'folder' && /^[a-z0-9]{6,32}$/i.test(parts[1])) {
+        const rawSlug = parts[2] ? decodeURIComponent(parts[2]).replace(/_+/g, ' ').trim() : undefined;
+        return { kind: 'folder', key: parts[1], slugName: rawSlug || undefined };
+      }
+      if (
+        (first === 'file' || first === 'file_premium' || first === 'download') &&
+        /^[a-z0-9]{8,32}$/i.test(parts[1])
+      ) {
+        const rawSlug =
+          parts[2] && parts[2].toLowerCase() !== 'file'
+            ? decodeURIComponent(parts[2]).trim()
+            : undefined;
+        return { kind: 'file', key: parts[1], slugName: rawSlug || undefined };
+      }
+    }
+
+    // Legacy /?<quickkey> links
+    const rawQuery = parsed.search.replace(/^\?/, '').split('&')[0];
+    if (rawQuery && !rawQuery.includes('=') && /^[a-z0-9]{10,32}$/i.test(rawQuery)) {
+      return { kind: 'file', key: rawQuery };
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+function normalizeMediaFireTimestamp(raw?: string | null): { isoTs: string | null; ymd: string | null } {
+  if (!raw) return { isoTs: null, ymd: null };
+  const s = raw.trim();
+  const m = /^(20\d{2}-\d{2}-\d{2})(?:[T\s](\d{2}:\d{2}:\d{2}))?/.exec(s);
+  if (m) {
+    const ymd = m[1];
+    const isoTs = m[2] ? `${ymd}T${m[2]}Z` : ymd;
+    return { isoTs, ymd };
+  }
+  const ymd = parseDateVersionToIso(s);
+  return { isoTs: ymd, ymd };
+}
+
+/**
+ * Query MediaFire's public unauthenticated JSON API for shared folders and files so
+ * JS-rendered MediaFire pages return real folder/file names, per-file listings, and upload dates
+ * instead of the generic "MediaFire" HTML shell.
+ */
+export async function fetchMediaFireMetadata(
+  rawUrl: string,
+  fetchImpl: typeof fetch = globalThis.fetch
+): Promise<BrowserPageMetadata | null> {
+  const target = extractMediaFireTarget(rawUrl);
+  if (!target) return null;
+
+  const canonical = normalizeModSourceUrl(rawUrl);
+  const fetchJson = async (apiUrl: string): Promise<Record<string, unknown> | null> => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 10_000);
+    try {
+      const resp = await fetchImpl(apiUrl, {
+        method: 'GET',
+        signal: controller.signal,
+        headers: {
+          Accept: 'application/json',
+          'User-Agent': `PlumbobVault/${APP_VERSION}`,
+        },
+      });
+      if (!resp.ok) return null;
+      return (await resp.json()) as Record<string, unknown>;
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  if (target.kind === 'folder') {
+    const [infoJson, contentJson] = await Promise.all([
+      fetchJson(
+        `https://www.mediafire.com/api/1.4/folder/get_info.php?folder_key=${encodeURIComponent(target.key)}&response_format=json`
+      ),
+      fetchJson(
+        `https://www.mediafire.com/api/1.4/folder/get_content.php?folder_key=${encodeURIComponent(target.key)}&content_type=files&response_format=json&chunk=1&chunk_size=100`
+      ),
+    ]);
+
+    const folderInfo = (
+      infoJson?.response as { folder_info?: { name?: string; created?: string } } | undefined
+    )?.folder_info;
+    const rawFiles =
+      (
+        contentJson?.response as
+          | {
+              folder_content?: {
+                files?: Array<{ filename?: string; created?: string; size?: string; quickkey?: string }>;
+              };
+            }
+          | undefined
+      )?.folder_content?.files ?? [];
+
+    if (!folderInfo && rawFiles.length === 0) return null;
+
+    const modLikeFiles = rawFiles.filter(
+      (f) => f.filename && /\.(zip|rar|7z|package|ts4script)$/i.test(f.filename)
+    );
+    const pool = modLikeFiles.length > 0 ? modLikeFiles : rawFiles;
+
+    let newestUpdatedIso: string | null = null;
+    let newestYmd: string | null = null;
+    const remoteFiles: RemoteFileCandidate[] = [];
+    for (const f of pool) {
+      const fname = (f.filename ?? '').trim();
+      if (!fname) continue;
+      const { isoTs, ymd } = normalizeMediaFireTimestamp(f.created);
+      const rawV = extractVersionFromText(fname);
+      const nameDateIso =
+        (rawV ? parseDateVersionToIso(rawV) : null) ?? extractNewestDateFromText(fname);
+      const nonDateV = rawV && !parseDateVersionToIso(rawV) ? rawV : null;
+      const fileDateYmd = ymd ?? nameDateIso;
+      const fileUpdatedAt = isoTs ?? nameDateIso;
+      if (fileUpdatedAt && (!newestUpdatedIso || fileUpdatedAt > newestUpdatedIso)) {
+        newestUpdatedIso = fileUpdatedAt;
+      }
+      if (fileDateYmd && (!newestYmd || fileDateYmd > newestYmd)) {
+        newestYmd = fileDateYmd;
+      }
+      remoteFiles.push({
+        fileName: fname,
+        version: nonDateV ?? fileDateYmd ?? null,
+        updatedAt: fileUpdatedAt,
+      });
+    }
+
+    const folderCreated = normalizeMediaFireTimestamp(folderInfo?.created);
+    const rawFolderName = folderInfo?.name?.trim() || target.slugName || null;
+    const title =
+      rawFolderName && !/^mediafire$/i.test(rawFolderName) ? rawFolderName : null;
+
+    const titleVerRaw = title ? extractVersionFromText(title) : null;
+    const titleNonDateVer = titleVerRaw && !parseDateVersionToIso(titleVerRaw) ? titleVerRaw : null;
+    const effectiveUpdatedAt = newestUpdatedIso ?? folderCreated.isoTs ?? null;
+    const effectiveYmd = newestYmd ?? folderCreated.ymd ?? null;
+    const version = titleNonDateVer ?? effectiveYmd ?? null;
+
+    return {
+      url: canonical,
+      site: 'mediafire',
+      sourceExternalId: target.key,
+      title,
+      author: null,
+      version,
+      updatedAt: effectiveUpdatedAt,
+      remoteFiles: remoteFiles.length > 0 ? remoteFiles : undefined,
+      isAuthOrChallengePage: false,
+    };
+  }
+
+  // Single MediaFire file (/file/<quick_key>/...)
+  const fileJson = await fetchJson(
+    `https://www.mediafire.com/api/1.4/file/get_info.php?quick_key=${encodeURIComponent(target.key)}&response_format=json`
+  );
+  const fileInfo = (
+    fileJson?.response as
+      | { file_info?: { filename?: string; created?: string; size?: string; quickkey?: string } }
+      | undefined
+  )?.file_info;
+  if (!fileInfo?.filename) return null;
+
+  const fname = fileInfo.filename.trim();
+  const { isoTs, ymd } = normalizeMediaFireTimestamp(fileInfo.created);
+  const rawV = extractVersionFromText(fname);
+  const nameDateIso =
+    (rawV ? parseDateVersionToIso(rawV) : null) ?? extractNewestDateFromText(fname);
+  const nonDateV = rawV && !parseDateVersionToIso(rawV) ? rawV : null;
+  const effectiveUpdatedAt = isoTs ?? nameDateIso ?? null;
+  const version = nonDateV ?? ymd ?? nameDateIso ?? null;
+  const cleanTitle = fname
+    .replace(/\.(zip|rar|7z|package|ts4script)$/i, '')
+    .replace(/[_]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  return {
+    url: canonical,
+    site: 'mediafire',
+    sourceExternalId: target.key,
+    title: cleanTitle && !/^mediafire$/i.test(cleanTitle) ? cleanTitle : null,
+    author: null,
+    version,
+    updatedAt: effectiveUpdatedAt,
+    remoteFiles: [
+      {
+        fileName: fname,
+        version,
+        updatedAt: effectiveUpdatedAt,
+      },
+    ],
+    isAuthOrChallengePage: false,
+  };
+}
+
 /**
  * Passive background update check for a tracked mod:
  * - CurseForge (when user configured a personal x-api-key): queries CurseForge Core API cleanly
@@ -710,9 +1116,11 @@ export async function checkTrackedModUpdate(
     };
   }
 
-  const site = mod.sourceSite || detectSourceSite(mod.sourceUrl);
+  const fetchUrl = normalizeModSourceUrl(mod.sourceUrl);
+  const detectedSite = detectSourceSite(fetchUrl);
+  const site = detectedSite !== 'generic' ? detectedSite : mod.sourceSite || 'generic';
   const settings = db.getSettings();
-  const urlKey = canonicalSourceUrlKey(mod.sourceUrl);
+  const urlKey = canonicalSourceUrlKey(fetchUrl);
 
   // Reuse already-scraped page metadata within the same "Check All" batch for shared-URL mods
   if (batchMetaCache && urlKey && batchMetaCache.has(urlKey)) {
@@ -725,7 +1133,7 @@ export async function checkTrackedModUpdate(
   }
 
   // 2. GitHub Releases public API for GitHub-hosted Sims 4 mods
-  const ghRepo = extractGitHubRepo(mod.sourceUrl);
+  const ghRepo = extractGitHubRepo(fetchUrl);
   if (ghRepo) {
     try {
       const r = await fetch(
@@ -762,7 +1170,7 @@ export async function checkTrackedModUpdate(
             };
           });
         const ghMeta: BrowserPageMetadata = {
-          url: mod.sourceUrl,
+          url: fetchUrl,
           site: 'generic',
           title: rel.name || ghRepo.repo,
           author: ghRepo.owner,
@@ -780,13 +1188,23 @@ export async function checkTrackedModUpdate(
     }
   }
 
-  // 3. Polite HTTP metadata fetch for LoversLab / wicked.cc / Patreon / CurseForge (no key) / Generic
+  // 2b. MediaFire public JSON API for shared folders & files
+  if (site === 'mediafire') {
+    const mfMeta = await fetchMediaFireMetadata(fetchUrl, pageFetchImpl);
+    if (mfMeta) {
+      if (batchMetaCache && urlKey) batchMetaCache.set(urlKey, mfMeta);
+      cacheBrowserPageMetadata(mfMeta);
+      return applyMetadataToMod(db, mod, mfMeta, now);
+    }
+  }
+
+  // 3. Polite HTTP metadata fetch for LoversLab / wicked.cc / Patreon / Sim File Share / CurseForge (no key) / Generic
   //    Uses the authenticated In-App Browser session (persist:mod-browser) when available so
   //    existing sign-in cookies & Cloudflare clearance are respected cleanly.
   try {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 12_000);
-    const resp = await pageFetchImpl(mod.sourceUrl, {
+    const resp = await pageFetchImpl(fetchUrl, {
       method: 'GET',
       redirect: 'follow',
       signal: controller.signal,
@@ -834,17 +1252,44 @@ export async function checkTrackedModUpdate(
       };
     }
 
+    const contentType = (resp.headers?.get?.('content-type') ?? '').toLowerCase();
+    if (
+      contentType &&
+      !contentType.includes('text/html') &&
+      !contentType.includes('application/xhtml') &&
+      !contentType.includes('text/plain') &&
+      !contentType.includes('application/json') &&
+      !contentType.includes('application/xml')
+    ) {
+      const msg =
+        'This URL points directly to a binary download rather than an info page. Link the creator post or file info page instead.';
+      db.updateTrackedMod(mod.id, {
+        lastCheckedAt: now,
+        updateStatus: 'needs_browser_check',
+        lastError: msg,
+      });
+      return {
+        trackedModId: mod.id,
+        status: 'needs_browser_check',
+        remoteVersion: mod.remoteVersion,
+        remoteUpdatedAt: mod.remoteUpdatedAt,
+        message: msg,
+      };
+    }
+
     const html = await resp.text();
     const meta =
       site === 'loverslab'
-        ? parseLoversLabHtml(html, mod.sourceUrl)
+        ? parseLoversLabHtml(html, fetchUrl)
         : site === 'wickedcc'
-          ? parseWickedCcHtml(html, mod.sourceUrl)
+          ? parseWickedCcHtml(html, fetchUrl)
           : site === 'patreon'
-            ? parsePatreonHtml(html, mod.sourceUrl)
+            ? parsePatreonHtml(html, fetchUrl)
             : site === 'modthesims'
-              ? parseModTheSimsHtml(html, mod.sourceUrl)
-              : parseGenericHtml(html, mod.sourceUrl);
+              ? parseModTheSimsHtml(html, fetchUrl)
+              : site === 'simfileshare'
+                ? parseSimFileShareHtml(html, fetchUrl)
+                : parseGenericHtml(html, fetchUrl);
 
     if (meta.isAuthOrChallengePage) {
       const cached = urlKey ? sessionUrlCache.get(urlKey) : undefined;
@@ -1152,13 +1597,15 @@ export function applyMetadataToMod(
   // (e.g. "AWE-Core") on a multi-file page, never overwrite its version with the main page's
   // unrelated version when the individual file list wasn't visible yet!
   if (mod.sourceFilePattern && !matchedRemoteFile) {
-    const hint =
-      meta.site === 'loverslab'
+    const hint = meta.isPaywalled
+      ? 'Post is locked on Patreon — an active paid membership is required to access download attachments.'
+      : meta.site === 'loverslab'
         ? `File matching "${mod.sourceFilePattern}" wasn't visible on the main page — click "Download this file" to open the file list popup, then click "Read Version from Page".`
         : `No download attachment matching "${mod.sourceFilePattern}" was found on this page.`;
     db.updateTrackedMod(mod.id, {
       lastCheckedAt: now,
       updateStatus: 'needs_browser_check',
+      isPaywalled: Boolean(meta.isPaywalled),
       lastError: hint,
     });
     return {
@@ -1167,6 +1614,7 @@ export function applyMetadataToMod(
       remoteVersion: mod.remoteVersion,
       remoteUpdatedAt: meta.updatedAt ?? mod.remoteUpdatedAt,
       detectedTitle: meta.title,
+      isPaywalled: Boolean(meta.isPaywalled),
       message: hint,
     };
   }
@@ -1178,10 +1626,14 @@ export function applyMetadataToMod(
     (effectiveUpdatedAt ? parseDateVersionToIso(effectiveUpdatedAt) ?? effectiveUpdatedAt : null);
 
   if (!remoteVersion && !effectiveUpdatedAt) {
+    const noVerMsg = meta.isPaywalled
+      ? 'Post is locked on Patreon — active paid membership required to view downloads.'
+      : 'No version or update date detected automatically on page.';
     db.updateTrackedMod(mod.id, {
       lastCheckedAt: now,
       updateStatus: 'needs_browser_check',
-      lastError: 'No version or update date detected automatically on page.',
+      isPaywalled: Boolean(meta.isPaywalled),
+      lastError: noVerMsg,
     });
     return {
       trackedModId: mod.id,
@@ -1189,7 +1641,8 @@ export function applyMetadataToMod(
       remoteVersion: mod.remoteVersion,
       remoteUpdatedAt: meta.updatedAt ?? mod.remoteUpdatedAt,
       detectedTitle: meta.title,
-      message: 'Opened page cleanly, but no explicit version or upload date was detected.',
+      isPaywalled: Boolean(meta.isPaywalled),
+      message: noVerMsg,
     };
   }
 
@@ -1209,21 +1662,23 @@ export function applyMetadataToMod(
     remoteUpdatedAt: effectiveUpdatedAt,
     lastCheckedAt: now,
     updateStatus: status,
+    isPaywalled: Boolean(meta.isPaywalled),
     lastError: null,
   });
 
   const fileTag = matchedRemoteFile ? ` [${matchedRemoteFile.fileName}]` : '';
+  const paywallTag = meta.isPaywalled ? ' (Locked on Patreon — subscription required)' : '';
   const localDateLabel = mod.localMtimeMs ? formatDateYmd(mod.localMtimeMs) : null;
   const remoteDateLabel = evalRes.remoteDateMs ? formatDateYmd(evalRes.remoteDateMs) : null;
   let message: string;
   if (hasUpdate && evalRes.reason === 'remote_file_newer' && remoteDateLabel && localDateLabel) {
-    message = `Update available: uploaded ${remoteDateLabel} is newer than on-disk file (${localDateLabel})${fileTag}`;
+    message = `Update available: uploaded ${remoteDateLabel} is newer than on-disk file (${localDateLabel})${fileTag}${paywallTag}`;
   } else if (!hasUpdate && evalRes.reason === 'up_to_date_date' && remoteDateLabel && localDateLabel) {
-    message = `Up to date: on-disk file (${localDateLabel}) is current vs remote upload (${remoteDateLabel})${fileTag}`;
+    message = `Up to date: on-disk file (${localDateLabel}) is current vs remote upload (${remoteDateLabel})${fileTag}${paywallTag}`;
   } else if (hasUpdate) {
-    message = `Update available: ${remoteVersion ?? remoteDateLabel}${fileTag} (installed: ${mod.installedVersion ?? localDateLabel ?? 'unset'})`;
+    message = `Update available: ${remoteVersion ?? remoteDateLabel}${fileTag} (installed: ${mod.installedVersion ?? localDateLabel ?? 'unset'})${paywallTag}`;
   } else {
-    message = `Up to date (${remoteVersion ?? remoteDateLabel})${fileTag}`;
+    message = `Up to date (${remoteVersion ?? remoteDateLabel})${fileTag}${paywallTag}`;
   }
 
   return {
@@ -1232,6 +1687,7 @@ export function applyMetadataToMod(
     remoteVersion,
     remoteUpdatedAt: effectiveUpdatedAt,
     detectedTitle: meta.title,
+    isPaywalled: Boolean(meta.isPaywalled),
     message,
   };
 }
@@ -1487,14 +1943,15 @@ export function parsePatreonHtml(html: string, url: string): BrowserPageMetadata
 
   const requirements = extractRequirementsFromHtml(html);
 
-  const isPaywalled =
-    remoteFiles.length === 0 &&
-    (/"current_user_can_view"\s*:\s*false/i.test(html) ||
-      /"can_view"\s*:\s*false/i.test(html) ||
-      /"is_locked"\s*:\s*true/i.test(html) ||
-      /\b(?:join\s+to\s+unlock|unlock\s+this\s+post|become\s+a\s+member\s+to\s+unlock|subscribe\s+to\s+unlock)\b/i.test(
-        textWithLines
-      ));
+  const hasExplicitPatreonLock =
+    /"current_user_can_view"\s*:\s*false/i.test(html) ||
+    /"can_view"\s*:\s*false/i.test(html) ||
+    /"is_locked"\s*:\s*true/i.test(html);
+  const hasPaywallCta =
+    /\b(?:join\s+to\s+unlock|upgrade\s+to\s+unlock|upgrade\s+your\s+membership|unlock\s+this\s+post|become\s+a\s+member\s+to\s+unlock|subscribe\s+to\s+unlock|join\s+now\s+to\s+unlock)\b/i.test(
+      textWithLines
+    );
+  const isPaywalled = hasExplicitPatreonLock || (remoteFiles.length === 0 && hasPaywallCta);
 
   const postUpdatedAt = newestDate ?? newestFallbackTsRaw;
   if (postUpdatedAt) {
@@ -1528,19 +1985,45 @@ export function parseGenericHtml(html: string, url: string): BrowserPageMetadata
     /<meta[^>]+property="og:title"[^>]+content="([^"]+)"/i.exec(html) ??
     /<meta[^>]+name="twitter:title"[^>]+content="([^"]+)"/i.exec(html) ??
     /<title>([\s\S]*?)<\/title>/i.exec(html);
-  const title = titleMatch
+  const rawTitleClean = titleMatch
     ? stripHtml(titleMatch[1])
-        .replace(/\s*[|\-–]\s*(Patreon|itch\.io|Tumblr|GitHub|CurseForge|Mod\s*The\s*Sims).*$/i, '')
+        .replace(
+          /\s*[|\-–]\s*(Patreon|itch\.io|Tumblr|GitHub|CurseForge|Mod\s*The\s*Sims|MediaFire|Sim\s*File\s*Share).*$/i,
+          ''
+        )
         .trim()
     : null;
+  const title =
+    rawTitleClean && !/^(mediafire|sim\s*file\s*share)$/i.test(rawTitleClean) ? rawTitleClean : null;
   const authorMatch =
     /<meta[^>]+name="author"[^>]+content="([^"]+)"/i.exec(html) ??
     /<meta[^>]+property="og:site_name"[^>]+content="([^"]+)"/i.exec(html);
   const rawAuthor = authorMatch ? stripHtml(authorMatch[1]).trim() : null;
-  const author =
-    rawAuthor && !/^(patreon|itch\.io|tumblr|github|curseforge|mod\s*the\s*sims)$/i.test(rawAuthor)
+  let author =
+    rawAuthor &&
+    !/^(patreon|itch\.io|tumblr|github|curseforge|mod\s*the\s*sims|mediafire|sim\s*file\s*share)$/i.test(
+      rawAuthor
+    )
       ? rawAuthor
       : null;
+  if (!author) {
+    // Extract Tumblr creator blog name from https://www.tumblr.com/<blog>/<postId> or https://<blog>.tumblr.com/...
+    try {
+      const u = new URL(url);
+      const h = u.hostname.toLowerCase();
+      if (h === 'tumblr.com' || h === 'www.tumblr.com') {
+        const seg = u.pathname.split('/').filter(Boolean)[0];
+        if (seg && !/^(blog|post|tagged|search|dashboard|explore)$/i.test(seg)) {
+          author = decodeURIComponent(seg);
+        }
+      } else if (h.endsWith('.tumblr.com')) {
+        const sub = h.slice(0, -'.tumblr.com'.length);
+        if (sub && sub !== 'www') author = sub;
+      }
+    } catch {
+      // ignore invalid url
+    }
+  }
 
   // Strip <script>, <style>, and HTML comments BEFORE running any version/date regexes so
   // frontend library versions (e.g. jQuery/Bootstrap "v3.5.0") are NEVER scraped as mod versions!
@@ -1601,7 +2084,9 @@ export function parseGenericHtml(html: string, url: string): BrowserPageMetadata
 
   const updatedMatch =
     /<meta[^>]+property="article:modified_time"[^>]+content="([^"]+)"/i.exec(html) ??
-    /<time[^>]+datetime="([^"]+)"/i.exec(html);
+    /<meta[^>]+property="article:published_time"[^>]+content="([^"]+)"/i.exec(html) ??
+    /<time[^>]+datetime="([^"]+)"/i.exec(html) ??
+    /"date(?:Modified|Published)"\s*:\s*"(20\d{2}-\d{2}-\d{2}[^"]*)"/i.exec(html);
   const visibleUpdatedMatch =
     /\b(?:Last\s+Updated|Updated\s+On|Updated|Released)\s*[:\-–]\s*([^\n]{4,80})/i.exec(
       nonPatchLines
@@ -1798,7 +2283,36 @@ export async function probeModSourceUrl(
     }
   }
 
-  // 3. Polite HTTP GET for LoversLab, wicked.cc, Patreon, Itch.io, Tumblr, creator blogs
+  // 2b. MediaFire public JSON API for shared folders & files
+  if (site === 'mediafire') {
+    const mfMeta = await fetchMediaFireMetadata(normalized, fetchImpl);
+    if (mfMeta) {
+      const fileCountNote =
+        mfMeta.remoteFiles && mfMeta.remoteFiles.length > 1
+          ? ` — ${mfMeta.remoteFiles.length} files detected`
+          : '';
+      const mfResult: UrlProbeResult = {
+        ok: true,
+        canonicalUrl: mfMeta.url,
+        sourceSite: 'mediafire',
+        sourceExternalId: mfMeta.sourceExternalId ?? null,
+        title: mfMeta.title,
+        author: mfMeta.author,
+        version: mfMeta.version,
+        updatedAt: mfMeta.updatedAt,
+        remoteFiles: mfMeta.remoteFiles,
+        directDownloadStatus: 'unknown',
+        requiresBrowser: false,
+        message: mfMeta.title
+          ? `Fetched MediaFire metadata for "${mfMeta.title}"${mfMeta.version ? ` (${mfMeta.version})` : ''}${fileCountNote}.`
+          : `Fetched MediaFire file list${fileCountNote}.`,
+      };
+      setSessionUrlProbeCache(mfResult, mfMeta);
+      return mfResult;
+    }
+  }
+
+  // 3. Polite HTTP GET for LoversLab, wicked.cc, Patreon, Sim File Share, Itch.io, Tumblr, creator blogs
   try {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 12_000);
@@ -1844,6 +2358,31 @@ export async function probeModSourceUrl(
       };
     }
 
+    const contentType = (resp.headers?.get?.('content-type') ?? '').toLowerCase();
+    if (
+      contentType &&
+      !contentType.includes('text/html') &&
+      !contentType.includes('application/xhtml') &&
+      !contentType.includes('text/plain') &&
+      !contentType.includes('application/json') &&
+      !contentType.includes('application/xml')
+    ) {
+      return {
+        ok: false,
+        canonicalUrl: normalized,
+        sourceSite: site,
+        sourceExternalId: null,
+        title: null,
+        author: null,
+        version: null,
+        updatedAt: null,
+        directDownloadStatus: 'unknown',
+        requiresBrowser: false,
+        message:
+          'This URL is a direct binary download rather than an info page. Paste the creator post or file info page URL instead.',
+      };
+    }
+
     const html = await resp.text();
     const meta =
       site === 'loverslab'
@@ -1854,7 +2393,9 @@ export async function probeModSourceUrl(
             ? parsePatreonHtml(html, normalized)
             : site === 'modthesims'
               ? parseModTheSimsHtml(html, normalized)
-              : parseGenericHtml(html, normalized);
+              : site === 'simfileshare'
+                ? parseSimFileShareHtml(html, normalized)
+                : parseGenericHtml(html, normalized);
 
     if (site === 'loverslab' && !meta.isAuthOrChallengePage) {
       const dlFiles = await fetchLoversLabDownloadFiles(normalized, pageFetchImpl);
@@ -2029,6 +2570,8 @@ export const BROWSER_PAGE_INSPECT_SCRIPT = `(() => {
   else if (host.includes('curseforge.com')) site = 'curseforge';
   else if (host.includes('patreon.com')) site = 'patreon';
   else if (host.includes('modthesims.info') || host.includes('modthesims.com')) site = 'modthesims';
+  else if (host.includes('simfileshare.net')) site = 'simfileshare';
+  else if (host.includes('mediafire.com')) site = 'mediafire';
 
   // Read enough of long creator posts (e.g. Patreon changelogs & bottom Attachments) without cutting off early
   const bodyText = (document.body?.innerText || '').slice(0, 80000);
@@ -2049,7 +2592,10 @@ export const BROWSER_PAGE_INSPECT_SCRIPT = `(() => {
       /^loading\\b/.test(t) ||
       /^please\\s+wait\\b/.test(t) ||
       t === 'download' ||
-      t === 'files'
+      t === 'files' ||
+      t === 'mediafire' ||
+      t === 'sim file share' ||
+      /^filehousing\\s+for\\s+simmers\\b/.test(t)
     );
   };
 
@@ -2072,10 +2618,31 @@ export const BROWSER_PAGE_INSPECT_SCRIPT = `(() => {
     .trim();
   const safeOgTitle = ogTitle && !isPlaceholderHeading(ogTitle) ? ogTitle : null;
   let rawTitle = (cfProjectTitle || h1 || safeOgTitle || (!isPlaceholderHeading(cleanDocTitle) ? cleanDocTitle : '') || '')
-    .replace(/^\\s*Mod\\s*The\\s*Sims\\s*[-–:|]\\s*/i, '')
+    .replace(/^\\s*(?:Mod\\s*The\\s*Sims|Sim\\s*File\\s*Share)\\s*[-–:|]\\s*/i, '')
     .replace(/\\s*[-|–]\\s*(?:Download|Files)\\s*[-|–].*$/i, '')
-    .replace(/\\s*[-|–]\\s*(?:The\\s+Sims\\s+4\\s+[^-|–]*[-|–]\\s*)?(LoversLab|Wicked\\.?CC|CurseForge|Patreon|Mod\\s*The\\s*Sims).*$/i, '')
+    .replace(/\\s*[-|–]\\s*(?:The\\s+Sims\\s+4\\s+[^-|–]*[-|–]\\s*)?(LoversLab|Wicked\\.?CC|CurseForge|Patreon|Mod\\s*The\\s*Sims|Sim\\s*File\\s*Share|MediaFire).*$/i, '')
     .trim();
+  let mediaFireSharedAuthor = null;
+  if (site === 'mediafire') {
+    const mfBanner = /^([^\\n]{2,80})\\s+shared\\s+by\\s+"([^"]{1,60})"/im.exec(bodyText.slice(0, 4000));
+    if (mfBanner) {
+      rawTitle = mfBanner[1].trim();
+      mediaFireSharedAuthor = mfBanner[2].trim();
+    } else if (isPlaceholderHeading(rawTitle)) {
+      const slugParts = (window.location.pathname || '').split('/').filter(Boolean);
+      if (slugParts.length >= 3 && (slugParts[0] === 'folder' || slugParts[0] === 'file')) {
+        rawTitle = decodeURIComponent(slugParts[2]).replace(/_+/g, ' ').trim();
+      } else {
+        rawTitle = '';
+      }
+    }
+  }
+  if (site === 'simfileshare' && rawTitle) {
+    rawTitle = rawTitle.replace(/\\s*\\(\\s*\\d+(?:\\.\\d+)?\\s*(?:bytes?|b|kb|mb|gb)\\s*\\)\\s*$/i, '').trim();
+    if (/\\.(package|ts4script|zip|rar|7z)$/i.test(rawTitle)) {
+      rawTitle = rawTitle.replace(/\\.(package|ts4script|zip|rar|7z)$/i, '').replace(/_+/g, ' ').trim();
+    }
+  }
   if (!rawTitle && site === 'curseforge') {
     const slugMatch = /\\/sims4\\/[^/]+\\/([^/?#]+)/i.exec(window.location.pathname || '');
     if (slugMatch && slugMatch[1] && slugMatch[1].toLowerCase() !== 'download') {
@@ -2107,7 +2674,7 @@ export const BROWSER_PAGE_INSPECT_SCRIPT = `(() => {
     if (!txt) return null;
     let best = null;
     const put = (iso) => { if (iso && (!best || iso > best)) best = iso; };
-    for (const m of txt.matchAll(/\\b(20\\d{2})[-_./](0[1-9]|1[0-2])[-_./](0[1-9]|[12]\\d|3[01])\\b/g)) {
+    for (const m of txt.matchAll(/(?:^|[^\\d])(20\\d{2})[-_./](0[1-9]|1[0-2])[-_./](0[1-9]|[12]\\d|3[01])(?=$|[^\\d])/g)) {
       put(fmtIso(Number(m[1]), Number(m[2]), Number(m[3])));
     }
     for (const m of txt.matchAll(/(?:^|[^\\d])(0?[1-9]|1[0-2])[-_./](0?[1-9]|[12]\\d|3[01])[-_./](20\\d{2})(?=$|[^\\d])/g)) {
@@ -2206,6 +2773,7 @@ export const BROWSER_PAGE_INSPECT_SCRIPT = `(() => {
       attachmentItems.push({ text: tok, uploadedAt: null });
     }
   }
+  const isBareEditionTag = (v) => Boolean(v && /^v\\d{1,2}$/i.test(String(v).trim()));
   const attachmentVers = [];
   const remoteFiles = [];
   const seenRemoteFiles = new Map();
@@ -2215,10 +2783,11 @@ export const BROWSER_PAGE_INSPECT_SCRIPT = `(() => {
     const vm = /(?:^|[\\s._(\\[-])(v(?:er(?:sion)?)?[\\s._-]*\\d+(?:\\.\\d+)*[a-z]?)(?=$|[\\s._)\\]-])/i.exec(cleanAt)
       || /(?:^|[\\s._(\\[-])(\\d+\\.\\d+(?:\\.\\d+)*[a-z]?)(?=$|[\\s._)\\]-])/i.exec(cleanAt.replace(/\\.(zip|rar|7z|package|ts4script)$/i, ''));
     const ad = findNewestDate(cleanAt);
-    const extractedVer = (vm && !findNewestDate(vm[1])) ? cleanMetaText(vm[1]) : (ad || null);
-    if (vm && !findNewestDate(vm[1])) {
-      const cleanedV = cleanMetaText(vm[1]);
-      if (cleanedV) attachmentVers.push(cleanedV);
+    const cleanedV = (vm && !findNewestDate(vm[1])) ? cleanMetaText(vm[1]) : null;
+    const effectiveFileNonDateVer = (site === 'wickedcc' && ad && isBareEditionTag(cleanedV)) ? null : cleanedV;
+    const extractedVer = effectiveFileNonDateVer || ad || null;
+    if (effectiveFileNonDateVer) {
+      attachmentVers.push(effectiveFileNonDateVer);
     }
     if (ad && (!attachmentDate || ad > attachmentDate)) attachmentDate = ad;
     if (cleanAt && /\\.(zip|rar|7z|package|ts4script)$/i.test(cleanAt)) {
@@ -2253,8 +2822,8 @@ export const BROWSER_PAGE_INSPECT_SCRIPT = `(() => {
     }
   }
 
-  let explicitVer = titleVer;
-  if (!explicitVer && site !== 'modthesims') {
+  let bodyExplicitVer = null;
+  if (site !== 'modthesims' && site !== 'simfileshare' && site !== 'mediafire') {
     const nonPatchBody = bodyText
       .slice(0, 12000)
       .split('\\n')
@@ -2269,11 +2838,12 @@ export const BROWSER_PAGE_INSPECT_SCRIPT = `(() => {
     for (const rx of versionRegexes) {
       const m = rx.exec(nonPatchBody);
       if (m && m[1].length <= 32 && !isSims4PatchVer(m[1])) {
-        explicitVer = cleanMetaText(m[1]);
+        bodyExplicitVer = cleanMetaText(m[1]);
         break;
       }
     }
   }
+  const explicitVer = titleVer || bodyExplicitVer;
 
   // 3. Inspect ALL heading-style UPDATES / CHANGELOG / LAST UPDATED blocks for newest release date (e.g. "*03/21/2026")
   let changelogDate = null;
@@ -2283,7 +2853,7 @@ export const BROWSER_PAGE_INSPECT_SCRIPT = `(() => {
   for (const m of bodyText.matchAll(/(?:^|\\n)\\s*(?:updates?|changelog|patch\\s+notes?|release\\s+notes?|what'?s\\s+new)\\s*(?:[:\\-–]|\\n)([\\s\\S]{0,3500})/gi)) {
     putChangelog(findNewestDate(m[1]));
   }
-  for (const m of bodyText.matchAll(/\\b(?:last\\s+updated|updated\\s+on|updated)\\s*[:\\-–]?\\s*([^\\n]{0,120})/gi)) {
+  for (const m of bodyText.matchAll(/\\b(?:last\\s+updated|updated\\s+on|updated|uploaded)\\s*[:\\-–]?\\s*([^\\n]{0,120})/gi)) {
     putChangelog(findNewestDate(m[1]));
   }
 
@@ -2307,20 +2877,26 @@ export const BROWSER_PAGE_INSPECT_SCRIPT = `(() => {
   const chosenDates = site === 'patreon' && primaryDates.length > 0 ? primaryDates : fallbackDates;
   const newestDate = chosenDates.length > 0 ? chosenDates[chosenDates.length - 1] : null;
   const wccFileOrTitleDate = attachmentDate || titleDate;
+  const wccPreferredTitleVer =
+    titleVer && !(wccFileOrTitleDate && isBareEditionTag(titleVer)) ? titleVer : null;
+  const wccPreferredBodyVer =
+    bodyExplicitVer && !(wccFileOrTitleDate && isBareEditionTag(bodyExplicitVer)) ? bodyExplicitVer : null;
+  const wccPreferredAttVer =
+    attachmentVer && !(wccFileOrTitleDate && isBareEditionTag(attachmentVer)) ? attachmentVer : null;
 
   // Prefer authoritative site-specific version:
   // - LoversLab: IPS header badge / "What's New in Version" / title version -> attachment -> date
   // - Patreon: attachment version / newest date -> explicit version
   // - wicked.cc: explicit Current Version (e.g. LL.4.0) / attachment / title version or file date -> page date
-  // - Mod The Sims: title version -> Updated/Uploaded date
+  // - Mod The Sims / Sim File Share / MediaFire: title version -> date -> attachment
   // - Other sites: title/explicit version -> attachment -> newest date
   const version = site === 'patreon'
     ? (attachmentVer || newestDate || explicitVer)
     : site === 'loverslab'
       ? (loversLabVer || titleVer || attachmentVer || explicitVer || newestDate)
       : site === 'wickedcc'
-        ? (explicitVer || attachmentVer || wccFileOrTitleDate || newestDate)
-        : site === 'modthesims'
+        ? (wccPreferredBodyVer || wccPreferredAttVer || wccPreferredTitleVer || wccFileOrTitleDate || newestDate)
+        : (site === 'modthesims' || site === 'simfileshare' || site === 'mediafire')
           ? (titleVer || newestDate || attachmentVer)
           : (explicitVer || attachmentVer || newestDate);
   const updatedAt = site === 'wickedcc'
@@ -2369,6 +2945,18 @@ export const BROWSER_PAGE_INSPECT_SCRIPT = `(() => {
       const uploaderMatch = /\\bUPLOADER\\s*\\n+\\s*([^\\n\\r]{2,60})/i.exec(bodyText);
       if (uploaderMatch) rawAuthor = uploaderMatch[1].trim();
     }
+  }
+  if (!rawAuthor && site === 'simfileshare') {
+    const sfsAuthorMatch = /\\b(?:Shared\\s+by|Uploaded\\s+by)\\s*:?\\s*([^\\n\\r]{2,60})/i.exec(bodyText);
+    if (sfsAuthorMatch && !/^sim\\s*file\\s*share$/i.test(sfsAuthorMatch[1].trim())) {
+      rawAuthor = sfsAuthorMatch[1].trim();
+    }
+  }
+  if (!rawAuthor && site === 'mediafire' && mediaFireSharedAuthor) {
+    rawAuthor = mediaFireSharedAuthor;
+  }
+  if (rawAuthor && /^(mediafire|sim\\s*file\\s*share)$/i.test(rawAuthor.trim())) {
+    rawAuthor = null;
   }
   const author = cleanMetaText(rawAuthor);
 
@@ -2427,10 +3015,13 @@ export const BROWSER_PAGE_INSPECT_SCRIPT = `(() => {
     }
   });
 
+  const hasPatreonAttachmentAnchor =
+    site === 'patreon' &&
+    Boolean(document.querySelector('a[href*="/file?"], [data-tag*="attachment"] a, [data-tag="post-attachment-link"]'));
   const isPaywalled =
     site === 'patreon' &&
-    remoteFiles.length === 0 &&
-    /\\b(?:join\\s+to\\s+unlock|unlock\\s+this\\s+post|become\\s+a\\s+member\\s+to\\s+unlock|subscribe\\s+to\\s+unlock)\\b/i.test(bodyText);
+    !hasPatreonAttachmentAnchor &&
+    /\\b(?:join\\s+to\\s+unlock|upgrade\\s+to\\s+unlock|upgrade\\s+your\\s+membership|unlock\\s+this\\s+post|become\\s+a\\s+member\\s+to\\s+unlock|subscribe\\s+to\\s+unlock|join\\s+now\\s+to\\s+unlock)\\b/i.test(bodyText);
 
   return {
     url,

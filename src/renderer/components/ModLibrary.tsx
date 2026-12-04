@@ -289,6 +289,7 @@ export const ModLibrary: React.FC<ModLibraryProps> = ({
       if (filter.kind === 'scripts' && f.fileType !== 'ts4script') return false;
       if (filter.kind === 'warnings' && !f.depthExceeded) return false;
       if (filter.kind === 'untracked' && f.trackedModId !== null) return false;
+      if (filter.kind === 'root' && f.folderRelPath !== '') return false;
       if (filter.kind === 'category' && f.category !== filter.category) return false;
       if (filter.kind === 'folder') {
         const target = filter.relPath.toLowerCase();
@@ -389,8 +390,10 @@ export const ModLibrary: React.FC<ModLibraryProps> = ({
   };
 
   const headingLabel =
-    filter.kind === 'folder'
-      ? `Mods / ${filter.relPath}`
+    filter.kind === 'root'
+      ? 'Mods/ (Root — Loose Files)'
+      : filter.kind === 'folder'
+        ? `Mods / ${filter.relPath}`
       : filter.kind === 'category'
         ? CATEGORY_MAP[filter.category].label
         : filter.kind === 'disabled'

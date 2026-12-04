@@ -1,4 +1,5 @@
 import type { ModFileType, ModRequirement, RemoteFileCandidate, SourceSite } from './types';
+import { isBaseGameRequirementText, matchSims4PackRequirement } from './sims4-packs';
 
 export interface ParsedModFileName {
   fileType: ModFileType;
@@ -109,6 +110,30 @@ export function getFolderRelPath(relPath: string): string {
   const clean = toPosixRelPath(relPath);
   const idx = clean.lastIndexOf('/');
   return idx === -1 ? '' : clean.slice(0, idx);
+}
+
+/**
+ * Compute the lowest common ancestor (shared parent folder) across a set of Mods/ folder paths.
+ * Examples:
+ *   ["SpinningPlumbobs/CAS", "SpinningPlumbobs/Objects"] -> "SpinningPlumbobs"
+ *   ["SpinningPlumbobs/CAS", "SpinningPlumbobs"] -> "SpinningPlumbobs"
+ *   ["AuthorA/Mod", "AuthorB/Mod"] -> ""
+ */
+export function computeCommonFolderRelPath(folderRelPaths: string[]): string {
+  if (folderRelPaths.length === 0) return '';
+  const cleaned = folderRelPaths.map((p) => toPosixRelPath(p));
+  let prefix = cleaned[0] ? cleaned[0].split('/').filter(Boolean) : [];
+  for (let i = 1; i < cleaned.length; i++) {
+    if (prefix.length === 0) return '';
+    const parts = cleaned[i] ? cleaned[i].split('/').filter(Boolean) : [];
+    let commonLen = 0;
+    const maxLen = Math.min(prefix.length, parts.length);
+    while (commonLen < maxLen && prefix[commonLen].toLowerCase() === parts[commonLen].toLowerCase()) {
+      commonLen += 1;
+    }
+    prefix = prefix.slice(0, commonLen);
+  }
+  return prefix.join('/');
 }
 
 /**
@@ -240,7 +265,9 @@ export function extractNewestDateFromText(text: string): string | null {
     if (iso && (!newest || iso > newest)) newest = iso;
   };
 
-  for (const m of text.matchAll(/\b(20\d{2})[-_./](0[1-9]|1[0-2])[-_./](0[1-9]|[12]\d|3[01])\b/g)) {
+  for (const m of text.matchAll(
+    /(?:^|[^\d])(20\d{2})[-_./](0[1-9]|1[0-2])[-_./](0[1-9]|[12]\d|3[01])(?=$|[^\d])/g
+  )) {
     consider(formatIsoDate(Number(m[1]), Number(m[2]), Number(m[3])));
   }
   for (const m of text.matchAll(
@@ -282,6 +309,8 @@ export function detectSourceSite(url: string): SourceSite {
     ) {
       return 'modthesims';
     }
+    if (host === 'simfileshare.net' || host.endsWith('.simfileshare.net')) return 'simfileshare';
+    if (host === 'mediafire.com' || host.endsWith('.mediafire.com')) return 'mediafire';
   } catch {
     // ignore invalid URL
   }
@@ -560,6 +589,18 @@ export function normalizeModSourceUrl(rawUrl: string): string {
         }
       }
     }
+    if (host === 'simfileshare.net' || host.endsWith('.simfileshare.net')) {
+      // Rewrite direct-download links (/downloads/<id>/ or /download/<id>/?dl) to the clean
+      // Sim File Share info page (/download/<id>/) so Open in Browser & update checks see HTML metadata.
+      const sfsFileMatch = /^\/downloads?\/(\d+)\/?$/i.exec(parsed.pathname);
+      if (sfsFileMatch) {
+        parsed.hostname = 'simfileshare.net';
+        parsed.pathname = `/download/${sfsFileMatch[1]}/`;
+        parsed.search = '';
+        return parsed.toString();
+      }
+      parsed.searchParams.delete('dl');
+    }
     const transientParams = ['do', 'csrfKey', 'r', 'confirm', 'download', 'tab'];
     for (const key of transientParams) {
       parsed.searchParams.delete(key);
@@ -832,10 +873,17 @@ export function evaluateModUpdate(input: {
   if (installed && remote) {
     const versionIndicatesUpdate = isVersionDifferent(installed, remote);
     if (versionIndicatesUpdate) {
-      // If the remote "version" is purely a date (e.g. a Patreon master post edited on 2026-07-21
-      // while the zip filename still says 03_21_2026) and the user's files on disk (or acknowledged
-      // upload date) are ALREADY strictly newer than that remote date, do not falsely flag an update!
-      const remoteIsDateOnly = parseDateVersionToIso(remote) !== null;
+      // Handle date-versioned updates AND mixed date-vs-tag schemes (e.g. Installed "2026-09-29"
+      // vs Remote "V7" where Uploaded is "Sep 29, 2026" and On disk is newer):
+      // when either side is a date and the remote upload date is already matched or beaten, do not
+      // falsely flag raw string inequality ("2026-09-29" !== "v7")!
+      const installedDateIso = parseDateVersionToIso(installed);
+      const remoteDateIso = parseDateVersionToIso(remote);
+      const remoteIsDateOnly = remoteDateIso !== null;
+      const isDateVsTagMismatch =
+        (installedDateIso !== null && remoteDateIso === null) ||
+        (installedDateIso === null && remoteDateIso !== null);
+
       if (
         remoteIsDateOnly &&
         ((effectiveLocalMs !== null &&
@@ -850,6 +898,28 @@ export function evaluateModUpdate(input: {
           remoteDateMs,
         };
       }
+
+      if (isDateVsTagMismatch && remoteDateMs !== null) {
+        const installedDateMs = installedDateIso
+          ? parseFlexibleDateToMs(installedDateIso, nowMs)
+          : null;
+        const bestLocalDateMs =
+          effectiveLocalMs !== null && installedDateMs !== null
+            ? Math.max(effectiveLocalMs, installedDateMs)
+            : effectiveLocalMs ?? installedDateMs;
+        if (
+          isRemoteUploadAcknowledged ||
+          (bestLocalDateMs !== null && bestLocalDateMs >= remoteDateMs - ONE_DAY_MS)
+        ) {
+          return {
+            status: 'up_to_date',
+            hasUpdate: false,
+            reason: 'up_to_date_date',
+            remoteDateMs,
+          };
+        }
+      }
+
       return {
         status: 'update_available',
         hasUpdate: true,
@@ -1093,15 +1163,49 @@ function extractRequirementTokens(raw: string): string[] {
   );
 }
 
+export interface RequirementCheckStatus {
+  installed: boolean;
+  disabledOnly: boolean;
+  matchedBy: string | null;
+  kind?: 'base_game' | 'pack' | 'mod';
+  packCode?: string;
+}
+
 /**
- * Check whether a detected page requirement (e.g. "Lot51 core library", "AWE Pornography Career",
- * "WickedWhims") appears to be installed in the active Mods/ vault.
+ * Check whether a detected page requirement (e.g. "TS4 Base Game", "City Living",
+ * "Lot51 core library", "WickedWhims") is satisfied by Base Game, owned Sims 4 packs,
+ * or installed Mods/ files.
  */
 export function checkRequirementInstalled(
   req: ModRequirement,
   trackedMods: Array<{ name: string; sourceUrl: string; installRelDir: string }>,
-  files: Array<{ fileName: string; relPath: string; isDisabled: boolean }>
-): { installed: boolean; disabledOnly: boolean; matchedBy: string | null } {
+  files: Array<{ fileName: string; relPath: string; isDisabled: boolean }>,
+  ownedPackCodes: string[] = []
+): RequirementCheckStatus {
+  // 0a. Base Game is always owned by every Sims 4 player
+  if (isBaseGameRequirementText(req.name)) {
+    return {
+      installed: true,
+      disabledOnly: false,
+      matchedBy: 'The Sims 4 Base Game',
+      kind: 'base_game',
+    };
+  }
+
+  // 0b. Official Sims 4 Expansion / Game / Stuff Pack requirement
+  const matchedPack = matchSims4PackRequirement(req.name);
+  if (matchedPack) {
+    const ownedSet = new Set(ownedPackCodes.map((c) => c.trim().toUpperCase()));
+    const isOwned = ownedSet.has(matchedPack.code.toUpperCase());
+    return {
+      installed: isOwned,
+      disabledOnly: false,
+      matchedBy: isOwned ? `${matchedPack.name} (${matchedPack.code})` : null,
+      kind: 'pack',
+      packCode: matchedPack.code,
+    };
+  }
+
   // 1. Direct URL match against tracked mods
   if (req.url) {
     const reqUrlKey = canonicalSourceUrlKey(req.url);
@@ -1110,7 +1214,7 @@ export function checkRequirementInstalled(
         (m) => m.sourceUrl && canonicalSourceUrlKey(m.sourceUrl) === reqUrlKey
       );
       if (urlHit) {
-        return { installed: true, disabledOnly: false, matchedBy: urlHit.name };
+        return { installed: true, disabledOnly: false, matchedBy: urlHit.name, kind: 'mod' };
       }
     }
   }

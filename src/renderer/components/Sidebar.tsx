@@ -39,6 +39,7 @@ export type LibraryFilter =
   | { kind: 'scripts' }
   | { kind: 'warnings' }
   | { kind: 'untracked' }
+  | { kind: 'root' }
   | { kind: 'category'; category: ModCategory }
   | { kind: 'folder'; relPath: string };
 
@@ -201,6 +202,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const untrackedFilesCount = scan
     ? scan.files.filter((f) => f.trackedModId === null).length
     : undefined;
+  const rootFiles = scan ? scan.files.filter((f) => f.folderRelPath === '') : [];
+  const rootFilesCount = rootFiles.length;
+  const rootDisabledCount = rootFiles.filter((f) => f.isDisabled).length;
+  const totalFoldersCount = (scan?.folders.length ?? 0) + (rootFilesCount > 0 ? 1 : 0);
 
   return (
     <aside className="w-64 shrink-0 bg-slate-900/95 border-r border-slate-800 flex flex-col h-screen select-none">
@@ -403,14 +408,35 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
         <div className="space-y-0.5">
           <div className="px-2 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500 flex items-center justify-between">
-            <span>Author Subfolders</span>
-            <span className="font-normal text-slate-600">{scan?.folders.length ?? 0}</span>
+            <span>Folders</span>
+            <span className="font-normal text-slate-600">{totalFoldersCount}</span>
           </div>
+          {rootFilesCount > 0 && (
+            <div
+              className={`flex items-center gap-1 px-2 py-1.5 rounded-md text-xs cursor-pointer transition-colors ${
+                activeTab === 'library' && filter.kind === 'root'
+                  ? 'bg-emerald-500/15 text-emerald-300 font-medium'
+                  : 'text-slate-300 hover:bg-slate-800/80'
+              }`}
+              title="Show loose mod files sitting directly in Mods/ (outside any subfolder)"
+              onClick={() => {
+                onTabChange('library');
+                onFilterChange({ kind: 'root' });
+              }}
+            >
+              <span className="w-4 shrink-0" />
+              <FolderOpen className="w-3.5 h-3.5 text-amber-400/80 shrink-0" />
+              <span className="truncate flex-1">Mods/ (Root)</span>
+              <span className="text-[10px] text-slate-500 tabular-nums shrink-0">
+                {rootDisabledCount > 0 ? `${rootDisabledCount}/${rootFilesCount} off` : rootFilesCount}
+              </span>
+            </div>
+          )}
           {scan && scan.folders.length > 0 ? (
             scan.folders.map(renderFolder)
-          ) : (
-            <div className="px-2 py-2 text-xs text-slate-500">No subfolders found</div>
-          )}
+          ) : rootFilesCount === 0 ? (
+            <div className="px-2 py-2 text-xs text-slate-500">No folders found</div>
+          ) : null}
         </div>
       </div>
 

@@ -15,6 +15,7 @@ import {
   FileStack,
   ChevronDown,
   ChevronRight,
+  AlertTriangle,
 } from 'lucide-react';
 import type {
   BrowserPageMetadata,
@@ -30,10 +31,12 @@ import type {
 } from '../../shared/types';
 import {
   canonicalSourceUrlKey,
+  computeCommonFolderRelPath,
   detectSourceSite,
   normalizeFileMatchText,
   normalizeModSourceUrl,
   scoreFileNameForTrackedMod,
+  toPosixRelPath,
 } from '../../shared/normalize';
 
 export interface SaveTrackedModOptions {
@@ -98,8 +101,9 @@ export const TrackModModal: React.FC<TrackModModalProps> = ({
   const initialDir =
     editing?.installRelDir ??
     prefillFolder ??
-    prefillFiles?.[0]?.folderRelPath ??
-    '';
+    (prefillFiles && prefillFiles.length > 0
+      ? computeCommonFolderRelPath(prefillFiles.map((f) => f.folderRelPath))
+      : '');
 
   const [selectedFileIds, setSelectedFileIds] = useState<Set<number>>(() => {
     if (editing) {
@@ -138,6 +142,7 @@ export const TrackModModal: React.FC<TrackModModalProps> = ({
   );
   const [authorDirty, setAuthorDirty] = useState(Boolean(editing));
   const [installRelDir, setInstallRelDir] = useState(initialDir);
+  const [installDirDirty, setInstallDirDirty] = useState(Boolean(editing));
   const [ownershipMode, setOwnershipMode] = useState<OwnershipMode>(defaultOwnership);
   const [sourceUrl, setSourceUrl] = useState(editing?.sourceUrl ?? cleanBrowserUrl);
   const [sourceSite, setSourceSite] = useState<SourceSite>(
@@ -315,6 +320,26 @@ export const TrackModModal: React.FC<TrackModModalProps> = ({
     () => allFiles.filter((f) => selectedFileIds.has(f.id)),
     [allFiles, selectedFileIds]
   );
+
+  // Detect when selected files span multiple subfolders outside the current installRelDir
+  const { sharedFilesFolder, outOfFolderCount } = useMemo(() => {
+    if (selectedFilesList.length === 0) {
+      return { sharedFilesFolder: '', outOfFolderCount: 0 };
+    }
+    const shared = computeCommonFolderRelPath(selectedFilesList.map((f) => f.folderRelPath));
+    const cleanInstall = toPosixRelPath(installRelDir).toLowerCase();
+    if (!cleanInstall) {
+      return { sharedFilesFolder: shared, outOfFolderCount: 0 };
+    }
+    let outside = 0;
+    for (const f of selectedFilesList) {
+      const folder = toPosixRelPath(f.folderRelPath).toLowerCase();
+      if (folder !== cleanInstall && !folder.startsWith(`${cleanInstall}/`)) {
+        outside += 1;
+      }
+    }
+    return { sharedFilesFolder: shared, outOfFolderCount: outside };
+  }, [selectedFilesList, installRelDir]);
 
   // Sibling untracked files in the same folder (handy 1-click "Include all N files in folder")
   const siblingFolderFiles = useMemo(() => {
@@ -513,13 +538,16 @@ export const TrackModModal: React.FC<TrackModModalProps> = ({
   };
 
   const handleAddFileToSelection = (file: ModFileRecord) => {
+    const nextFolders = [...selectedFilesList.map((f) => f.folderRelPath), file.folderRelPath];
     setSelectedFileIds((prev) => new Set(prev).add(file.id));
     setUnlinkedIds((prev) => {
       const next = new Set(prev);
       next.delete(file.id);
       return next;
     });
-    if (!installRelDir.trim() && file.folderRelPath) {
+    if (!installDirDirty) {
+      setInstallRelDir(computeCommonFolderRelPath(nextFolders));
+    } else if (!installRelDir.trim() && file.folderRelPath) {
       setInstallRelDir(file.folderRelPath);
     }
   };
@@ -905,7 +933,7 @@ export const TrackModModal: React.FC<TrackModModalProps> = ({
               {/* Any-Site Source URL + Fetch Details */}
               <div className="space-y-2 p-3.5 rounded-xl bg-slate-950/70 border border-slate-800">
                 <label className="block text-slate-200 font-semibold">
-                  Source Page URL (wicked.cc, LoversLab, CurseForge, Patreon, Mod The Sims, GitHub, etc.)
+                  Source Page URL (wicked.cc, LoversLab, CurseForge, Patreon, Mod The Sims, Sim File Share, MediaFire, etc.)
                 </label>
                 <div className="flex gap-2">
                   <input
@@ -1017,6 +1045,8 @@ export const TrackModModal: React.FC<TrackModModalProps> = ({
                       <option value="curseforge">CurseForge</option>
                       <option value="patreon">Patreon</option>
                       <option value="modthesims">Mod The Sims</option>
+                      <option value="simfileshare">Sim File Share</option>
+                      <option value="mediafire">MediaFire</option>
                       <option value="generic">GitHub / Itch.io / Other URL</option>
                     </select>
                   </div>
@@ -1186,7 +1216,10 @@ export const TrackModModal: React.FC<TrackModModalProps> = ({
                     <input
                       list="plumbob-existing-folders"
                       value={installRelDir}
-                      onChange={(e) => setInstallRelDir(e.target.value)}
+                      onChange={(e) => {
+                        setInstallRelDir(e.target.value);
+                        setInstallDirDirty(true);
+                      }}
                       placeholder="e.g. LittleMsSam or Noir/Hair"
                       className="w-full px-2.5 py-1.5 rounded-md bg-slate-900 border border-slate-700 text-slate-100"
                     />
@@ -1208,6 +1241,30 @@ export const TrackModModal: React.FC<TrackModModalProps> = ({
                     </select>
                   </div>
                 </div>
+
+                {/* Shared-parent warning when matched files span subfolders outside installRelDir */}
+                {outOfFolderCount > 0 && (
+                  <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-amber-500/10 border border-amber-500/35 text-[11px] text-amber-200 flex-wrap">
+                    <span className="inline-flex items-center gap-1.5 min-w-0">
+                      <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                      <span>
+                        {outOfFolderCount} matched file{outOfFolderCount === 1 ? '' : 's'} sit
+                        outside <code>Mods/{installRelDir}</code> — use the shared parent folder so
+                        updates preserve nested paths.
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setInstallRelDir(sharedFilesFolder);
+                        setInstallDirDirty(false);
+                      }}
+                      className="px-2 py-0.5 rounded bg-amber-500/25 hover:bg-amber-500/35 text-amber-100 font-semibold cursor-pointer shrink-0"
+                    >
+                      Use shared parent: {sharedFilesFolder || 'Mods/ (root)'}
+                    </button>
+                  </div>
+                )}
 
                 {/* Handy 1-click sibling file inclusion when starting from a single file */}
                 {siblingFolderFiles.length > 0 && (
@@ -1271,13 +1328,19 @@ export const TrackModModal: React.FC<TrackModModalProps> = ({
                         <button
                           type="button"
                           onClick={() => {
+                            const nextFolders = [
+                              ...selectedFilesList.map((f) => f.folderRelPath),
+                              ...pickerAllUntracked.map((f) => f.folderRelPath),
+                            ];
                             setSelectedFileIds((prev) => {
                               const next = new Set(prev);
                               for (const f of pickerAllUntracked) next.add(f.id);
                               return next;
                             });
-                            if (!installRelDir.trim() && pickerAllUntracked[0]?.folderRelPath) {
-                              setInstallRelDir(pickerAllUntracked[0].folderRelPath);
+                            if (!installDirDirty) {
+                              setInstallRelDir(computeCommonFolderRelPath(nextFolders));
+                            } else if (!installRelDir.trim() && pickerAllUntracked[0]?.folderRelPath) {
+                              setInstallRelDir(computeCommonFolderRelPath(pickerAllUntracked.map((f) => f.folderRelPath)));
                             }
                           }}
                           className="px-2.5 py-1 rounded bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/35 text-emerald-200 text-[10px] font-semibold cursor-pointer shrink-0"

@@ -174,6 +174,7 @@ export class AppDatabase {
         last_checked_at TEXT,
         update_status TEXT NOT NULL DEFAULT 'unknown',
         direct_download_status TEXT NOT NULL DEFAULT 'unknown',
+        is_paywalled INTEGER NOT NULL DEFAULT 0,
         last_error TEXT,
         is_disabled INTEGER NOT NULL DEFAULT 0,
         notes TEXT NOT NULL DEFAULT ''
@@ -285,12 +286,21 @@ export class AppDatabase {
     if (!trackedCols.has('acknowledged_remote_updated_at')) {
       this.db.run('ALTER TABLE tracked_mods ADD COLUMN acknowledged_remote_updated_at TEXT');
     }
-    // Upgrade any previously saved generic Patreon / Mod The Sims URLs to first-class source_site values
+    if (!trackedCols.has('is_paywalled')) {
+      this.db.run('ALTER TABLE tracked_mods ADD COLUMN is_paywalled INTEGER NOT NULL DEFAULT 0');
+    }
+    // Upgrade any previously saved generic Patreon / Mod The Sims / SimFileShare / MediaFire URLs
     this.db.run(
       "UPDATE tracked_mods SET source_site = 'patreon' WHERE source_site = 'generic' AND lower(source_url) LIKE '%patreon.com%'"
     );
     this.db.run(
       "UPDATE tracked_mods SET source_site = 'modthesims' WHERE source_site = 'generic' AND (lower(source_url) LIKE '%modthesims.info%' OR lower(source_url) LIKE '%modthesims.com%')"
+    );
+    this.db.run(
+      "UPDATE tracked_mods SET source_site = 'simfileshare' WHERE source_site = 'generic' AND lower(source_url) LIKE '%simfileshare.net%'"
+    );
+    this.db.run(
+      "UPDATE tracked_mods SET source_site = 'mediafire' WHERE source_site = 'generic' AND lower(source_url) LIKE '%mediafire.com%'"
     );
 
     const modCols = new Set(
@@ -520,9 +530,25 @@ export class AppDatabase {
   getSettings(): AppSettings {
     const rows = this.queryAll<{ key: string; value: string }>('SELECT key, value FROM settings');
     const map = new Map(rows.map((r) => [r.key, r.value]));
+    let ownedPackCodes: string[] = [];
+    const rawPacks = map.get('ownedPackCodes');
+    if (rawPacks) {
+      try {
+        const parsed = JSON.parse(rawPacks);
+        if (Array.isArray(parsed)) {
+          ownedPackCodes = parsed
+            .filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+            .map((x) => x.trim().toUpperCase());
+        }
+      } catch {
+        // ignore invalid JSON
+      }
+    }
     return {
       modsDir: map.get('modsDir') || null,
       gameDataDir: map.get('gameDataDir') || null,
+      gameInstallDir: map.get('gameInstallDir') || null,
+      ownedPackCodes,
       sandboxModsDir: map.get('sandboxModsDir') || null,
       curseforgeApiKey: map.get('curseforgeApiKey') || '',
       autoFlattenArchives: map.get('autoFlattenArchives') !== 'false',
@@ -541,6 +567,15 @@ export class AppDatabase {
     const entries: Array<[string, string]> = [];
     if (partial.modsDir !== undefined) entries.push(['modsDir', partial.modsDir ?? '']);
     if (partial.gameDataDir !== undefined) entries.push(['gameDataDir', partial.gameDataDir ?? '']);
+    if (partial.gameInstallDir !== undefined) {
+      entries.push(['gameInstallDir', partial.gameInstallDir ?? '']);
+    }
+    if (partial.ownedPackCodes !== undefined) {
+      const normalized = Array.from(
+        new Set(partial.ownedPackCodes.map((c) => c.trim().toUpperCase()).filter(Boolean))
+      ).sort();
+      entries.push(['ownedPackCodes', JSON.stringify(normalized)]);
+    }
     if (partial.sandboxModsDir !== undefined) {
       entries.push(['sandboxModsDir', partial.sandboxModsDir ?? '']);
     }
@@ -607,6 +642,7 @@ export class AppDatabase {
       lastCheckedAt: row.last_checked_at ? String(row.last_checked_at) : null,
       updateStatus: (row.update_status as UpdateStatus) || 'unknown',
       directDownloadStatus: (row.direct_download_status as DirectDownloadStatus) || 'unknown',
+      isPaywalled: Number(row.is_paywalled ?? 0) === 1,
       lastError: row.last_error ? String(row.last_error) : null,
       isDisabled: Number(row.is_disabled) === 1,
       notes: String(row.notes ?? ''),
@@ -802,6 +838,7 @@ export class AppDatabase {
       lastCheckedAt: string | null;
       updateStatus: UpdateStatus;
       directDownloadStatus: DirectDownloadStatus;
+      isPaywalled: boolean;
       lastError: string | null;
       isDisabled: boolean;
       notes: string;
@@ -837,6 +874,9 @@ export class AppDatabase {
     if (patch.updateStatus !== undefined) add('update_status', patch.updateStatus);
     if (patch.directDownloadStatus !== undefined) {
       add('direct_download_status', patch.directDownloadStatus);
+    }
+    if (patch.isPaywalled !== undefined) {
+      add('is_paywalled', patch.isPaywalled ? 1 : 0);
     }
     if (patch.lastError !== undefined) add('last_error', patch.lastError);
     if (patch.isDisabled !== undefined) add('is_disabled', patch.isDisabled ? 1 : 0);
