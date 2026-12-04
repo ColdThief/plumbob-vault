@@ -8,6 +8,40 @@ Versioning convention:
 
 ---
 
+## [0.7.7] - 2026-12-04
+
+### Added
+- **Patreon "Ignore Until Subscribed" Snooze (Tracked Updates & Browser Queue):**
+  - Added **Ignore Until Subscribed** controls for locked Patreon posts — available per mod card, as a bulk selection action, as a 1-click **Ignore All Locked** shortcut, and directly inside the **Browser Queue** bar (automatically advancing to the next mod).
+  - Snoozed paywalled mods are excluded from the **Tracked Updates** badge count, **Updates Available** filter, and **Browser Queue**, while remaining accessible anytime under the new **Sub Required** filter pill.
+  - Background checks continue monitoring snoozed posts and automatically un-ignore them as soon as they unlock or become public.
+- **`.ts4script` Python Module Conflict Detection in Health & Tools:**
+  - Expanded the **Conflict Scanner** in **Health & Tools** to inspect active `.ts4script` archives for colliding Python modules, catching mutually exclusive script variants or accidental duplicate versions running together.
+  - Separates harmless identical shared helper libraries from real script module overrides, complete with **Load Order Winner**, **1-Click Disable (`*OFF`)**, and **Mark Expected** support.
+- **Target Download File Badge & 1-Click Copy in Browser Queue:**
+  - The **In-App Browser Queue** bar now shows a **`Target:`** filename badge with a 1-click **Copy** button whenever a queued mod has a **Target Download Filename Pattern** or shares a source page with multiple mods.
+- **Automatic & Future-Proof Sims 4 Pack / Kit Detection:**
+  - Quietly scans your configured *The Sims 4* install folder on app launch (toggleable in **Settings** under **Owned Sims 4 Packs**) and merges newly installed packs automatically without overwriting manual selections.
+  - Self-discovers installed Kits and future Expansion, Game, or Stuff Packs directly from EA's installed pack metadata — listing them under **Kits & Other Detected Packs** in **Settings** and matching them automatically in **Update Preview's Requirements Check**.
+
+### Fixed
+- **In-App Browser Download Links & Mirror Popups (WeTransfer, MediaFire, etc.):**
+  - Fixed an issue where `target="_blank"` download links on Patreon and MediaFire folders were silently ignored before the built-in popup handler or Ad Shield could process them.
+  - Added trusted support for common creator mirrors (including WeTransfer, Workupload, ShareMods, 1Fichier, Sendspace, Files.fm, and Tumblr redirect links), smoothed MediaFire folder downloads, and added safe handoff handling for scripted two-step download links.
+- **Keep Tracked Mod Linked on MediaFire & Sim File Share Folder Drilldowns:**
+  - Opening an individual file page from inside a tracked MediaFire or Sim File Share `/folder/` page now stays attached to the matching tracked mod (routing shared folders to the right sibling mod by filename) so downloads open directly into **Update Preview**.
+- **Sim File Share Direct-Link Update Detection & Tumblr Post Dates:**
+  - Added zero-download header inspection for Sim File Share direct download links so exact filenames and upload dates are detected cleanly without triggering binary-page warnings.
+  - Improved Tumblr post date extraction so modern Tumblr creator blogs report publish and update dates reliably.
+- **Preserve Trailing Set / Volume Numbers in Target Filename Patterns:**
+  - Clicking a detected download chip in **Assign / Fix Match** now keeps trailing pack or volume numbers (such as `_01`, `_02`, `_03`) intact while still stripping trailing version tags and dates.
+- **Eliminate Phantom Extra Filenames from Post Text & Truncated Suffixes:**
+  - Prevented page scanners from treating filenames mentioned in install instructions or truncated filename suffixes as separate downloadable files whenever structured download attachments are already detected on the page.
+- **Automated Test Suite Reliability:**
+  - Tuned CI worker concurrency and timeouts so automated build and release pipelines run reliably in parallel.
+
+---
+
 ## [0.7.6] - 2026-12-03
 
 ### Fixed

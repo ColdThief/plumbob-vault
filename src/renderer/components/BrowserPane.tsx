@@ -17,8 +17,16 @@ import {
   ListChecks,
   ChevronLeft,
   ChevronRight,
+  Copy,
+  Check,
+  BellOff,
 } from 'lucide-react';
-import type { AdBlockerStatus, DownloadEvent, TrackedModRecord } from '../../shared/types';
+import type {
+  AdBlockerStatus,
+  DownloadEvent,
+  ModFileRecord,
+  TrackedModRecord,
+} from '../../shared/types';
 import { canonicalSourceUrlKey } from '../../shared/normalize';
 import type { ElectronWebviewElement } from '../env';
 
@@ -37,6 +45,7 @@ interface BrowserPaneProps {
   visible: boolean;
   navRequest: BrowserNavRequest;
   trackedMods: TrackedModRecord[];
+  allFiles?: ModFileRecord[];
   activeModId: number | null;
   downloads: DownloadEvent[];
   adBlockerStatus: AdBlockerStatus | null;
@@ -45,6 +54,7 @@ interface BrowserPaneProps {
   autoInspectQueue: boolean;
   onQueueNavigate: (index: number) => void;
   onExitQueue: () => void;
+  onIgnoreQueueModPaywalled?: (mod: TrackedModRecord) => Promise<void>;
   onToggleAutoInspectQueue: (enabled: boolean) => void;
   onSelectActiveMod: (id: number | null) => void;
   onInspectResult: (trackedModId: number, webContentsId: number) => Promise<void>;
@@ -83,6 +93,7 @@ export const BrowserPane = forwardRef<BrowserPaneHandle, BrowserPaneProps>(
       visible,
       navRequest,
       trackedMods,
+      allFiles = [],
       activeModId,
       downloads,
       adBlockerStatus,
@@ -91,6 +102,7 @@ export const BrowserPane = forwardRef<BrowserPaneHandle, BrowserPaneProps>(
       autoInspectQueue,
       onQueueNavigate,
       onExitQueue,
+      onIgnoreQueueModPaywalled,
       onToggleAutoInspectQueue,
       onSelectActiveMod,
       onInspectResult,
@@ -115,6 +127,7 @@ export const BrowserPane = forwardRef<BrowserPaneHandle, BrowserPaneProps>(
     const [canGoBack, setCanGoBack] = useState(false);
     const [canGoForward, setCanGoForward] = useState(false);
     const [inspecting, setInspecting] = useState(false);
+  const [copiedTarget, setCopiedTarget] = useState(false);
     const [ready, setReady] = useState(false);
     const lastAutoInspectedNonceRef = useRef<number>(-1);
     const lastAutoSyncedRef = useRef<{ urlKey: string; at: number }>({ urlKey: '', at: 0 });
@@ -584,9 +597,73 @@ export const BrowserPane = forwardRef<BrowserPaneHandle, BrowserPaneProps>(
                   Up to Date
                 </span>
               )}
+              {(() => {
+                const targetLabel = (() => {
+                  if (currentQueueMod.sourceFilePattern?.trim()) {
+                    return currentQueueMod.sourceFilePattern.trim();
+                  }
+                  const modKey = currentQueueMod.sourceUrl
+                    ? canonicalSourceUrlKey(currentQueueMod.sourceUrl)
+                    : '';
+                  const isSharedUrl =
+                    Boolean(modKey) &&
+                    trackedMods.filter(
+                      (m) => m.sourceUrl && canonicalSourceUrlKey(m.sourceUrl) === modKey
+                    ).length > 1;
+                  if (isSharedUrl) {
+                    const owned = allFiles.filter((f) => f.trackedModId === currentQueueMod.id);
+                    if (owned.length === 1) {
+                      return owned[0].fileName.replace(/OFF$/i, '');
+                    }
+                  }
+                  return null;
+                })();
+                if (!targetLabel) return null;
+                return (
+                  <span
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-sky-500/20 border border-sky-400/45 text-sky-100 text-[10px] font-mono max-w-[300px]"
+                    title={`Target download file to look for on this page: ${targetLabel}`}
+                  >
+                    <span className="text-sky-300 font-sans font-semibold shrink-0">Target:</span>
+                    <span className="truncate">{targetLabel}</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void navigator.clipboard?.writeText(targetLabel);
+                        setCopiedTarget(true);
+                        setTimeout(() => setCopiedTarget(false), 1500);
+                      }}
+                      title="Copy target filename to clipboard"
+                      className="text-sky-200 hover:text-white cursor-pointer shrink-0 ml-0.5"
+                    >
+                      {copiedTarget ? (
+                        <Check className="w-3 h-3 text-emerald-300" />
+                      ) : (
+                        <Copy className="w-3 h-3" />
+                      )}
+                    </button>
+                  </span>
+                );
+              })()}
             </div>
 
             <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
+              {onIgnoreQueueModPaywalled &&
+                (currentQueueMod.isPaywalled || currentQueueMod.sourceSite === 'patreon') && (
+                  <button
+                    type="button"
+                    onClick={() => void onIgnoreQueueModPaywalled(currentQueueMod)}
+                    title="Hide this locked Patreon post from Updates Available & Browser Queue until you subscribe or it goes public (checks still run automatically)"
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md border text-[11px] font-medium cursor-pointer ${
+                      currentQueueMod.isPaywalled
+                        ? 'bg-amber-500/20 hover:bg-amber-500/30 border-amber-400/50 text-amber-100'
+                        : 'bg-slate-800/90 hover:bg-amber-500/20 border-slate-700 hover:border-amber-500/40 text-slate-300 hover:text-amber-200'
+                    }`}
+                  >
+                    <BellOff className="w-3 h-3" />
+                    Ignore Until Subscribed
+                  </button>
+                )}
               <label
                 className="inline-flex items-center gap-1.5 px-2 py-1 rounded bg-slate-950/70 border border-slate-700 text-[11px] text-slate-300 cursor-pointer select-none"
                 title="Automatically read the page's version once each queued page finishes loading"
@@ -739,7 +816,9 @@ export const BrowserPane = forwardRef<BrowserPaneHandle, BrowserPaneProps>(
           ref={webviewRef as React.RefObject<HTMLElement>}
           src={initialMountSrcRef.current}
           partition="persist:mod-browser"
-          allowpopups
+          // React 19 drops boolean `allowpopups={true}` from the DOM element, whereas a string
+          // `"true"` attribute is preserved for Electron's `<webview>` while `@types/react` still types it as boolean.
+          {...({ allowpopups: 'true' } as Record<string, unknown>)}
           className="w-full h-full"
         />
       </div>

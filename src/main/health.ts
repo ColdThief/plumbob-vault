@@ -11,6 +11,7 @@ import type {
 import { toPosixRelPath } from '../shared/normalize';
 import type { AppDatabase } from './db';
 import { analyzeDbpfConflicts } from './dbpf';
+import { analyzeScriptConflicts } from './script-conflicts';
 import { moveFilesToFolderOnDisk } from './phase6';
 import { parseResourceCfgDepth, scanModsDirectory } from './scanner';
 
@@ -152,9 +153,16 @@ export function runHealthScan(db: AppDatabase, modsDir: string): HealthReport {
   }
   duplicateGroups.sort((a, b) => b.sizeBytes * b.files.length - a.sizeBytes * a.files.length);
 
-  // 3. Payload-aware DBPF Resource Conflict Scanner (active .package files only)
+  // 3. Payload-aware DBPF Resource + .ts4script Python Module Conflict Scanner
   const activePackages = files.filter((f) => f.fileType === 'package' && !f.isDisabled);
-  const conflictGroups = analyzeDbpfConflicts(modsDir, activePackages);
+  const activeScripts = files.filter((f) => f.fileType === 'ts4script' && !f.isDisabled);
+  const scriptConflicts = analyzeScriptConflicts(modsDir, activeScripts);
+  const dbpfConflicts = analyzeDbpfConflicts(modsDir, activePackages);
+  const conflictGroups = [
+    ...scriptConflicts.filter((g) => g.conflictKind === 'override'),
+    ...dbpfConflicts,
+    ...scriptConflicts.filter((g) => g.conflictKind !== 'override'),
+  ];
 
   // 4. Empty Folders
   const emptyFolders = findEmptyFolders(modsDir);

@@ -23,6 +23,7 @@ import {
 import type {
   ApplyUpdateInput,
   BrowserPageMetadata,
+  DiscoveredPackRecord,
   ModFileRecord,
   OwnershipMode,
   SourceSite,
@@ -61,6 +62,7 @@ interface UpdatePreviewModalProps {
   installedTrackedMods?: TrackedModRecord[];
   installedFiles?: ModFileRecord[];
   ownedPackCodes?: string[];
+  discoveredPacks?: DiscoveredPackRecord[];
   onSwitchToNewInstall?: () => Promise<void>;
   onOpenRequirementUrl?: (url: string) => void;
   onApply: (input: ApplyUpdateInput) => Promise<void>;
@@ -154,6 +156,7 @@ export const UpdatePreviewModal: React.FC<UpdatePreviewModalProps> = ({
   installedTrackedMods = [],
   installedFiles = [],
   ownedPackCodes = [],
+  discoveredPacks = [],
   onSwitchToNewInstall,
   onOpenRequirementUrl,
   onApply,
@@ -814,9 +817,15 @@ export const UpdatePreviewModal: React.FC<UpdatePreviewModalProps> = ({
     if (reqs.length === 0) return [];
     return reqs.map((req) => ({
       req,
-      status: checkRequirementInstalled(req, installedTrackedMods, installedFiles, ownedPackCodes),
+      status: checkRequirementInstalled(
+        req,
+        installedTrackedMods,
+        installedFiles,
+        ownedPackCodes,
+        discoveredPacks
+      ),
     }));
-  }, [pageMeta?.requirements, installedTrackedMods, installedFiles, ownedPackCodes]);
+  }, [pageMeta?.requirements, installedTrackedMods, installedFiles, ownedPackCodes, discoveredPacks]);
 
   const toggleItemDisabled = (item: { id: string; willBeDisabled: boolean }) => {
     setDisabledOverrides((prev) => ({ ...prev, [item.id]: !item.willBeDisabled }));

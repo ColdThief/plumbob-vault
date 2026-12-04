@@ -26,6 +26,8 @@ import {
   AlertTriangle,
   ListChecks,
   Lock,
+  BellOff,
+  BellRing,
 } from 'lucide-react';
 import type { SourceSite, TrackedModRecord, UpdateHistoryRecord } from '../../shared/types';
 import { parseFlexibleDateToMs } from '../../shared/normalize';
@@ -47,7 +49,7 @@ type UpdatesSortKey =
   | 'checked'
   | 'disabled';
 
-type UpdatesFilterChip = 'all' | 'updates' | 'missing' | SourceSite;
+type UpdatesFilterChip = 'all' | 'updates' | 'missing' | 'paywalled' | SourceSite;
 
 interface UpdatesViewProps {
   trackedMods: TrackedModRecord[];
@@ -66,6 +68,7 @@ interface UpdatesViewProps {
   onUpdateFromArchive: (mod: TrackedModRecord) => void;
   onToggleModDisabled: (mod: TrackedModRecord) => void;
   onMarkUpToDate: (mods: TrackedModRecord[]) => void;
+  onSetIgnorePaywalled: (mods: TrackedModRecord[], ignore: boolean) => void;
   onEditMod: (mod: TrackedModRecord) => void;
   onDeleteMod: (mod: TrackedModRecord) => void;
   onBulkDeleteMods: (ids: number[]) => void;
@@ -145,6 +148,7 @@ export const UpdatesView: React.FC<UpdatesViewProps> = ({
   onUpdateFromArchive,
   onToggleModDisabled,
   onMarkUpToDate,
+  onSetIgnorePaywalled,
   onEditMod,
   onDeleteMod,
   onBulkDeleteMods,
@@ -159,9 +163,14 @@ export const UpdatesView: React.FC<UpdatesViewProps> = ({
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
   const [selectedIds, setSelectedIds] = useState<Set<number>>(() => new Set());
 
+  const isIgnoredLocked = (m: TrackedModRecord) => Boolean(m.isPaywalled && m.ignoreWhilePaywalled);
+
   const counts = useMemo(() => {
     let updates = 0;
     let missing = 0;
+    let paywalled = 0;
+    let paywalledUnignored = 0;
+    let paywalledIgnored = 0;
     let curseforge = 0;
     let cfDirectAllowed = 0;
     let cfOptOut = 0;
@@ -174,8 +183,13 @@ export const UpdatesView: React.FC<UpdatesViewProps> = ({
     let mediafire = 0;
     let generic = 0;
     for (const m of trackedMods) {
-      if (m.updateStatus === 'update_available') updates += 1;
+      if (m.updateStatus === 'update_available' && !isIgnoredLocked(m)) updates += 1;
       if (m.filesCount === 0) missing += 1;
+      if (m.isPaywalled) {
+        paywalled += 1;
+        if (m.ignoreWhilePaywalled) paywalledIgnored += 1;
+        else paywalledUnignored += 1;
+      }
       if (m.sourceSite === 'curseforge') {
         curseforge += 1;
         if (m.directDownloadStatus === 'allowed') cfDirectAllowed += 1;
@@ -192,6 +206,9 @@ export const UpdatesView: React.FC<UpdatesViewProps> = ({
     return {
       updates,
       missing,
+      paywalled,
+      paywalledUnignored,
+      paywalledIgnored,
       curseforge,
       cfDirectAllowed,
       cfOptOut,
@@ -209,12 +226,16 @@ export const UpdatesView: React.FC<UpdatesViewProps> = ({
   const sortedFilteredMods = useMemo(() => {
     const q = search.trim().toLowerCase();
     const list = trackedMods.filter((m) => {
-      if (filterChip === 'updates' && m.updateStatus !== 'update_available') return false;
+      if (filterChip === 'updates' && (m.updateStatus !== 'update_available' || isIgnoredLocked(m))) {
+        return false;
+      }
       if (filterChip === 'missing' && m.filesCount !== 0) return false;
+      if (filterChip === 'paywalled' && !m.isPaywalled) return false;
       if (
         filterChip !== 'all' &&
         filterChip !== 'updates' &&
         filterChip !== 'missing' &&
+        filterChip !== 'paywalled' &&
         m.sourceSite !== filterChip
       ) {
         return false;
@@ -235,11 +256,13 @@ export const UpdatesView: React.FC<UpdatesViewProps> = ({
     const mult = sortDir === 'asc' ? 1 : -1;
     const byName = (a: TrackedModRecord, b: TrackedModRecord) =>
       a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
+    const effectivePriority = (m: TrackedModRecord) =>
+      isIgnoredLocked(m) ? 5 : (STATUS_PRIORITY[m.updateStatus] ?? 9);
 
     list.sort((a, b) => {
       let cmp = 0;
       if (sortBy === 'status') {
-        cmp = (STATUS_PRIORITY[a.updateStatus] ?? 9) - (STATUS_PRIORITY[b.updateStatus] ?? 9);
+        cmp = effectivePriority(a) - effectivePriority(b);
       } else if (sortBy === 'author') {
         cmp = (a.author || '').localeCompare(b.author || '', undefined, { sensitivity: 'base' });
       } else if (sortBy === 'site') {
@@ -272,6 +295,7 @@ export const UpdatesView: React.FC<UpdatesViewProps> = ({
     () =>
       trackedMods.filter((m) => {
         if (!m.sourceUrl.trim() || m.filesCount === 0) return false;
+        if (isIgnoredLocked(m)) return false;
         if (m.updateStatus === 'needs_browser_check') return true;
         if (
           m.updateStatus === 'update_available' &&
@@ -452,6 +476,19 @@ export const UpdatesView: React.FC<UpdatesViewProps> = ({
                   onClick={() => setFilterChip(filterChip === 'missing' ? 'all' : 'missing')}
                 />
               )}
+              {counts.paywalled > 0 && (
+                <FilterPill
+                  active={filterChip === 'paywalled'}
+                  label={
+                    counts.paywalledIgnored > 0
+                      ? `Sub Required (${counts.paywalledIgnored} ignored)`
+                      : 'Sub Required'
+                  }
+                  count={counts.paywalled}
+                  tone="amber"
+                  onClick={() => setFilterChip(filterChip === 'paywalled' ? 'all' : 'paywalled')}
+                />
+              )}
               {counts.curseforge > 0 && (
                 <FilterPill
                   active={filterChip === 'curseforge'}
@@ -534,6 +571,23 @@ export const UpdatesView: React.FC<UpdatesViewProps> = ({
                 />
               )}
 
+              {counts.paywalledUnignored > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const lockedMods = trackedMods.filter(
+                      (m) => m.isPaywalled && !m.ignoreWhilePaywalled
+                    );
+                    onSetIgnorePaywalled(lockedMods, true);
+                  }}
+                  title="Ignore all locked Patreon posts until subscribed or unlocked (background checks still run automatically)"
+                  className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full border border-amber-500/35 bg-amber-500/10 hover:bg-amber-500/20 text-[11px] text-amber-200 font-medium cursor-pointer"
+                >
+                  <BellOff className="w-3 h-3" />
+                  Ignore All Locked ({counts.paywalledUnignored})
+                </button>
+              )}
+
               {counts.missing > 0 && (
                 <button
                   type="button"
@@ -606,6 +660,40 @@ export const UpdatesView: React.FC<UpdatesViewProps> = ({
                     >
                       <ListChecks className="w-3 h-3" /> Queue in Browser (
                       {selectedMods.filter((m) => m.sourceUrl.trim()).length})
+                    </button>
+                  )}
+                  {selectedMods.some((m) => (m.isPaywalled || m.sourceSite === 'patreon') && !m.ignoreWhilePaywalled) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onSetIgnorePaywalled(
+                          selectedMods.filter(
+                            (m) => (m.isPaywalled || m.sourceSite === 'patreon') && !m.ignoreWhilePaywalled
+                          ),
+                          true
+                        );
+                        setSelectedIds(new Set());
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 cursor-pointer"
+                      title="Hide selected Patreon mods from Updates Available & Browser Queue until subscribed or unlocked"
+                    >
+                      <BellOff className="w-3 h-3" /> Ignore Until Subscribed
+                    </button>
+                  )}
+                  {selectedMods.some((m) => m.ignoreWhilePaywalled) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onSetIgnorePaywalled(
+                          selectedMods.filter((m) => m.ignoreWhilePaywalled),
+                          false
+                        );
+                        setSelectedIds(new Set());
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
+                      title="Stop ignoring selected locked Patreon mods"
+                    >
+                      <BellRing className="w-3 h-3" /> Un-ignore
                     </button>
                   )}
                   <button
@@ -744,6 +832,7 @@ export const UpdatesView: React.FC<UpdatesViewProps> = ({
 
               const isSelected = selectedIds.has(mod.id);
               const isMissingFiles = mod.filesCount === 0;
+              const isSnoozed = isIgnoredLocked(mod);
               return (
                 <div
                   key={mod.id}
@@ -752,9 +841,11 @@ export const UpdatesView: React.FC<UpdatesViewProps> = ({
                       ? 'border-emerald-400/60 bg-emerald-500/5'
                       : isMissingFiles
                         ? 'border-amber-500/35 bg-amber-950/10'
-                        : mod.updateStatus === 'update_available'
-                          ? 'border-emerald-500/40 bg-slate-900/90'
-                          : 'border-slate-800 bg-slate-900/60'
+                        : isSnoozed
+                          ? 'border-slate-800/80 bg-slate-900/40 opacity-80'
+                          : mod.updateStatus === 'update_available'
+                            ? 'border-emerald-500/40 bg-slate-900/90'
+                            : 'border-slate-800 bg-slate-900/60'
                   }`}
                 >
                   <div className="flex items-start justify-between gap-4 flex-wrap">
@@ -833,13 +924,21 @@ export const UpdatesView: React.FC<UpdatesViewProps> = ({
                             </>
                           )}
                         </span>
-                        <StatusPill status={mod.updateStatus} />
+                        {!isSnoozed && <StatusPill status={mod.updateStatus} />}
                         {mod.isPaywalled && (
                           <span
                             title="This Patreon post is locked behind a paid membership tier. Subscribe and sign in via the In-App Browser to download."
                             className="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/40"
                           >
                             <Lock className="w-2.5 h-2.5" /> Subscription Required
+                          </span>
+                        )}
+                        {isSnoozed && (
+                          <span
+                            title="Hidden from Updates Available & Browser Queue until subscribed or unlocked — update checks still run automatically"
+                            className="inline-flex items-center gap-1 text-[10px] font-medium px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 border border-slate-700"
+                          >
+                            <BellOff className="w-2.5 h-2.5 text-slate-400" /> Ignored Until Subscribed
                           </span>
                         )}
                       </div>
@@ -911,8 +1010,19 @@ export const UpdatesView: React.FC<UpdatesViewProps> = ({
 
                       {mod.isPaywalled && !mod.lastError && (
                         <p className="text-[11px] text-amber-300/90 flex items-center gap-1">
-                          <Lock className="w-3 h-3 shrink-0" />
-                          Locked on Patreon — an active paid membership is required to access downloads for this post.
+                          {isSnoozed ? (
+                            <>
+                              <BellOff className="w-3 h-3 shrink-0 text-slate-400" />
+                              <span className="text-slate-400">
+                                Ignored while locked on Patreon — checks still run and will un-ignore automatically once subscribed or made public.
+                              </span>
+                            </>
+                          ) : (
+                            <>
+                              <Lock className="w-3 h-3 shrink-0" />
+                              Locked on Patreon — an active paid membership is required to access downloads for this post.
+                            </>
+                          )}
                         </p>
                       )}
 
@@ -985,7 +1095,30 @@ export const UpdatesView: React.FC<UpdatesViewProps> = ({
                         <RefreshCw className={`w-3.5 h-3.5 ${isChecking ? 'animate-spin text-emerald-400' : ''}`} />
                       </button>
 
-                      {mod.updateStatus === 'update_available' && (
+                      {(mod.isPaywalled || mod.ignoreWhilePaywalled) && (
+                        <button
+                          type="button"
+                          onClick={() => onSetIgnorePaywalled([mod], !mod.ignoreWhilePaywalled)}
+                          className={`p-1.5 rounded-lg border cursor-pointer ${
+                            mod.ignoreWhilePaywalled
+                              ? 'bg-amber-500/20 border-amber-500/40 text-amber-200 hover:bg-amber-500/30'
+                              : 'bg-slate-800 hover:bg-amber-950 border-slate-700 hover:border-amber-500/40 text-slate-300 hover:text-amber-300'
+                          }`}
+                          title={
+                            mod.ignoreWhilePaywalled
+                              ? 'Stop ignoring (show in Updates Available & Browser Queue again)'
+                              : 'Ignore until subscribed / unlocked (hides from Updates Available & Browser Queue while still running checks)'
+                          }
+                        >
+                          {mod.ignoreWhilePaywalled ? (
+                            <BellRing className="w-3.5 h-3.5" />
+                          ) : (
+                            <BellOff className="w-3.5 h-3.5" />
+                          )}
+                        </button>
+                      )}
+
+                      {mod.updateStatus === 'update_available' && !isSnoozed && (
                         <button
                           type="button"
                           onClick={() => onMarkUpToDate([mod])}

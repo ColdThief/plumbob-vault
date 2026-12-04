@@ -22,6 +22,7 @@ import {
   analyzeDbpfConflicts,
   classifyModFileCategory,
 } from './dbpf';
+import { analyzeScriptConflicts } from './script-conflicts';
 import { calculateCurseForgeFingerprintFile } from './curseforge-hash';
 
 const IGNORED_DIR_NAMES = new Set(['.plumbob-vault-backup', '.s4mm-backup', '.git', '__MACOSX']);
@@ -394,9 +395,11 @@ export function executeHealthJob(
   }
   duplicateGroups.sort((a, b) => b.sizeBytes * b.files.length - a.sizeBytes * a.files.length);
 
-  // 3. Payload-aware DBPF TGI Resource Conflict Scanner
+  // 3. Payload-aware DBPF TGI Resource + .ts4script Python Module Conflict Scanner
   const activePackages = files.filter((f) => f.fileType === 'package' && !f.isDisabled);
-  const conflictGroups = analyzeDbpfConflicts(
+  const activeScripts = files.filter((f) => f.fileType === 'ts4script' && !f.isDisabled);
+  const scriptConflicts = analyzeScriptConflicts(modsDir, activeScripts);
+  const dbpfConflicts = analyzeDbpfConflicts(
     modsDir,
     activePackages,
     (current, total, detail) => {
@@ -409,6 +412,11 @@ export function executeHealthJob(
       });
     }
   );
+  const conflictGroups = [
+    ...scriptConflicts.filter((g) => g.conflictKind === 'override'),
+    ...dbpfConflicts,
+    ...scriptConflicts.filter((g) => g.conflictKind !== 'override'),
+  ];
 
   // 4. Empty folders
   onProgress?.({

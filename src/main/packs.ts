@@ -1,9 +1,55 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { DetectPacksResult } from '../shared/types';
+import type { DetectPacksResult, DiscoveredPackRecord } from '../shared/types';
 
-const PACK_DIR_RE = /^(EP|GP|SP)\d{2}$/i;
+const PACK_DIR_RE = /^(EP|GP|SP)\d{2,3}$/i;
+
+function cleanInstallerPackTitle(raw: string): string | null {
+  const decoded = raw
+    .replace(/&amp;/gi, '&')
+    .replace(/&apos;|&#39;/gi, "'")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#8482;|&trade;|™|®/gi, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const stripped = decoded
+    .replace(/^The\s+Sims(?:\s*4)?\s*[:\-–]?\s*/i, '')
+    .replace(/^Sims\s*4\s*[:\-–]?\s*/i, '')
+    .trim();
+  return stripped.length >= 2 && stripped.length <= 80 ? stripped : null;
+}
+
+/**
+ * Attempt to read the official English pack/Kit title from EA's own local installerdata.xml
+ * inside an installed Sims 4 DLC folder so Kits and future EA releases self-identify with zero
+ * hardcoded catalog updates.
+ */
+export function readPackDisplayNameFromInstallDir(installDir: string, code: string): string | null {
+  const upper = code.toUpperCase();
+  const xmlCandidates = [
+    path.join(installDir, upper, '__Installer', 'installerdata.xml'),
+    path.join(installDir, '__Installer', 'DLC', upper, '__Installer', 'installerdata.xml'),
+    path.join(installDir, '__Installer', 'DLC', upper, 'installerdata.xml'),
+  ];
+  for (const xmlPath of xmlCandidates) {
+    try {
+      if (!fs.existsSync(xmlPath)) continue;
+      const xml = fs.readFileSync(xmlPath, 'utf8');
+      const enMatch =
+        /<gameTitle[^>]*locale=["']en_US["'][^>]*>([^<]+)<\/gameTitle>/i.exec(xml) ??
+        /<locale[^>]*name=["']en_US["'][^>]*>[\s\S]{0,300}?<title>([^<]+)<\/title>/i.exec(xml) ??
+        /<gameTitle[^>]*>([^<]+)<\/gameTitle>/i.exec(xml);
+      if (enMatch?.[1]) {
+        const clean = cleanInstallerPackTitle(enMatch[1]);
+        if (clean) return clean;
+      }
+    } catch {
+      // ignore unreadable manifest
+    }
+  }
+  return null;
+}
 
 function comparePackCodes(a: string, b: string): number {
   const rank = (c: string) => (c.startsWith('EP') ? 0 : c.startsWith('GP') ? 1 : 2);
@@ -143,9 +189,17 @@ export function detectInstalledSims4Packs(
 
     const { resolvedDir, packCodes } = scanDirectoryForPackCodes(candidate);
     if (packCodes.length > 0) {
+      const discoveredPacks: DiscoveredPackRecord[] = [];
+      for (const code of packCodes) {
+        const displayName = readPackDisplayNameFromInstallDir(resolvedDir, code);
+        if (displayName) {
+          discoveredPacks.push({ code, name: displayName });
+        }
+      }
       return {
         installDir: resolvedDir,
         detectedPackCodes: packCodes,
+        discoveredPacks,
         searchedPaths,
         message: `Detected ${packCodes.length} installed Sims 4 pack${packCodes.length === 1 ? '' : 's'} in ${resolvedDir}.`,
       };

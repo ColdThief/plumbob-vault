@@ -34,6 +34,8 @@ const TRUSTED_MOD_AND_MIRROR_DOMAINS = [
   'patreonusercontent.com',
   'simfileshare.net',
   'mediafire.com',
+  'wetransfer.com',
+  'we.tl',
   'mega.nz',
   'mega.co.nz',
   'itch.io',
@@ -52,10 +54,16 @@ const TRUSTED_MOD_AND_MIRROR_DOMAINS = [
   'pixeldrain.com',
   'gofile.io',
   'catbox.moe',
+  'workupload.com',
+  'sharemods.com',
+  '1fichier.com',
+  'sendspace.com',
+  'files.fm',
   'thesimsresource.com',
   'modthesims.info',
   'syboulette.fr',
   'tumblr.com',
+  't.umblr.com',
   'discord.com',
   'discordapp.com',
   'ko-fi.com',
@@ -612,8 +620,8 @@ export class BrowserAdBlocker {
       return { block: false };
     }
 
-    // Never block direct mod archive downloads
-    if (DIRECT_MOD_FILE_RE.test(parsed.pathname)) {
+    // Never block direct mod archive downloads or MediaFire direct download CDN streams
+    if (DIRECT_MOD_FILE_RE.test(parsed.pathname) || /^download\d*\.mediafire\.com$/i.test(host)) {
       return { block: false };
     }
 

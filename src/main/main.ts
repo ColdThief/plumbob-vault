@@ -230,17 +230,48 @@ function setupBrowserSession(): void {
     //   and owned filenames so each file routes to its own tracked mod!
     // - Otherwise prefer explicit dropdown selection or single-URL safe match.
     let linkedTrackedModId = activeBrowserTrackedModId;
+    let folderDrilldownMod: TrackedModRecord | null = null;
     if (linkedTrackedModId != null && sourcePageUrl) {
       const activeMod = db.getTrackedMod(linkedTrackedModId);
       if (activeMod?.sourceUrl) {
         const activeSite = detectSourceSite(activeMod.sourceUrl);
         const pageSite = detectSourceSite(sourcePageUrl);
-        if (
+        const isFolderToFileDrilldown =
+          (activeSite === 'mediafire' &&
+            /\/folder\//i.test(activeMod.sourceUrl) &&
+            /\/(?:file|file_premium|download)\//i.test(sourcePageUrl)) ||
+          (activeSite === 'simfileshare' &&
+            /\/folder\//i.test(activeMod.sourceUrl) &&
+            /\/downloads?\//i.test(sourcePageUrl));
+        if (isFolderToFileDrilldown) {
+          folderDrilldownMod = activeMod;
+        } else if (
           activeSite !== 'generic' &&
           pageSite === activeSite &&
           canonicalSourceUrlKey(activeMod.sourceUrl) !== canonicalSourceUrlKey(sourcePageUrl)
         ) {
           linkedTrackedModId = null;
+        }
+      }
+    }
+    if (folderDrilldownMod?.sourceUrl) {
+      // If 2+ tracked mods share that same MediaFire/SFS folder URL, route each file to its matching mod
+      const folderKey = canonicalSourceUrlKey(folderDrilldownMod.sourceUrl);
+      const folderMatches = db
+        .listTrackedMods()
+        .filter((m) => m.sourceUrl && canonicalSourceUrlKey(m.sourceUrl) === folderKey);
+      if (folderMatches.length >= 2) {
+        const bestId = pickBestTrackedModForDownload(
+          safeName,
+          folderMatches.map((m) => ({
+            id: m.id,
+            name: m.name,
+            sourceFilePattern: m.sourceFilePattern,
+            ownedFileNames: db.listFilesForTrackedMod(m.id).map((f) => f.fileName),
+          }))
+        );
+        if (bestId != null) {
+          linkedTrackedModId = bestId;
         }
       }
     }
@@ -494,11 +525,67 @@ function setupBrowserSession(): void {
           return { action: 'deny' };
         }
         const currentUrl = contents.getURL();
+        // Support two-step JS popups (e.g. MediaFire folder Download calling window.open('', '_blank')
+        // and then assigning win.location = 'https://www.mediafire.com/file/...') cleanly via a hidden
+        // auto-closing handoff window that still enforces Ad Shield on the final target URL.
+        const isBlankHandoff = !url || url === 'about:blank';
+        if (
+          isBlankHandoff &&
+          (!adBlocker.isEnabled() || adBlocker.isTrustedDestination(currentUrl))
+        ) {
+          return {
+            action: 'allow',
+            overrideBrowserWindowOptions: {
+              show: false,
+              width: 1,
+              height: 1,
+              skipTaskbar: true,
+              webPreferences: {
+                partition: BROWSER_PARTITION,
+                nodeIntegration: false,
+                contextIsolation: true,
+              },
+            },
+          };
+        }
         const decision = adBlocker.evaluatePopup(url, currentUrl);
         if (decision.action === 'allow') {
           void contents.loadURL(url);
         }
         return { action: 'deny' };
+      });
+
+      contents.on('did-create-window', (childWin) => {
+        const parentUrl = contents.getURL();
+        let settled = false;
+        const cleanup = () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(killTimer);
+          if (!childWin.isDestroyed()) {
+            childWin.destroy();
+          }
+        };
+        const killTimer = setTimeout(cleanup, 3000);
+        const routeTarget = (targetUrl: string) => {
+          if (!targetUrl || targetUrl === 'about:blank' || settled) return;
+          const decision = adBlocker.evaluatePopup(targetUrl, parentUrl);
+          cleanup();
+          if (decision.action === 'allow' && !contents.isDestroyed()) {
+            void contents.loadURL(targetUrl);
+          }
+        };
+        childWin.webContents.on('will-navigate', (navEvt, nextUrl) => {
+          navEvt.preventDefault();
+          routeTarget(nextUrl);
+        });
+        childWin.webContents.on('will-redirect', (navEvt, nextUrl) => {
+          navEvt.preventDefault();
+          routeTarget(nextUrl);
+        });
+        childWin.webContents.on('did-navigate', (_e, nextUrl) => {
+          routeTarget(nextUrl);
+        });
       });
 
       contents.on('will-navigate', (navEvent, url) => {

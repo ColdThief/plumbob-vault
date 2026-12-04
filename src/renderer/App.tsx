@@ -188,7 +188,7 @@ export default function App() {
     }
   }, [pushToast]);
 
-  // Initial load
+  // Initial load + quiet background Sims 4 pack/Kit auto-detection
   useEffect(() => {
     window.api
       .getSettings()
@@ -196,6 +196,39 @@ export default function App() {
         setSettings(s);
         if (s.modsDir) {
           void refreshAll();
+        }
+        if (s.autoDetectPacksOnLaunch !== false) {
+          void window.api
+            .detectOwnedPacks(s.gameInstallDir ?? null)
+            .then(async (res) => {
+              if (!res.installDir && res.detectedPackCodes.length === 0) return;
+              const existingCodes = new Set((s.ownedPackCodes ?? []).map((c) => c.toUpperCase()));
+              const mergedCodes = Array.from(
+                new Set([...existingCodes, ...res.detectedPackCodes.map((c) => c.toUpperCase())])
+              ).sort();
+              const existingDiscovered = new Map(
+                (s.discoveredPacks ?? []).map((p) => [p.code.toUpperCase(), p])
+              );
+              let discoveredChanged = false;
+              for (const dp of res.discoveredPacks ?? []) {
+                const key = dp.code.toUpperCase();
+                if (existingDiscovered.get(key)?.name !== dp.name) {
+                  existingDiscovered.set(key, { code: key, name: dp.name });
+                  discoveredChanged = true;
+                }
+              }
+              const codesChanged = mergedCodes.length !== existingCodes.size;
+              const dirChanged = Boolean(res.installDir && !s.gameInstallDir);
+              if (codesChanged || discoveredChanged || dirChanged) {
+                const updated = await window.api.updateSettings({
+                  ...(dirChanged ? { gameInstallDir: res.installDir } : {}),
+                  ...(codesChanged ? { ownedPackCodes: mergedCodes } : {}),
+                  ...(discoveredChanged ? { discoveredPacks: [...existingDiscovered.values()] } : {}),
+                });
+                setSettings(updated);
+              }
+            })
+            .catch(() => {});
         }
       })
       .catch((err) => pushToast(String(err), 'error'));
@@ -993,6 +1026,7 @@ export default function App() {
         patch.updateStatus = 'unknown';
         patch.lastError = null;
         patch.isPaywalled = false;
+        patch.ignoreWhilePaywalled = false;
       }
       await window.api.updateTrackedModMeta(editingId, patch);
       if (options?.unlinkFileIds && options.unlinkFileIds.length > 0) {
@@ -1209,6 +1243,21 @@ export default function App() {
               );
               await refreshAll();
             }}
+            onSetIgnorePaywalled={async (mods, ignore) => {
+              for (const m of mods) {
+                await window.api.updateTrackedModMeta(m.id, {
+                  ...(ignore && !m.isPaywalled ? { isPaywalled: true } : {}),
+                  ignoreWhilePaywalled: ignore,
+                });
+              }
+              pushToast(
+                ignore
+                  ? `Ignored ${mods.length} locked Patreon mod${mods.length === 1 ? '' : 's'} until subscribed or unlocked`
+                  : `Un-ignored ${mods.length} Patreon mod${mods.length === 1 ? '' : 's'}`,
+                'info'
+              );
+              await refreshAll();
+            }}
             onEditMod={(mod) => setTrackModalState({ open: true, editing: mod })}
             onDeleteMod={async (mod) => {
               await window.api.deleteTrackedMod(mod.id);
@@ -1237,6 +1286,7 @@ export default function App() {
           visible={activeTab === 'browser'}
           navRequest={browserNavRequest}
           trackedMods={scan?.trackedMods ?? []}
+          allFiles={scan?.files ?? []}
           activeModId={activeBrowserModId}
           downloads={downloads}
           adBlockerStatus={adBlockerStatus}
@@ -1245,6 +1295,36 @@ export default function App() {
           autoInspectQueue={autoInspectQueue}
           onQueueNavigate={(idx) => void handleQueueNavigate(idx)}
           onExitQueue={handleExitBrowserQueue}
+          onIgnoreQueueModPaywalled={async (mod) => {
+            await window.api.updateTrackedModMeta(mod.id, {
+              isPaywalled: true,
+              ignoreWhilePaywalled: true,
+            });
+            pushToast(
+              `Ignored "${mod.name}" until subscribed or unlocked`,
+              'info'
+            );
+            const remainingIds = browserQueueIds.filter((id) => id !== mod.id);
+            setBrowserQueueIds(remainingIds);
+            if (remainingIds.length === 0) {
+              setBrowserQueueIndex(0);
+              void handleSelectActiveBrowserMod(null);
+            } else {
+              const nextIdx = Math.min(browserQueueIndex, remainingIds.length - 1);
+              setBrowserQueueIndex(nextIdx);
+              const nextMod = scan?.trackedMods.find((m) => m.id === remainingIds[nextIdx]);
+              if (nextMod) {
+                await handleSelectActiveBrowserMod(nextMod.id);
+                if (nextMod.sourceUrl.trim()) {
+                  setBrowserNavRequest((prev) => ({
+                    url: nextMod.sourceUrl.trim(),
+                    nonce: prev.nonce + 1,
+                  }));
+                }
+              }
+            }
+            await refreshAll();
+          }}
           onToggleAutoInspectQueue={setAutoInspectQueue}
           onSelectActiveMod={(id) => void handleSelectActiveBrowserMod(id)}
           onInspectResult={handleInspectBrowserPage}
@@ -1387,6 +1467,7 @@ export default function App() {
           installedTrackedMods={scan?.trackedMods ?? []}
           installedFiles={scan?.files ?? []}
           ownedPackCodes={settings.ownedPackCodes ?? []}
+          discoveredPacks={settings.discoveredPacks ?? []}
           onSwitchToNewInstall={async () => {
             const cur = activePreview;
             await window.api.discardPreview(cur.preview.previewId);

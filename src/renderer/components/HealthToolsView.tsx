@@ -314,7 +314,8 @@ export const HealthToolsView: React.FC<HealthToolsViewProps> = ({
             <p className="text-sm text-slate-300 font-medium">Run a Full Health Scan</p>
             <p className="text-xs text-slate-500 max-w-md mx-auto">
               Checks for script mods buried too deep, byte-identical duplicate CC files, active DBPF
-              resource ID conflicts, and leftover empty folders in a background worker thread.
+              &amp; <code>.ts4script</code> conflicts, and leftover empty folders in a background
+              worker thread.
             </p>
           </div>
         ) : (
@@ -334,7 +335,7 @@ export const HealthToolsView: React.FC<HealthToolsViewProps> = ({
                 icon={<Copy className="w-4 h-4" />}
               />
               <StatCard
-                label="Real DBPF Conflicts"
+                label="Real Mod Conflicts"
                 value={conflictStats.overrides}
                 sublabel={
                   conflictStats.shared > 0
@@ -479,12 +480,12 @@ export const HealthToolsView: React.FC<HealthToolsViewProps> = ({
                 <div>
                   <h2 className="text-sm font-semibold text-slate-100 flex items-center gap-2">
                     <Layers className="w-4 h-4 text-rose-400" />
-                    DBPF Resource ID Conflict Scanner
+                    DBPF &amp; Script Module Conflict Scanner
                   </h2>
                   <p className="text-[11px] text-slate-400">
-                    Compares actual resource payload bytes inside active <code>.package</code>{' '}
-                    files to separate real overriding conflicts from harmless identical shared
-                    resources.
+                    Compares resource payloads inside active <code>.package</code> files and Python
+                    modules inside active <code>.ts4script</code> archives to separate real
+                    overriding or mutually exclusive variant conflicts from harmless shared files.
                   </p>
                 </div>
 
@@ -583,7 +584,7 @@ export const HealthToolsView: React.FC<HealthToolsViewProps> = ({
                         setConflictSearch(e.target.value);
                         setConflictVisibleCount(50);
                       }}
-                      placeholder="Filter conflicts by file, folder, creator, resource type, or TGI hex..."
+                      placeholder="Filter conflicts by file, folder, creator, module name, or TGI hex..."
                       className="w-full pl-8 pr-3 py-1.5 rounded-lg bg-slate-950 border border-slate-800 focus:border-emerald-500/50 focus:outline-none text-xs text-slate-100 placeholder:text-slate-500"
                     />
                   </div>
@@ -618,7 +619,7 @@ export const HealthToolsView: React.FC<HealthToolsViewProps> = ({
               )}
 
               {report.conflictGroups.length === 0 ? (
-                <AllClear label="No active DBPF resource ID conflicts found." />
+                <AllClear label="No active DBPF or script module conflicts found." />
               ) : filteredConflicts.length === 0 ? (
                 <AllClear
                   label={
@@ -634,6 +635,7 @@ export const HealthToolsView: React.FC<HealthToolsViewProps> = ({
                 <div className="space-y-2.5">
                   {filteredConflicts.slice(0, conflictVisibleCount).map((conflict) => {
                     const isShared = conflict.conflictKind === 'identical_shared';
+                    const isScriptConflict = conflict.resourceKey.startsWith('script:');
                     const isDismissed = dismissedSet.has(conflict.resourceKey);
                     return (
                       <div
@@ -665,11 +667,11 @@ export const HealthToolsView: React.FC<HealthToolsViewProps> = ({
                               </span>
                             ) : isShared ? (
                               <span className="text-[10px] px-2 py-0.5 rounded-full bg-sky-500/15 border border-sky-500/35 text-sky-300 font-medium">
-                                Identical Bytes (Harmless)
+                                {isScriptConflict ? 'Shared Helper (Harmless)' : 'Identical Bytes (Harmless)'}
                               </span>
                             ) : (
                               <span className="text-[10px] px-2 py-0.5 rounded-full bg-rose-500/15 border border-rose-500/35 text-rose-300 font-medium">
-                                Different Data (Override)
+                                {isScriptConflict ? 'Script Module Conflict' : 'Different Data (Override)'}
                               </span>
                             )}
                             <span className="text-[10px] px-2 py-0.5 rounded-full bg-slate-800 border border-slate-700 text-slate-400">

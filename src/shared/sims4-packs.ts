@@ -100,25 +100,47 @@ function normalizePackText(raw: string): string {
     .trim();
 }
 
+function inferPackKindFromCode(code: string): Sims4PackKind {
+  const upper = code.toUpperCase();
+  if (upper.startsWith('EP')) return 'expansion';
+  if (upper.startsWith('GP')) return 'game';
+  return 'stuff';
+}
+
 /**
- * Match a detected page requirement string (e.g. "City Living", "TS4 Vampires", "EP03")
- * against official Sims 4 DLC packs. Returns null for community mods.
+ * Match a detected page requirement string (e.g. "City Living", "TS4 Vampires", "EP03",
+ * or any dynamically discovered EA Kit / future pack) against Sims 4 DLC packs.
+ * Returns null for community mods.
  */
-export function matchSims4PackRequirement(raw: string): Sims4PackInfo | null {
+export function matchSims4PackRequirement(
+  raw: string,
+  extraPacks: Array<{ code: string; name: string }> = []
+): Sims4PackInfo | null {
   const trimmed = raw.trim();
   if (!trimmed) return null;
 
-  // 1. Explicit pack code like "EP03", "(GP04)", "SP18"
-  const codeMatch = /\b((?:EP|GP|SP)\d{2})\b/i.exec(trimmed);
+  const extraByCode = new Map<string, Sims4PackInfo>();
+  for (const ep of extraPacks) {
+    const code = ep.code.trim().toUpperCase();
+    const name = ep.name.trim();
+    if (!code || !name || SIMS4_PACK_BY_CODE.has(code)) continue;
+    extraByCode.set(code, { code, name, kind: inferPackKindFromCode(code) });
+  }
+  const allPacks = extraByCode.size > 0 ? [...SIMS4_PACKS, ...extraByCode.values()] : SIMS4_PACKS;
+
+  // 1. Explicit pack code like "EP03", "(GP04)", "SP18", "EP21", "SP65"
+  const codeMatch = /\b((?:EP|GP|SP)\d{2,3})\b/i.exec(trimmed);
   if (codeMatch) {
-    const found = SIMS4_PACK_BY_CODE.get(codeMatch[1].toUpperCase());
+    const code = codeMatch[1].toUpperCase();
+    const found = SIMS4_PACK_BY_CODE.get(code) ?? extraByCode.get(code);
     if (found) return found;
+    return { code, name: code, kind: inferPackKindFromCode(code) };
   }
 
   const norm = normalizePackText(trimmed);
   if (!norm || norm.length < 4) return null;
 
-  for (const pack of SIMS4_PACKS) {
+  for (const pack of allPacks) {
     const names = [pack.name, ...(pack.aliases ?? [])];
     for (const candidate of names) {
       const cNorm = normalizePackText(candidate);
@@ -132,7 +154,9 @@ export function matchSims4PackRequirement(raw: string): Sims4PackInfo | null {
       // Also match when the requirement says e.g. "City Living required" or "Cats and Dogs pack"
       if (
         norm.startsWith(`${cNorm} `) &&
-        /^(?:required|pack|dlc|only|stuff|expansion|game)$/i.test(norm.slice(cNorm.length + 1).trim())
+        /^(?:required|pack|dlc|kit|only|stuff|expansion|game)$/i.test(
+          norm.slice(cNorm.length + 1).trim()
+        )
       ) {
         return pack;
       }

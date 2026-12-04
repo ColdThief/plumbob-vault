@@ -22,9 +22,10 @@ import type {
   AppSettings,
   AppUpdateCheckResult,
   CurseForgeApiTestResult,
+  DiscoveredPackRecord,
   ModsFolderPreview,
 } from '../../shared/types';
-import { SIMS4_PACKS } from '../../shared/sims4-packs';
+import { SIMS4_PACKS, SIMS4_PACK_BY_CODE } from '../../shared/sims4-packs';
 import { APP_VERSION_LABEL } from '../../shared/version';
 
 interface SettingsModalProps {
@@ -72,6 +73,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [gameInstallDir, setGameInstallDir] = useState(settings.gameInstallDir ?? '');
   const [ownedPackCodes, setOwnedPackCodes] = useState<string[]>(
     () => settings.ownedPackCodes ?? []
+  );
+  const [discoveredPacks, setDiscoveredPacks] = useState<DiscoveredPackRecord[]>(
+    () => settings.discoveredPacks ?? []
+  );
+  const [autoDetectPacksOnLaunch, setAutoDetectPacksOnLaunch] = useState(
+    settings.autoDetectPacksOnLaunch !== false
   );
   const [packsExpanded, setPacksExpanded] = useState(false);
   const [detectingPacks, setDetectingPacks] = useState(false);
@@ -200,6 +207,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       if (res.installDir) {
         setGameInstallDir(res.installDir);
       }
+      if (res.discoveredPacks && res.discoveredPacks.length > 0) {
+        setDiscoveredPacks((prev) => {
+          const map = new Map(prev.map((p) => [p.code.toUpperCase(), p]));
+          for (const p of res.discoveredPacks ?? []) {
+            map.set(p.code.toUpperCase(), p);
+          }
+          return [...map.values()];
+        });
+      }
       if (res.detectedPackCodes.length > 0) {
         setOwnedPackCodes(res.detectedPackCodes);
         setPackDetectMsg({ text: res.message, ok: true });
@@ -248,6 +264,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         gameDataDir: nextGameDataDir,
         gameInstallDir: gameInstallDir.trim() || null,
         ownedPackCodes,
+        discoveredPacks,
+        autoDetectPacksOnLaunch,
         curseforgeApiKey: curseforgeApiKey.trim(),
         autoFlattenArchives,
         adBlockerEnabled,
@@ -552,8 +570,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
             <p className="text-[11px] text-slate-500">
               Used by Update Preview&apos;s Requirements Check so Base Game and owned Expansion /
-              Game / Stuff Packs show as installed instead of missing mods.
+              Game / Stuff Packs &amp; Kits show as installed instead of missing mods.
             </p>
+
+            <label className="flex items-center gap-2 text-[11px] text-slate-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={autoDetectPacksOnLaunch}
+                onChange={(e) => setAutoDetectPacksOnLaunch(e.target.checked)}
+                className="accent-emerald-500"
+              />
+              <span>Automatically detect newly installed packs &amp; Kits on startup</span>
+            </label>
 
             {gameInstallDir && (
               <div className="text-[10px] text-slate-400 truncate">
@@ -587,7 +615,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
-                      onClick={() => setOwnedPackCodes(SIMS4_PACKS.map((p) => p.code))}
+                      onClick={() => {
+                        const extraCodes = Array.from(
+                          new Set([
+                            ...discoveredPacks.map((p) => p.code),
+                            ...ownedPackCodes,
+                          ])
+                        );
+                        setOwnedPackCodes(
+                          Array.from(new Set([...SIMS4_PACKS.map((p) => p.code), ...extraCodes]))
+                        );
+                      }}
                       className="text-emerald-300 hover:text-emerald-200 cursor-pointer"
                     >
                       Select All
@@ -649,6 +687,61 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </div>
                   );
                 })}
+
+                {(() => {
+                  const extraMap = new Map<string, string>();
+                  for (const dp of discoveredPacks) {
+                    const code = dp.code.toUpperCase();
+                    if (!SIMS4_PACK_BY_CODE.has(code)) extraMap.set(code, dp.name);
+                  }
+                  for (const code of ownedPackCodes) {
+                    const upper = code.toUpperCase();
+                    if (!SIMS4_PACK_BY_CODE.has(upper) && !extraMap.has(upper)) {
+                      extraMap.set(upper, upper);
+                    }
+                  }
+                  const extras = [...extraMap.entries()].sort((a, b) =>
+                    a[0].localeCompare(b[0], undefined, { numeric: true })
+                  );
+                  if (extras.length === 0) return null;
+                  const ownedExtras = extras.filter(([c]) => ownedPackCodes.includes(c)).length;
+                  return (
+                    <div className="space-y-1.5">
+                      <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 flex items-center justify-between">
+                        <span>Kits &amp; Other Detected Packs</span>
+                        <span className="font-normal text-slate-500">
+                          {ownedExtras}/{extras.length}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-1">
+                        {extras.map(([code, name]) => {
+                          const checked = ownedPackCodes.includes(code);
+                          return (
+                            <label
+                              key={code}
+                              className={`flex items-center gap-1.5 px-2 py-1 rounded border text-[11px] cursor-pointer transition-colors ${
+                                checked
+                                  ? 'bg-emerald-500/10 border-emerald-500/35 text-emerald-200'
+                                  : 'bg-slate-900/70 border-slate-800 text-slate-400 hover:text-slate-200'
+                              }`}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={() => togglePackCode(code)}
+                                className="accent-emerald-500 shrink-0"
+                              />
+                              <span className="font-mono text-[9px] text-slate-500 shrink-0">
+                                {code}
+                              </span>
+                              <span className="truncate">{name}</span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
             )}
           </div>

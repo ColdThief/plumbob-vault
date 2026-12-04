@@ -10,7 +10,8 @@ export default defineConfig({
   test: {
     environment: 'node',
     include: ['tests/**/*.test.ts'],
-    testTimeout: 30_000,
-    hookTimeout: 30_000,
+    testTimeout: process.env.CI ? 45_000 : 30_000,
+    hookTimeout: process.env.CI ? 45_000 : 30_000,
+    maxWorkers: process.env.CI ? 2 : undefined,
   },
 });

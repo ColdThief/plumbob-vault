@@ -72,6 +72,7 @@ export interface TrackedModRecord {
   directDownloadStatus: DirectDownloadStatus;
   lastError: string | null;
   isPaywalled?: boolean;
+  ignoreWhilePaywalled?: boolean;
   isDisabled: boolean;
   notes: string;
   filesCount: number;
@@ -308,11 +309,18 @@ export interface HealthReport {
   scannedAt: string;
 }
 
+export interface DiscoveredPackRecord {
+  code: string;
+  name: string;
+}
+
 export interface AppSettings {
   modsDir: string | null;
   gameDataDir: string | null;
   gameInstallDir?: string | null;
   ownedPackCodes?: string[];
+  discoveredPacks?: DiscoveredPackRecord[];
+  autoDetectPacksOnLaunch?: boolean;
   sandboxModsDir?: string | null;
   curseforgeApiKey: string;
   autoFlattenArchives: boolean;
@@ -328,6 +336,7 @@ export interface AppSettings {
 export interface DetectPacksResult {
   installDir: string | null;
   detectedPackCodes: string[];
+  discoveredPacks?: DiscoveredPackRecord[];
   searchedPaths: string[];
   message: string;
 }

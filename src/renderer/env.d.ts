@@ -12,7 +12,7 @@ declare global {
           src?: string;
           partition?: string;
           preload?: string;
-          allowpopups?: boolean;
+          allowpopups?: boolean | 'true' | 'false';
           useragent?: string;
         },
         HTMLElement

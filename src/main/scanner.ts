@@ -175,7 +175,9 @@ export function buildScanResultFromDiscovered(
   const disabledFiles = files.filter((f) => f.isDisabled).length;
   const scriptFiles = files.filter((f) => f.fileType === 'ts4script').length;
   const depthWarnings = files.filter((f) => f.depthExceeded).length;
-  const updatesAvailable = trackedMods.filter((m) => m.updateStatus === 'update_available').length;
+  const updatesAvailable = trackedMods.filter(
+    (m) => m.updateStatus === 'update_available' && !(m.isPaywalled && m.ignoreWhilePaywalled)
+  ).length;
 
   const categoryCounts: Record<ModCategory, number> = {
     script: 0,

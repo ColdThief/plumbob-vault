@@ -993,6 +993,22 @@ export function evaluateModUpdate(input: {
  * Normalize a filename or pattern for separator-insensitive multi-file matching
  * ("AWE-Core 1.2.1.zip" -> "awe core 1 2 1", "AWE_Core" -> "awe core").
  */
+/**
+ * Derive a durable Target Download Filename Pattern from a detected remote download filename,
+ * stripping trailing file extensions and genuine version/date suffixes (e.g. " 1.2.1", "_v185k",
+ * "_2026-07-04") while PRESERVING pack/volume numbers like "_03" or "_Part2".
+ */
+export function deriveDownloadPatternStem(fileName: string): string {
+  const withoutExt = fileName.replace(/\.(zip|rar|7z|package|ts4script)$/i, '');
+  const stripped = withoutExt
+    .replace(
+      /[\s._-]+(?:v(?:er(?:sion)?)?[\s._-]*\d+(?:\.\d+)*[a-z]?|\d+\.\d+(?:\.\d+)*[a-z]?|\d{2,4}[-_./]\d{1,2}[-_./]\d{2,4})$/i,
+      ''
+    )
+    .trim();
+  return stripped || withoutExt.trim() || fileName.trim();
+}
+
 export function normalizeFileMatchText(raw: string): string {
   return raw
     .replace(/\.(zip|rar|7z|package|ts4script)(OFF)?$/gi, '')
@@ -1180,7 +1196,8 @@ export function checkRequirementInstalled(
   req: ModRequirement,
   trackedMods: Array<{ name: string; sourceUrl: string; installRelDir: string }>,
   files: Array<{ fileName: string; relPath: string; isDisabled: boolean }>,
-  ownedPackCodes: string[] = []
+  ownedPackCodes: string[] = [],
+  discoveredPacks: Array<{ code: string; name: string }> = []
 ): RequirementCheckStatus {
   // 0a. Base Game is always owned by every Sims 4 player
   if (isBaseGameRequirementText(req.name)) {
@@ -1192,15 +1209,15 @@ export function checkRequirementInstalled(
     };
   }
 
-  // 0b. Official Sims 4 Expansion / Game / Stuff Pack requirement
-  const matchedPack = matchSims4PackRequirement(req.name);
+  // 0b. Official Sims 4 Expansion / Game / Stuff Pack / Kit requirement
+  const matchedPack = matchSims4PackRequirement(req.name, discoveredPacks);
   if (matchedPack) {
     const ownedSet = new Set(ownedPackCodes.map((c) => c.trim().toUpperCase()));
     const isOwned = ownedSet.has(matchedPack.code.toUpperCase());
     return {
       installed: isOwned,
       disabledOnly: false,
-      matchedBy: isOwned ? `${matchedPack.name} (${matchedPack.code})` : null,
+      matchedBy: isOwned ? `${matchedPack.name} (${matchedPack.code})` : `${matchedPack.name} (${matchedPack.code})`,
       kind: 'pack',
       packCode: matchedPack.code,
     };

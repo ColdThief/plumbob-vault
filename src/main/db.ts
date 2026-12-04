@@ -4,6 +4,7 @@ import initSqlJs, { type Database, type SqlJsStatic } from 'sql.js';
 import type {
   AppSettings,
   DirectDownloadStatus,
+  DiscoveredPackRecord,
   DismissedConflictRecord,
   ModCategory,
   ModFileRecord,
@@ -290,6 +291,11 @@ export class AppDatabase {
     if (!trackedCols.has('is_paywalled')) {
       this.db.run('ALTER TABLE tracked_mods ADD COLUMN is_paywalled INTEGER NOT NULL DEFAULT 0');
     }
+    if (!trackedCols.has('ignore_while_paywalled')) {
+      this.db.run(
+        'ALTER TABLE tracked_mods ADD COLUMN ignore_while_paywalled INTEGER NOT NULL DEFAULT 0'
+      );
+    }
     // Upgrade any previously saved generic Patreon / Mod The Sims / SimFileShare / MediaFire URLs
     this.db.run(
       "UPDATE tracked_mods SET source_site = 'patreon' WHERE source_site = 'generic' AND lower(source_url) LIKE '%patreon.com%'"
@@ -556,11 +562,35 @@ export class AppDatabase {
         // ignore invalid JSON
       }
     }
+    let discoveredPacks: DiscoveredPackRecord[] = [];
+    const rawDiscovered = map.get('discoveredPacks');
+    if (rawDiscovered) {
+      try {
+        const parsed = JSON.parse(rawDiscovered);
+        if (Array.isArray(parsed)) {
+          discoveredPacks = parsed
+            .filter(
+              (x): x is { code: string; name: string } =>
+                Boolean(x) &&
+                typeof x === 'object' &&
+                typeof (x as { code?: unknown }).code === 'string' &&
+                typeof (x as { name?: unknown }).name === 'string' &&
+                (x as { code: string }).code.trim().length > 0 &&
+                (x as { name: string }).name.trim().length > 0
+            )
+            .map((x) => ({ code: x.code.trim().toUpperCase(), name: x.name.trim() }));
+        }
+      } catch {
+        // ignore invalid JSON
+      }
+    }
     return {
       modsDir: map.get('modsDir') || null,
       gameDataDir: map.get('gameDataDir') || null,
       gameInstallDir: map.get('gameInstallDir') || null,
       ownedPackCodes,
+      discoveredPacks,
+      autoDetectPacksOnLaunch: map.get('autoDetectPacksOnLaunch') !== 'false',
       sandboxModsDir: map.get('sandboxModsDir') || null,
       curseforgeApiKey: map.get('curseforgeApiKey') || '',
       autoFlattenArchives: map.get('autoFlattenArchives') !== 'false',
@@ -587,6 +617,18 @@ export class AppDatabase {
         new Set(partial.ownedPackCodes.map((c) => c.trim().toUpperCase()).filter(Boolean))
       ).sort();
       entries.push(['ownedPackCodes', JSON.stringify(normalized)]);
+    }
+    if (partial.discoveredPacks !== undefined) {
+      const dedup = new Map<string, DiscoveredPackRecord>();
+      for (const p of partial.discoveredPacks) {
+        const code = p.code.trim().toUpperCase();
+        const name = p.name.trim();
+        if (code && name) dedup.set(code, { code, name });
+      }
+      entries.push(['discoveredPacks', JSON.stringify([...dedup.values()])]);
+    }
+    if (partial.autoDetectPacksOnLaunch !== undefined) {
+      entries.push(['autoDetectPacksOnLaunch', String(partial.autoDetectPacksOnLaunch)]);
     }
     if (partial.sandboxModsDir !== undefined) {
       entries.push(['sandboxModsDir', partial.sandboxModsDir ?? '']);
@@ -655,6 +697,7 @@ export class AppDatabase {
       updateStatus: (row.update_status as UpdateStatus) || 'unknown',
       directDownloadStatus: (row.direct_download_status as DirectDownloadStatus) || 'unknown',
       isPaywalled: Number(row.is_paywalled ?? 0) === 1,
+      ignoreWhilePaywalled: Number(row.ignore_while_paywalled ?? 0) === 1,
       lastError: row.last_error ? String(row.last_error) : null,
       isDisabled: Number(row.is_disabled) === 1,
       notes: String(row.notes ?? ''),
@@ -851,6 +894,7 @@ export class AppDatabase {
       updateStatus: UpdateStatus;
       directDownloadStatus: DirectDownloadStatus;
       isPaywalled: boolean;
+      ignoreWhilePaywalled: boolean;
       lastError: string | null;
       isDisabled: boolean;
       notes: string;
@@ -889,6 +933,9 @@ export class AppDatabase {
     }
     if (patch.isPaywalled !== undefined) {
       add('is_paywalled', patch.isPaywalled ? 1 : 0);
+    }
+    if (patch.ignoreWhilePaywalled !== undefined) {
+      add('ignore_while_paywalled', patch.ignoreWhilePaywalled ? 1 : 0);
     }
     if (patch.lastError !== undefined) add('last_error', patch.lastError);
     if (patch.isDisabled !== undefined) add('is_disabled', patch.isDisabled ? 1 : 0);

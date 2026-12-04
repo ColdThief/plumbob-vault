@@ -32,6 +32,7 @@ import type {
 import {
   canonicalSourceUrlKey,
   computeCommonFolderRelPath,
+  deriveDownloadPatternStem,
   detectSourceSite,
   normalizeFileMatchText,
   normalizeModSourceUrl,
@@ -1093,13 +1094,7 @@ export const TrackModModal: React.FC<TrackModModalProps> = ({
                                 : 'Detected files:'}
                             </span>
                             {unassignedRemoteFiles.map((rf) => {
-                              const stem = rf.fileName
-                                .replace(/\.(zip|rar|7z|package|ts4script)$/i, '')
-                                .replace(
-                                  /[\s._-]+(?:v?\d+(?:\.\d+)*[a-z]?|\d{2,4}[-_./]\d{1,2}[-_./]\d{2,4})$/i,
-                                  ''
-                                )
-                                .trim();
+                              const stem = deriveDownloadPatternStem(rf.fileName);
                               const isSelected =
                                 sourceFilePattern.trim().toLowerCase() ===
                                 (stem || rf.fileName).toLowerCase();
@@ -1155,13 +1150,7 @@ export const TrackModModal: React.FC<TrackModModalProps> = ({
                             {showAssignedDownloads && (
                               <div className="flex items-center gap-1.5 flex-wrap pl-3 pt-0.5">
                                 {assignedRemoteFiles.map(({ file: rf, assignedTo }) => {
-                                  const stem = rf.fileName
-                                    .replace(/\.(zip|rar|7z|package|ts4script)$/i, '')
-                                    .replace(
-                                      /[\s._-]+(?:v?\d+(?:\.\d+)*[a-z]?|\d{2,4}[-_./]\d{1,2}[-_./]\d{2,4})$/i,
-                                      ''
-                                    )
-                                    .trim();
+                                  const stem = deriveDownloadPatternStem(rf.fileName);
                                   return (
                                     <button
                                       key={rf.fileName}

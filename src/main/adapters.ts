@@ -35,6 +35,18 @@ function formatDateYmd(ms: number): string {
 }
 
 /**
+ * Returns true if `candidate` is just the trailing space-free suffix of an already-captured
+ * spaced filename (e.g. "Official.zip" when "TwistedMexi's Mod v1.0 Official.zip" was already found).
+ */
+function isTruncatedSuffixOfExisting(candidate: string, existingLowerNames: string[]): boolean {
+  const low = candidate.trim().toLowerCase();
+  if (!low) return true;
+  return existingLowerNames.some(
+    (full) => full === low || full.endsWith(` ${low}`) || full.endsWith(`/${low}`)
+  );
+}
+
+/**
  * Return cached probe metadata for a URL scraped earlier in this app session (zero network traffic).
  */
 export function getCachedUrlProbe(rawUrl: string): UrlProbeResult | null {
@@ -456,10 +468,15 @@ export function parseWickedCcHtml(html: string, url: string): BrowserPageMetadat
   )) {
     addWccFile(m[1]);
   }
-  for (const m of textWithLines.matchAll(
-    /(?:^|[\s"'<>|(])([A-Za-z0-9[\]()_.-]{3,160}\.(?:zip|rar|7z|package|ts4script))(?=$|[\s"'<>|),])/gi
-  )) {
-    addWccFile(m[1]);
+  if (remoteFiles.length === 0) {
+    const existingLower = Array.from(seenFiles);
+    for (const m of textWithLines.matchAll(
+      /(?:^|[\s"'<>|(])([A-Za-z0-9[\]()_.-]{3,160}\.(?:zip|rar|7z|package|ts4script))(?=$|[\s"'<>|),])/gi
+    )) {
+      if (!isTruncatedSuffixOfExisting(m[1], existingLower)) {
+        addWccFile(m[1]);
+      }
+    }
   }
 
   // Explicit version labels on visible text (supports "Current Version: LL.4.0", "Version: v185k", "Build: 2.1")
@@ -817,6 +834,118 @@ export function parseSimFileShareHtml(html: string, url: string): BrowserPageMet
     remoteFiles: remoteFiles.length > 0 ? remoteFiles : undefined,
     isAuthOrChallengePage,
   };
+}
+
+function parseContentDispositionFileName(header: string | null | undefined): string | null {
+  if (!header) return null;
+  // RFC 5987 filename*=UTF-8''...
+  const starMatch = /filename\*\s*=\s*(?:UTF-8''|utf-8'')?([^;\r\n]+)/i.exec(header);
+  if (starMatch?.[1]) {
+    try {
+      const decoded = decodeURIComponent(starMatch[1].trim().replace(/^["']|["']$/g, ''));
+      if (decoded) return decoded;
+    } catch {
+      // fall through
+    }
+  }
+  const plainMatch = /filename\s*=\s*"([^"]+)"|filename\s*=\s*([^;\r\n]+)/i.exec(header);
+  const raw = (plainMatch?.[1] ?? plainMatch?.[2] ?? '').trim().replace(/^["']|["']$/g, '');
+  return raw || null;
+}
+
+/**
+ * Inspect a direct Sim File Share file link (e.g. https://simfileshare.net/download/4140313/)
+ * using a zero-body HTTP HEAD request to read Content-Disposition (exact filename) and
+ * Last-Modified (upload/update date) without downloading the binary file.
+ * Returns null if the URL serves HTML (such as /folder/<id>/ or an HTML info page) so the
+ * caller seamlessly falls through to parseSimFileShareHtml.
+ */
+export async function fetchSimFileShareMetadata(
+  rawUrl: string,
+  fetchImpl: typeof fetch = globalThis.fetch
+): Promise<BrowserPageMetadata | null> {
+  const canonical = normalizeModSourceUrl(rawUrl);
+  const idMatch = /simfileshare\.net\/download\/(\d+)/i.exec(canonical);
+  if (!idMatch) return null;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 10_000);
+  try {
+    const resp = await fetchImpl(canonical, {
+      method: 'HEAD',
+      redirect: 'follow',
+      signal: controller.signal,
+      headers: {
+        'User-Agent': `PlumbobVault/${APP_VERSION}`,
+      },
+    });
+    if (!resp.ok) return null;
+
+    const contentType = (resp.headers?.get?.('content-type') ?? '').toLowerCase();
+    // If SFS served an HTML info page, let the HTML GET parser read Shared by / Updated / Uploaded!
+    if (contentType.includes('text/html') || contentType.includes('application/xhtml')) {
+      return null;
+    }
+
+    let fileName = parseContentDispositionFileName(resp.headers?.get?.('content-disposition'));
+    if (!fileName && resp.url) {
+      try {
+        const finalPath = decodeURIComponent(new URL(resp.url).pathname);
+        const leaf = finalPath.split('/').filter(Boolean).pop() ?? '';
+        if (/\.(zip|rar|7z|package|ts4script)$/i.test(leaf)) {
+          fileName = leaf;
+        }
+      } catch {
+        // ignore invalid redirected url
+      }
+    }
+
+    const lastModRaw = resp.headers?.get?.('last-modified');
+    let updatedAt: string | null = null;
+    let ymd: string | null = null;
+    if (lastModRaw) {
+      const ms = Date.parse(lastModRaw);
+      if (Number.isFinite(ms)) {
+        updatedAt = new Date(ms).toISOString();
+        ymd = updatedAt.slice(0, 10);
+      }
+    }
+
+    if (!fileName && !updatedAt) return null;
+
+    const rawV = fileName ? extractVersionFromText(fileName) : null;
+    const nameDateIso =
+      (rawV ? parseDateVersionToIso(rawV) : null) ??
+      (fileName ? extractNewestDateFromText(fileName) : null);
+    const nonDateV = rawV && !parseDateVersionToIso(rawV) ? rawV : null;
+    const effectiveUpdatedAt = updatedAt ?? nameDateIso ?? null;
+    const version = nonDateV ?? ymd ?? nameDateIso ?? null;
+    const title = fileName
+      ? fileName
+          .replace(/\.(zip|rar|7z|package|ts4script)$/i, '')
+          .replace(/[_]+/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim() || null
+      : null;
+
+    return {
+      url: canonical,
+      site: 'simfileshare',
+      sourceExternalId: idMatch[1],
+      title,
+      author: null,
+      version,
+      updatedAt: effectiveUpdatedAt,
+      remoteFiles: fileName
+        ? [{ fileName, version, updatedAt: effectiveUpdatedAt }]
+        : undefined,
+      isAuthOrChallengePage: false,
+    };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /**
@@ -1195,6 +1324,16 @@ export async function checkTrackedModUpdate(
       if (batchMetaCache && urlKey) batchMetaCache.set(urlKey, mfMeta);
       cacheBrowserPageMetadata(mfMeta);
       return applyMetadataToMod(db, mod, mfMeta, now);
+    }
+  }
+
+  // 2c. Sim File Share direct-link HEAD metadata (Content-Disposition + Last-Modified, 0 bytes downloaded)
+  if (site === 'simfileshare') {
+    const sfsMeta = await fetchSimFileShareMetadata(fetchUrl, pageFetchImpl);
+    if (sfsMeta) {
+      if (batchMetaCache && urlKey) batchMetaCache.set(urlKey, sfsMeta);
+      cacheBrowserPageMetadata(sfsMeta);
+      return applyMetadataToMod(db, mod, sfsMeta, now);
     }
   }
 
@@ -1602,10 +1741,12 @@ export function applyMetadataToMod(
       : meta.site === 'loverslab'
         ? `File matching "${mod.sourceFilePattern}" wasn't visible on the main page — click "Download this file" to open the file list popup, then click "Read Version from Page".`
         : `No download attachment matching "${mod.sourceFilePattern}" was found on this page.`;
+    const unlockedClearIgnore = !meta.isPaywalled && mod.ignoreWhilePaywalled ? { ignoreWhilePaywalled: false } : {};
     db.updateTrackedMod(mod.id, {
       lastCheckedAt: now,
       updateStatus: 'needs_browser_check',
       isPaywalled: Boolean(meta.isPaywalled),
+      ...unlockedClearIgnore,
       lastError: hint,
     });
     return {
@@ -1629,10 +1770,12 @@ export function applyMetadataToMod(
     const noVerMsg = meta.isPaywalled
       ? 'Post is locked on Patreon — active paid membership required to view downloads.'
       : 'No version or update date detected automatically on page.';
+    const unlockedClearIgnore = !meta.isPaywalled && mod.ignoreWhilePaywalled ? { ignoreWhilePaywalled: false } : {};
     db.updateTrackedMod(mod.id, {
       lastCheckedAt: now,
       updateStatus: 'needs_browser_check',
       isPaywalled: Boolean(meta.isPaywalled),
+      ...unlockedClearIgnore,
       lastError: noVerMsg,
     });
     return {
@@ -1657,12 +1800,15 @@ export function applyMetadataToMod(
   const hasUpdate = evalRes.hasUpdate;
   const status = evalRes.status === 'unknown' ? 'needs_browser_check' : evalRes.status;
 
+  const unlockedClearIgnore =
+    !meta.isPaywalled && mod.ignoreWhilePaywalled ? { ignoreWhilePaywalled: false } : {};
   db.updateTrackedMod(mod.id, {
     remoteVersion,
     remoteUpdatedAt: effectiveUpdatedAt,
     lastCheckedAt: now,
     updateStatus: status,
     isPaywalled: Boolean(meta.isPaywalled),
+    ...unlockedClearIgnore,
     lastError: null,
   });
 
@@ -1806,7 +1952,7 @@ export function parsePatreonHtml(html: string, url: string): BrowserPageMetadata
     }
   }
 
-  // 1. Scan attachment filenames embedded in HTML or Patreon SSR JSON (e.g. "file_name":"..._03_21_2026.zip")
+  // 1. Scan structured attachment filenames embedded in HTML or Patreon SSR JSON (e.g. "file_name":"..._03_21_2026.zip")
   const attachmentEntries: Array<{ fileName: string; uploadedAt: string | null }> = [];
   for (const m of html.matchAll(
     /"(?:file_name|filename|name)"\s*:\s*"([^"\\]{3,160}\.(?:zip|rar|7z|package|ts4script))"/gi
@@ -1833,16 +1979,29 @@ export function parsePatreonHtml(html: string, url: string): BrowserPageMetadata
       attachmentEntries.push({ fileName: label, uploadedAt: null });
     }
   }
+  const structuredLower = attachmentEntries.map((e) => e.fileName.trim().toLowerCase());
   for (const m of html.matchAll(
     />\s*([^<>\r\n]{3,140}\.(?:zip|rar|7z|package|ts4script))\s*</gi
   )) {
-    attachmentEntries.push({ fileName: stripHtml(m[1]), uploadedAt: null });
+    const cand = stripHtml(m[1]).trim();
+    if (cand && !isTruncatedSuffixOfExisting(cand, structuredLower)) {
+      attachmentEntries.push({ fileName: cand, uploadedAt: null });
+      structuredLower.push(cand.toLowerCase());
+    }
   }
   const textWithLines = stripHtmlPreserveLines(html);
-  for (const m of textWithLines.matchAll(
-    /(?:^|[\s"'<>|(])([A-Za-z0-9[\]()_.-]{3,140}\.(?:zip|rar|7z|package|ts4script))(?=$|[\s"'<>|),])/gi
-  )) {
-    attachmentEntries.push({ fileName: m[1].trim(), uploadedAt: null });
+  // Only fall back to loose prose scanning when ZERO structured download attachments were found
+  // (avoids scraping filenames mentioned inside "Install Instructions" prose or truncated suffixes like "Official.zip").
+  if (attachmentEntries.length === 0) {
+    for (const m of textWithLines.matchAll(
+      /(?:^|[\s"'<>|(])([A-Za-z0-9[\]()_.-]{3,140}\.(?:zip|rar|7z|package|ts4script))(?=$|[\s"'<>|),])/gi
+    )) {
+      const cand = m[1].trim();
+      if (!isTruncatedSuffixOfExisting(cand, structuredLower)) {
+        attachmentEntries.push({ fileName: cand, uploadedAt: null });
+        structuredLower.push(cand.toLowerCase());
+      }
+    }
   }
 
   let bestAttachmentVersion: string | null = null;
@@ -2082,6 +2241,41 @@ export function parseGenericHtml(html: string, url: string): BrowserPageMetadata
   const titleVer = title ? extractVersionFromText(title) : null;
   const safeTitleVer = titleVer && !isSims4PatchVersion(titleVer) ? titleVer : null;
 
+  let tumblrSsrUpdatedAt: string | null = null;
+  const isTumblrUrl = /(?:^|\.)tumblr\.com$/i.test(
+    (() => {
+      try {
+        return new URL(url).hostname;
+      } catch {
+        return '';
+      }
+    })()
+  );
+  if (isTumblrUrl) {
+    let newestTumblrIso: string | null = null;
+    const considerTumblrDate = (iso: string | null) => {
+      if (iso && (!newestTumblrIso || iso > newestTumblrIso)) newestTumblrIso = iso;
+    };
+    // Tumblr SSR JSON embeds "date":"2023-09-01 11:59:00 GMT" and "timestamp":1693569540
+    for (const m of html.matchAll(/"date"\s*:\s*"(20\d{2}-\d{2}-\d{2})(?:[\sT]\d{2}:\d{2}:\d{2}[^"]*)?"/gi)) {
+      considerTumblrDate(m[1]);
+    }
+    for (const m of html.matchAll(/"timestamp"\s*:\s*(1[4-9]\d{8}|2[0-1]\d{8})\b/g)) {
+      const ms = Number(m[1]) * 1000;
+      if (Number.isFinite(ms)) {
+        const ymd = new Date(ms).toISOString().slice(0, 10);
+        if (ymd >= '2014-01-01' && ymd <= '2038-12-31') considerTumblrDate(ymd);
+      }
+    }
+    // Also check creator-written "Updated: ..." / "Last update on ..." inside Tumblr SSR text blocks
+    for (const m of html.matchAll(
+      /(?:last\s+updat(?:ed|e)|updated\s+on|updated)\s*[:\-–]?\s*([^"\\<\n]{4,80})/gi
+    )) {
+      considerTumblrDate(extractNewestDateFromText(m[1]));
+    }
+    tumblrSsrUpdatedAt = newestTumblrIso;
+  }
+
   const updatedMatch =
     /<meta[^>]+property="article:modified_time"[^>]+content="([^"]+)"/i.exec(html) ??
     /<meta[^>]+property="article:published_time"[^>]+content="([^"]+)"/i.exec(html) ??
@@ -2094,7 +2288,7 @@ export function parseGenericHtml(html: string, url: string): BrowserPageMetadata
   const visibleUpdatedIso = visibleUpdatedMatch
     ? extractNewestDateFromText(visibleUpdatedMatch[1])
     : null;
-  const updatedAt = updatedMatch ? updatedMatch[1] : visibleUpdatedIso;
+  const updatedAt = tumblrSsrUpdatedAt ?? (updatedMatch ? updatedMatch[1] : visibleUpdatedIso);
 
   const version =
     safeTitleVer ??
@@ -2309,6 +2503,31 @@ export async function probeModSourceUrl(
       };
       setSessionUrlProbeCache(mfResult, mfMeta);
       return mfResult;
+    }
+  }
+
+  // 2c. Sim File Share direct-link HEAD metadata (Content-Disposition + Last-Modified, 0 bytes downloaded)
+  if (site === 'simfileshare') {
+    const sfsMeta = await fetchSimFileShareMetadata(normalized, fetchImpl);
+    if (sfsMeta) {
+      const sfsResult: UrlProbeResult = {
+        ok: true,
+        canonicalUrl: sfsMeta.url,
+        sourceSite: 'simfileshare',
+        sourceExternalId: sfsMeta.sourceExternalId ?? null,
+        title: sfsMeta.title,
+        author: sfsMeta.author,
+        version: sfsMeta.version,
+        updatedAt: sfsMeta.updatedAt,
+        remoteFiles: sfsMeta.remoteFiles,
+        directDownloadStatus: 'unknown',
+        requiresBrowser: false,
+        message: sfsMeta.title
+          ? `Fetched Sim File Share metadata for "${sfsMeta.title}"${sfsMeta.version ? ` (${sfsMeta.version})` : ''}.`
+          : `Fetched Sim File Share file metadata${sfsMeta.version ? ` (${sfsMeta.version})` : ''}.`,
+      };
+      setSessionUrlProbeCache(sfsResult, sfsMeta);
+      return sfsResult;
     }
   }
 
@@ -2760,17 +2979,24 @@ export const BROWSER_PAGE_INSPECT_SCRIPT = `(() => {
       attachmentItems.push({ text: firstLine, uploadedAt: parseRowUploadDate(row) });
     }
   });
-  // Capture full standalone filename lines (preserving spaces like "AWE-Core 1.2.1.zip")
-  for (const m of bodyText.matchAll(/^[ \\t]*([^\\r\\n]{3,140}\\.(?:zip|rar|7z|package|ts4script))[ \\t]*$/gim)) {
-    attachmentItems.push({ text: m[1].trim(), uploadedAt: null });
-  }
-  const seenFullLower = attachmentItems.map((x) => x.text.toLowerCase());
-  for (const m of bodyText.matchAll(/(?:^|[\\s"'<>|(])([A-Za-z0-9[\\]()_.-]{3,140}\\.(?:zip|rar|7z|package|ts4script))(?=$|[\\s"'<>|),])/gi)) {
-    const tok = m[1].trim();
-    const tokLower = tok.toLowerCase();
-    // Avoid adding truncated suffix like "1.2.1.zip" if "awe-core 1.2.1.zip" was already captured
-    if (!seenFullLower.some((full) => full === tokLower || full.endsWith(' ' + tokLower))) {
-      attachmentItems.push({ text: tok, uploadedAt: null });
+  // Only scan plain body text for filenames when structured DOM attachment links weren't found
+  // (prevents scraping prose mentions from "Install Instructions" or truncated suffixes like "Official.zip").
+  const skipProseFallback = (site === 'patreon' || site === 'loverslab') && attachmentItems.length > 0;
+  if (!skipProseFallback) {
+    // Capture full standalone filename lines (preserving spaces like "AWE-Core 1.2.1.zip")
+    for (const m of bodyText.matchAll(/^[ \\t]*([^\\r\\n]{3,140}\\.(?:zip|rar|7z|package|ts4script))[ \\t]*$/gim)) {
+      attachmentItems.push({ text: m[1].trim(), uploadedAt: null });
+    }
+    const seenFullLower = attachmentItems.map((x) => x.text.toLowerCase());
+    if (attachmentItems.length === 0) {
+      for (const m of bodyText.matchAll(/(?:^|[\\s"'<>|(])([A-Za-z0-9[\\]()_.-]{3,140}\\.(?:zip|rar|7z|package|ts4script))(?=$|[\\s"'<>|),])/gi)) {
+        const tok = m[1].trim();
+        const tokLower = tok.toLowerCase();
+        // Avoid adding truncated suffix like "1.2.1.zip" if "awe-core 1.2.1.zip" was already captured
+        if (!seenFullLower.some((full) => full === tokLower || full.endsWith(' ' + tokLower))) {
+          attachmentItems.push({ text: tok, uploadedAt: null });
+        }
+      }
     }
   }
   const isBareEditionTag = (v) => Boolean(v && /^v\\d{1,2}$/i.test(String(v).trim()));
