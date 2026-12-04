@@ -1112,16 +1112,20 @@ function createWindow(): void {
   }
 
   const persistWindowBoundsNow = () => {
-    if (!mainWindow || mainWindow.isDestroyed() || isSmokeTest) return;
-    const isMaximized = mainWindow.isMaximized();
-    const normal = mainWindow.getNormalBounds();
-    db.saveWindowBounds({
-      width: normal.width,
-      height: normal.height,
-      x: normal.x,
-      y: normal.y,
-      isMaximized,
-    });
+    if (!mainWindow || mainWindow.isDestroyed() || isSmokeTest || !db || db.isClosed()) return;
+    try {
+      const isMaximized = mainWindow.isMaximized();
+      const normal = mainWindow.getNormalBounds();
+      db.saveWindowBounds({
+        width: normal.width,
+        height: normal.height,
+        x: normal.x,
+        y: normal.y,
+        isMaximized,
+      });
+    } catch {
+      // Never crash shutdown if window bounds cannot be persisted
+    }
   };
 
   const schedulePersistWindowBounds = () => {
@@ -1143,6 +1147,9 @@ function createWindow(): void {
       windowBoundsSaveTimer = null;
     }
     persistWindowBoundsNow();
+  });
+  mainWindow.on('closed', () => {
+    mainWindow = null;
   });
 
   // Automatically inject the locked-down guest preload into the In-App Browser <webview>
@@ -1321,7 +1328,11 @@ app.whenReady().then(async () => {
   });
 });
 
-app.on('before-quit', () => {
+app.on('will-quit', () => {
+  if (windowBoundsSaveTimer) {
+    clearTimeout(windowBoundsSaveTimer);
+    windowBoundsSaveTimer = null;
+  }
   if (db) {
     db.close();
   }

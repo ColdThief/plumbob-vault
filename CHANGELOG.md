@@ -8,6 +8,15 @@ Versioning convention:
 
 ---
 
+## [0.7.6] - 2026-12-03
+
+### Fixed
+- **Main-Process Shutdown Error When Quitting from the App Updater:**
+  - Fixed an `"Uncaught Exception: undefined: undefined"` popup that could appear when clicking **Run Installer & Quit** (or quitting programmatically via `Cmd+Q` / system quit), caused by the database closing before the main window finished saving its final window position.
+  - Moved database shutdown to run strictly after all windows have closed and guarded late shutdown writes so exiting the app is always clean and silent.
+
+---
+
 ## [0.7.5] - 2026-12-03
 
 ### Added

@@ -15,6 +15,7 @@ import {
 // @ts-expect-error plain ESM release helper script without .d.ts
 import { extractChangelogSection } from '../scripts/publish-gitea-release.mjs';
 import type { AppReleaseAsset } from '../src/shared/types';
+import { AppDatabase } from '../src/main/db';
 
 const SAMPLE_ASSETS: AppReleaseAsset[] = [
   {
@@ -278,5 +279,23 @@ describe('Gitea App Update Checker & Release Publisher', () => {
     const notes = extractChangelogSection(changelog, '0.7.0');
     expect(notes).toContain('Standalone Desktop Packaging for Windows & macOS');
     expect(notes).not.toContain('## [0.6.4]');
+  });
+
+  it('closes the database idempotently and ignores late window-bounds saves during app quit', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pv-shutdown-test-'));
+    tempDirs.push(tmpDir);
+    const db = await AppDatabase.open(path.join(tmpDir, 'vault.sqlite'));
+
+    expect(db.isClosed()).toBe(false);
+    db.saveWindowBounds({ width: 1400, height: 880, x: 50, y: 50, isMaximized: false });
+    db.close();
+    expect(db.isClosed()).toBe(true);
+
+    // Must never throw if window close handlers or quit hooks fire after db.close()
+    expect(() =>
+      db.saveWindowBounds({ width: 1200, height: 800, x: 10, y: 10, isMaximized: true })
+    ).not.toThrow();
+    expect(() => db.save()).not.toThrow();
+    expect(() => db.close()).not.toThrow();
   });
 });

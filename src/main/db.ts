@@ -56,6 +56,7 @@ export class AppDatabase {
   private db: Database;
   private dbPath: string;
   private dirty = false;
+  private closed = false;
 
   private constructor(db: Database, dbPath: string) {
     this.db = db;
@@ -421,7 +422,12 @@ export class AppDatabase {
     return normalizeVaultDir(row?.value || '');
   }
 
+  isClosed(): boolean {
+    return this.closed;
+  }
+
   save(): void {
+    if (this.closed) return;
     if (!this.dirty && fs.existsSync(this.dbPath)) return;
     const data = this.db.export();
     const tmpPath = `${this.dbPath}.tmp`;
@@ -431,8 +437,13 @@ export class AppDatabase {
   }
 
   close(): void {
-    this.save();
-    this.db.close();
+    if (this.closed) return;
+    try {
+      this.save();
+    } finally {
+      this.closed = true;
+      this.db.close();
+    }
   }
 
   private queryAll<T extends Record<string, unknown>>(
@@ -514,6 +525,7 @@ export class AppDatabase {
   }
 
   saveWindowBounds(bounds: WindowBoundsState): void {
+    if (this.closed) return;
     this.execute('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)', [
       'windowBounds',
       JSON.stringify({
