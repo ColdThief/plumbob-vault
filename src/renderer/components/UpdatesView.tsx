@@ -28,6 +28,7 @@ import {
   Lock,
   BellOff,
   BellRing,
+  FolderInput,
 } from 'lucide-react';
 import type { SourceSite, TrackedModRecord, UpdateHistoryRecord } from '../../shared/types';
 import { parseFlexibleDateToMs } from '../../shared/normalize';
@@ -66,6 +67,8 @@ interface UpdatesViewProps {
   onOpenInBrowser: (mod: TrackedModRecord) => void;
   onStartBrowserQueue: (mods: TrackedModRecord[]) => void;
   onUpdateFromArchive: (mod: TrackedModRecord) => void;
+  onReinstallFromArchive: (mod: TrackedModRecord) => void;
+  onMoveModFolder: (mod: TrackedModRecord) => void;
   onToggleModDisabled: (mod: TrackedModRecord) => void;
   onMarkUpToDate: (mods: TrackedModRecord[]) => void;
   onSetIgnorePaywalled: (mods: TrackedModRecord[], ignore: boolean) => void;
@@ -105,6 +108,10 @@ const SITE_LABELS: Record<TrackedModRecord['sourceSite'], { label: string; cls: 
   mediafire: {
     label: 'MediaFire',
     cls: 'bg-blue-500/15 text-blue-300 border-blue-500/30',
+  },
+  tsr: {
+    label: 'The Sims Resource',
+    cls: 'bg-teal-500/15 text-teal-300 border-teal-500/30',
   },
   generic: {
     label: 'Custom URL',
@@ -146,6 +153,8 @@ export const UpdatesView: React.FC<UpdatesViewProps> = ({
   onOpenInBrowser,
   onStartBrowserQueue,
   onUpdateFromArchive,
+  onReinstallFromArchive,
+  onMoveModFolder,
   onToggleModDisabled,
   onMarkUpToDate,
   onSetIgnorePaywalled,
@@ -181,6 +190,7 @@ export const UpdatesView: React.FC<UpdatesViewProps> = ({
     let modthesims = 0;
     let simfileshare = 0;
     let mediafire = 0;
+    let tsr = 0;
     let generic = 0;
     for (const m of trackedMods) {
       if (m.updateStatus === 'update_available' && !isIgnoredLocked(m)) updates += 1;
@@ -201,6 +211,7 @@ export const UpdatesView: React.FC<UpdatesViewProps> = ({
       else if (m.sourceSite === 'modthesims') modthesims += 1;
       else if (m.sourceSite === 'simfileshare') simfileshare += 1;
       else if (m.sourceSite === 'mediafire') mediafire += 1;
+      else if (m.sourceSite === 'tsr') tsr += 1;
       else generic += 1;
     }
     return {
@@ -219,6 +230,7 @@ export const UpdatesView: React.FC<UpdatesViewProps> = ({
       modthesims,
       simfileshare,
       mediafire,
+      tsr,
       generic,
     };
   }, [trackedMods]);
@@ -560,6 +572,15 @@ export const UpdatesView: React.FC<UpdatesViewProps> = ({
                   onClick={() =>
                     setFilterChip(filterChip === 'mediafire' ? 'all' : 'mediafire')
                   }
+                />
+              )}
+              {counts.tsr > 0 && (
+                <FilterPill
+                  active={filterChip === 'tsr'}
+                  label="The Sims Resource"
+                  count={counts.tsr}
+                  tone="emerald"
+                  onClick={() => setFilterChip(filterChip === 'tsr' ? 'all' : 'tsr')}
                 />
               )}
               {counts.generic > 0 && (
@@ -1084,6 +1105,29 @@ export const UpdatesView: React.FC<UpdatesViewProps> = ({
                         <Upload className="w-3.5 h-3.5" />
                         Update File...
                       </button>
+
+                      {mod.lastArchiveExists && mod.lastArchivePath && (
+                        <button
+                          type="button"
+                          onClick={() => onReinstallFromArchive(mod)}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/35 text-sky-200 text-xs font-medium cursor-pointer"
+                          title="Re-open Update Preview from the last installed archive on disk (no re-download needed)"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" />
+                          Reinstall
+                        </button>
+                      )}
+
+                      {mod.filesCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => onMoveModFolder(mod)}
+                          className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 hover:text-sky-300 cursor-pointer"
+                          title="Relocate this mod's files/folder inside Mods/ (preserves nested subfolders & *OFF states)"
+                        >
+                          <FolderInput className="w-3.5 h-3.5" />
+                        </button>
+                      )}
 
                       <button
                         type="button"

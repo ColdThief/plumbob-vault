@@ -177,6 +177,8 @@ export class AppDatabase {
         update_status TEXT NOT NULL DEFAULT 'unknown',
         direct_download_status TEXT NOT NULL DEFAULT 'unknown',
         is_paywalled INTEGER NOT NULL DEFAULT 0,
+        ignore_while_paywalled INTEGER NOT NULL DEFAULT 0,
+        last_archive_path TEXT,
         last_error TEXT,
         is_disabled INTEGER NOT NULL DEFAULT 0,
         notes TEXT NOT NULL DEFAULT ''
@@ -296,7 +298,10 @@ export class AppDatabase {
         'ALTER TABLE tracked_mods ADD COLUMN ignore_while_paywalled INTEGER NOT NULL DEFAULT 0'
       );
     }
-    // Upgrade any previously saved generic Patreon / Mod The Sims / SimFileShare / MediaFire URLs
+    if (!trackedCols.has('last_archive_path')) {
+      this.db.run('ALTER TABLE tracked_mods ADD COLUMN last_archive_path TEXT');
+    }
+    // Upgrade any previously saved generic Patreon / Mod The Sims / SimFileShare / MediaFire / TSR URLs
     this.db.run(
       "UPDATE tracked_mods SET source_site = 'patreon' WHERE source_site = 'generic' AND lower(source_url) LIKE '%patreon.com%'"
     );
@@ -308,6 +313,9 @@ export class AppDatabase {
     );
     this.db.run(
       "UPDATE tracked_mods SET source_site = 'mediafire' WHERE source_site = 'generic' AND lower(source_url) LIKE '%mediafire.com%'"
+    );
+    this.db.run(
+      "UPDATE tracked_mods SET source_site = 'tsr' WHERE source_site = 'generic' AND lower(source_url) LIKE '%thesimsresource.com%'"
     );
 
     const modCols = new Set(
@@ -707,6 +715,10 @@ export class AppDatabase {
         row.local_mtime_ms !== null && row.local_mtime_ms !== undefined && Number(row.local_mtime_ms) > 0
           ? Number(row.local_mtime_ms)
           : null,
+      lastArchivePath: row.last_archive_path ? String(row.last_archive_path) : null,
+      lastArchiveExists: Boolean(
+        row.last_archive_path && fs.existsSync(String(row.last_archive_path))
+      ),
     };
   }
 
@@ -895,6 +907,7 @@ export class AppDatabase {
       directDownloadStatus: DirectDownloadStatus;
       isPaywalled: boolean;
       ignoreWhilePaywalled: boolean;
+      lastArchivePath: string | null;
       lastError: string | null;
       isDisabled: boolean;
       notes: string;
@@ -936,6 +949,9 @@ export class AppDatabase {
     }
     if (patch.ignoreWhilePaywalled !== undefined) {
       add('ignore_while_paywalled', patch.ignoreWhilePaywalled ? 1 : 0);
+    }
+    if (patch.lastArchivePath !== undefined) {
+      add('last_archive_path', patch.lastArchivePath);
     }
     if (patch.lastError !== undefined) add('last_error', patch.lastError);
     if (patch.isDisabled !== undefined) add('is_disabled', patch.isDisabled ? 1 : 0);

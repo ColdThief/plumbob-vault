@@ -17,6 +17,7 @@ import {
   parseDateVersionToIso,
   parseFlexibleDateToMs,
   pickBestRemoteFileForMod,
+  stripRequirementScopePrefix,
 } from '../shared/normalize';
 import { APP_VERSION } from '../shared/version';
 import type { AppDatabase } from './db';
@@ -43,6 +44,16 @@ function isTruncatedSuffixOfExisting(candidate: string, existingLowerNames: stri
   if (!low) return true;
   return existingLowerNames.some(
     (full) => full === low || full.endsWith(` ${low}`) || full.endsWith(`/${low}`)
+  );
+}
+
+/**
+ * Reject install-instruction sentences that happen to end in a mod extension (e.g.
+ * "unzip ww_anarcis.package", "delete old_mod.package", "extract file.zip").
+ */
+function isInstructionProseFilename(candidate: string): boolean {
+  return /^(?:unzip|extract|download|delete|remove|place|put|drag|move|copy|install|open|drop|rename|replace|keep|use|select|choose|only|do\s+not|don['’]t|make\s+sure|click|grab|get|find)\s+/i.test(
+    candidate.trim()
   );
 }
 
@@ -193,12 +204,19 @@ export function extractRequirementsFromHtml(html: string): ModRequirement[] {
   const seen = new Set<string>();
 
   const pushReq = (rawName: string, rawUrl?: string | null) => {
-    const clean = stripHtml(rawName)
-      .replace(/^[\s,;•*\-–]+|[\s,;•*\-–.]+$/g, '')
+    const baseClean = stripHtml(rawName)
+      .replace(/^[\s,:;•*\-–]+|[\s,:;•*\-–.!?]+$/g, '')
       .replace(/^(?:and|or)\s+/i, '')
       .trim();
+    const clean = stripRequirementScopePrefix(baseClean);
     if (!clean || clean.length < 2 || clean.length > 90) return;
-    if (/^(?:here|link|click here|download|patreon|discord|none|n\/a)$/i.test(clean)) return;
+    if (
+      /^(?:here|link|click here|download|patreon|discord|none|n\/a|nothing|independent\s+meshes?|no\s+requir(?:es?|ements?)(?:\s+needed)?|none\s+required)$/i.test(
+        clean
+      )
+    ) {
+      return;
+    }
     const url = rawUrl && /^https?:\/\//i.test(rawUrl) && !NON_MOD_REQ_HOST_RE.test(rawUrl)
       ? rawUrl
       : null;
@@ -269,13 +287,15 @@ export function parseLoversLabHtml(html: string, url: string): BrowserPageMetada
     }
   }
 
-  // 2. Authoritative IPS Downloads "What's New in Version X.Y.Z" heading
+  // 2. Authoritative IPS Downloads "What's New in Version X.Y.Z" (including slash dates like "8/2/26")
+  const plainText = stripHtmlPreserveLines(html);
   const whatsNewMatch =
-    /what(?:'|&#39;|&rsquo;|’)s\s+new\s+in\s+version\s+([a-z0-9._-]*\d[a-z0-9._-]*)/i.exec(
-      stripHtml(html)
+    /what(?:'|&#39;|&rsquo;|’)s\s+new\s+in\s+version\s+([a-z0-9._/-]*\d[a-z0-9._/-]*)/i.exec(
+      plainText
     );
+  const whatsNewVer = whatsNewMatch ? whatsNewMatch[1].replace(/\/+$/, '').trim() : null;
 
-  // 3. Version inside the page title itself (e.g. "Adult Work Enterprises - Pornography Career 3.2.0")
+  // 3. Version inside the page title itself (e.g. "Adult Work Enterprises - Pornography Career 3.2.0" or "8/2/26")
   const titleVersion = rawTitle ? extractVersionFromText(rawTitle) : null;
 
   // 4. IPS File Information sidebar fallback (only if none of the authoritative sources matched)
@@ -283,20 +303,36 @@ export function parseLoversLabHtml(html: string, url: string): BrowserPageMetada
     /(?:File\s+Version|Version)\s*<\/strong>\s*(?:<[^>]+>)*\s*([^<\n]{1,40})/i.exec(html);
   const sidebarVersion = sidebarVersionMatch ? stripHtml(sidebarVersionMatch[1]).trim() : null;
 
-  const updatedMatch =
-    /(?:Updated|Last\s+Updated)[\s\S]{0,160}?<time[^>]+datetime="([^"]+)"/i.exec(html) ??
-    /<time[^>]+datetime="([^"]+)"[^>]*title="[^"]*"/i.exec(html);
+  const updatedTagMatch =
+    /(?:Updated|Last\s+Updated)[\s\S]{0,400}?<time[^>]+datetime="([^"]+)"/i.exec(html) ??
+    /(?:Published|Submitted)[\s\S]{0,400}?<time[^>]+datetime="([^"]+)"/i.exec(html);
+  // Plain-text File Information fallback (e.g. "Updated  May 14, 2017" / "Submitted  May 14, 2017")
+  const sidebarDateMatch =
+    /(?:^|\n)\s*(?:Last\s+Updated|Updated|Published|Submitted)\s*[:\-–]?\s*([^\n]{4,60})/i.exec(
+      plainText
+    );
+  const sidebarDateIso = sidebarDateMatch ? extractNewestDateFromText(sidebarDateMatch[1]) : null;
+  const fallbackTimeMatch = /<time[^>]+datetime="([^"]+)"[^>]*title="[^"]*"/i.exec(html);
 
   const authorMatch =
     /(?:By|Submitted\s+by)\s*[\s\S]{0,120}?<a[^>]*>([^<]{1,80})<\/a>/i.exec(html);
 
   const version =
     ipsHeaderVersion ??
-    (whatsNewMatch ? whatsNewMatch[1].trim() : null) ??
+    whatsNewVer ??
     titleVersion ??
     (sidebarVersion && /\d/.test(sidebarVersion) ? sidebarVersion : null);
+  const versionDateIso = version ? parseDateVersionToIso(version) : null;
+  const updatedAt =
+    (updatedTagMatch ? updatedTagMatch[1] : null) ??
+    sidebarDateIso ??
+    (fallbackTimeMatch ? fallbackTimeMatch[1] : null) ??
+    versionDateIso ??
+    null;
 
-  const remoteFiles = parseLoversLabDownloadFilesHtml(html);
+  // Do NOT scan main LoversLab page HTML for download filenames (doing so scrapes unrelated mods
+  // from "Other files from <Author>", "Similar Files", and user comments!). Real multi-file
+  // downloads are fetched strictly from LoversLab's "?do=download" modal endpoint.
   const requirements = extractRequirementsFromHtml(html);
 
   return {
@@ -305,8 +341,8 @@ export function parseLoversLabHtml(html: string, url: string): BrowserPageMetada
     title: rawTitle,
     author: authorMatch ? stripHtml(authorMatch[1]).trim() : null,
     version: version || null,
-    updatedAt: updatedMatch ? updatedMatch[1] : null,
-    remoteFiles: remoteFiles.length > 0 ? remoteFiles : undefined,
+    updatedAt,
+    remoteFiles: undefined,
     requirements: requirements.length > 0 ? requirements : undefined,
     isAuthOrChallengePage,
   };
@@ -401,6 +437,46 @@ async function fetchLoversLabDownloadFiles(
     });
     clearTimeout(timer);
     if (!resp.ok) return [];
+    const contentType = (resp.headers?.get?.('content-type') ?? '').toLowerCase();
+    const dispHeader = resp.headers?.get?.('content-disposition') ?? '';
+    const isBinaryDownload =
+      /\battachment\b/i.test(dispHeader) ||
+      (Boolean(contentType) &&
+        !contentType.includes('text/html') &&
+        !contentType.includes('application/xhtml') &&
+        !contentType.includes('text/plain'));
+    // Single-file LoversLab mods redirect `?do=download` directly to the binary archive instead
+    // of an HTML multi-file chooser modal: never buffer binary bytes as text!
+    if (isBinaryDownload) {
+      try {
+        await resp.body?.cancel?.();
+      } catch {
+        // ignore cancel errors
+      }
+      const disp = dispHeader;
+      const fnStar = /filename\*\s*=\s*(?:UTF-8''|[^']*'')([^;\r\n]+)/i.exec(disp);
+      const fnPlain = /filename\s*=\s*(?:"([^"]+)"|([^;\r\n]+))/i.exec(disp);
+      let directFileName = (fnStar?.[1] ?? fnPlain?.[1] ?? fnPlain?.[2] ?? '').trim();
+      try {
+        if (directFileName) directFileName = decodeURIComponent(directFileName);
+      } catch {
+        // keep raw
+      }
+      if (directFileName && /\.(zip|rar|7z|package|ts4script)$/i.test(directFileName)) {
+        const rawV = extractVersionFromText(directFileName);
+        const iso = rawV ? parseDateVersionToIso(rawV) : null;
+        const lm = resp.headers?.get?.('last-modified');
+        const lmMs = lm ? parseFlexibleDateToMs(lm) : null;
+        return [
+          {
+            fileName: directFileName,
+            version: iso ?? rawV ?? null,
+            updatedAt: lmMs !== null ? formatDateYmd(lmMs) : iso ?? null,
+          },
+        ];
+      }
+      return [];
+    }
     const dlHtml = await resp.text();
     return parseLoversLabDownloadFilesHtml(dlHtml);
   } catch {
@@ -445,6 +521,7 @@ export function parseWickedCcHtml(html: string, url: string): BrowserPageMetadat
   const addWccFile = (rawFileName: string) => {
     const clean = stripHtml(rawFileName).trim();
     if (!clean || clean.length > 180 || !/\.(zip|rar|7z|package|ts4script)$/i.test(clean)) return;
+    if (isInstructionProseFilename(clean)) return;
     const key = clean.toLowerCase();
     if (seenFiles.has(key)) return;
     seenFiles.add(key);
@@ -463,10 +540,20 @@ export function parseWickedCcHtml(html: string, url: string): BrowserPageMetadat
       updatedAt: dateIso ?? null,
     });
   };
-  for (const m of html.matchAll(
+  // First pass: capture filenames outside <li> bullet instructions (real wicked.cc download cards
+  // render in <div>/<p>/<a> rows rather than Requirements/Usage <li> bullets).
+  const htmlWithoutListItems = html.replace(/<li\b[^>]*>[\s\S]*?<\/li>/gi, ' ');
+  for (const m of htmlWithoutListItems.matchAll(
     />\s*([^<>\r\n]{3,160}\.(?:zip|rar|7z|package|ts4script))\s*</gi
   )) {
     addWccFile(m[1]);
+  }
+  if (remoteFiles.length === 0) {
+    for (const m of html.matchAll(
+      />\s*([^<>\r\n]{3,160}\.(?:zip|rar|7z|package|ts4script))\s*</gi
+    )) {
+      addWccFile(m[1]);
+    }
   }
   if (remoteFiles.length === 0) {
     const existingLower = Array.from(seenFiles);
@@ -1417,6 +1504,7 @@ export async function checkTrackedModUpdate(
     }
 
     const html = await resp.text();
+    const httpLastModified = resp.headers?.get?.('last-modified') ?? null;
     const meta =
       site === 'loverslab'
         ? parseLoversLabHtml(html, fetchUrl)
@@ -1428,7 +1516,9 @@ export async function checkTrackedModUpdate(
               ? parseModTheSimsHtml(html, fetchUrl)
               : site === 'simfileshare'
                 ? parseSimFileShareHtml(html, fetchUrl)
-                : parseGenericHtml(html, fetchUrl);
+                : site === 'tsr'
+                  ? parseTsrHtml(html, fetchUrl)
+                  : parseGenericHtml(html, fetchUrl, httpLastModified);
 
     if (meta.isAuthOrChallengePage) {
       const cached = urlKey ? sessionUrlCache.get(urlKey) : undefined;
@@ -2133,7 +2223,134 @@ export function parsePatreonHtml(html: string, url: string): BrowserPageMetadata
   };
 }
 
-export function parseGenericHtml(html: string, url: string): BrowserPageMetadata {
+/**
+ * Parse The Sims Resource (thesimsresource.com) item detail pages for clean title,
+ * real artist/creator name (never "The Sims Resource"), Published / Updated dates,
+ * and required packs / meshes. Respects TSR's normal download/timer flow without bypassing anything.
+ */
+export function parseTsrHtml(html: string, url: string): BrowserPageMetadata {
+  const lower = html.toLowerCase();
+  const isAuthOrChallengePage =
+    lower.includes('cf-browser-verification') ||
+    lower.includes('just a moment...') ||
+    lower.includes('challenges.cloudflare.com');
+
+  const h1Match = /<h1[^>]*>([\s\S]*?)<\/h1>/i.exec(html);
+  const ogTitleMatch =
+    /<meta[^>]+property="og:title"[^>]+content="([^"]+)"/i.exec(html) ??
+    /<meta[^>]+name="twitter:title"[^>]+content="([^"]+)"/i.exec(html);
+  const pageTitleMatch = /<title>([\s\S]*?)<\/title>/i.exec(html);
+
+  const cleanTsrTitle = (raw: string): string =>
+    stripHtml(raw)
+      .replace(/\s*[|\-–]\s*(?:Sims\s*4\s+Downloads\s*[|\-–]\s*)?(?:The\s+Sims\s+Resource|TSR).*$/i, '')
+      .trim();
+
+  let rawTitle =
+    (h1Match ? cleanTsrTitle(h1Match[1]) : '') ||
+    (ogTitleMatch ? cleanTsrTitle(ogTitleMatch[1]) : '') ||
+    (pageTitleMatch ? cleanTsrTitle(pageTitleMatch[1]) : '');
+
+  const isGenericTsrAuthor = (s: string | null | undefined): boolean =>
+    !s || /^(?:the\s+sims\s+resource|tsr|sims\s*4\s+downloads?)$/i.test(s.trim());
+
+  // 1. Extract real artist name from /artists/<Name> link, JSON-LD author, "by <Name>", or "<Artist>'s ..." title prefix
+  let author: string | null = null;
+  const artistLinkMatch =
+    /<a[^>]+href="[^"]*\/artists\/([^/"?#]+)[^"]*"[^>]*>([\s\S]*?)<\/a>/i.exec(html);
+  if (artistLinkMatch) {
+    const linkLabel = stripHtml(artistLinkMatch[2]).trim();
+    const slugLabel = (() => {
+      try {
+        return decodeURIComponent(artistLinkMatch[1]).trim();
+      } catch {
+        return artistLinkMatch[1].trim();
+      }
+    })();
+    const candidate =
+      linkLabel && !/^(?:artists?|more|view\s+all|profile|downloads?)$/i.test(linkLabel)
+        ? linkLabel
+        : slugLabel;
+    if (!isGenericTsrAuthor(candidate)) {
+      author = candidate;
+    }
+  }
+  if (!author) {
+    const jsonLdAuthor = /"author"\s*:\s*\{[^}]*"name"\s*:\s*"([^"]{1,80})"/i.exec(html);
+    if (jsonLdAuthor && !isGenericTsrAuthor(jsonLdAuthor[1])) {
+      author = stripHtml(jsonLdAuthor[1]).trim();
+    }
+  }
+  const textWithLines = stripHtmlPreserveLines(html);
+  if (!author) {
+    const byMatch = /\b(?:Created\s+by|By)\s+([A-Za-z0-9_.\- ]{2,45})(?:\n|$|\s{2,})/i.exec(
+      textWithLines.slice(0, 4000)
+    );
+    if (byMatch && !isGenericTsrAuthor(byMatch[1])) {
+      author = byMatch[1].trim();
+    }
+  }
+  // TSR og:title often uses "<Artist>'s <Item Title>" (e.g. "Severinka_'s [Boho garden] - guitar")
+  const possessivePrefix = /^([A-Za-z0-9_.-]{2,40})['’]s\s+(.+)$/.exec(rawTitle);
+  if (possessivePrefix) {
+    if (!author && !isGenericTsrAuthor(possessivePrefix[1])) {
+      author = possessivePrefix[1].trim();
+    }
+    if (
+      author &&
+      possessivePrefix[1].trim().toLowerCase() === author.toLowerCase() &&
+      possessivePrefix[2].trim().length >= 2
+    ) {
+      rawTitle = possessivePrefix[2].trim();
+    }
+  }
+
+  // 2. Extract Published / Updated / Last Modified dates from JSON-LD, meta tags, or TSR detail table
+  let newestIso: string | null = null;
+  const considerDate = (iso: string | null) => {
+    if (iso && (!newestIso || iso > newestIso)) newestIso = iso;
+  };
+  for (const m of html.matchAll(
+    /"date(?:Modified|Published)"\s*:\s*"(20\d{2}-\d{2}-\d{2}[^"]*)"/gi
+  )) {
+    considerDate(parseDateVersionToIso(m[1]));
+  }
+  for (const m of html.matchAll(
+    /<meta[^>]+property="article:(?:modified|published)_time"[^>]+content="([^"]+)"/gi
+  )) {
+    considerDate(parseDateVersionToIso(m[1]));
+  }
+  for (const m of textWithLines.matchAll(
+    /\b(?:Last\s+Updated|Last\s+Modified|Updated|Modified|Published|Release\s+Date|Submitted|Created)\s*[:\-–]?\s*([^\n]{4,60})/gi
+  )) {
+    considerDate(extractNewestDateFromText(m[1]));
+  }
+  if (!newestIso) {
+    const timeTag = /<time[^>]+datetime="([^"]+)"/i.exec(html);
+    if (timeTag) considerDate(parseDateVersionToIso(timeTag[1]));
+  }
+
+  const titleVer = rawTitle ? extractVersionFromText(rawTitle) : null;
+  const version = titleVer ?? newestIso ?? null;
+  const requirements = extractRequirementsFromHtml(html);
+
+  return {
+    url,
+    site: 'tsr',
+    title: rawTitle || null,
+    author,
+    version,
+    updatedAt: newestIso,
+    requirements: requirements.length > 0 ? requirements : undefined,
+    isAuthOrChallengePage,
+  };
+}
+
+export function parseGenericHtml(
+  html: string,
+  url: string,
+  httpLastModified?: string | null
+): BrowserPageMetadata {
   const lower = html.toLowerCase();
   const isAuthOrChallengePage =
     lower.includes('cf-browser-verification') ||
@@ -2147,20 +2364,22 @@ export function parseGenericHtml(html: string, url: string): BrowserPageMetadata
   const rawTitleClean = titleMatch
     ? stripHtml(titleMatch[1])
         .replace(
-          /\s*[|\-–]\s*(Patreon|itch\.io|Tumblr|GitHub|CurseForge|Mod\s*The\s*Sims|MediaFire|Sim\s*File\s*Share).*$/i,
+          /\s*[|\-–]\s*(Patreon|itch\.io|Tumblr|GitHub|CurseForge|Mod\s*The\s*Sims|MediaFire|Sim\s*File\s*Share|The\s+Sims\s+Resource).*$/i,
           ''
         )
         .trim()
     : null;
   const title =
-    rawTitleClean && !/^(mediafire|sim\s*file\s*share)$/i.test(rawTitleClean) ? rawTitleClean : null;
+    rawTitleClean && !/^(mediafire|sim\s*file\s*share|the\s+sims\s+resource)$/i.test(rawTitleClean)
+      ? rawTitleClean
+      : null;
   const authorMatch =
     /<meta[^>]+name="author"[^>]+content="([^"]+)"/i.exec(html) ??
     /<meta[^>]+property="og:site_name"[^>]+content="([^"]+)"/i.exec(html);
   const rawAuthor = authorMatch ? stripHtml(authorMatch[1]).trim() : null;
   let author =
     rawAuthor &&
-    !/^(patreon|itch\.io|tumblr|github|curseforge|mod\s*the\s*sims|mediafire|sim\s*file\s*share)$/i.test(
+    !/^(patreon|itch\.io|tumblr|github|curseforge|mod\s*the\s*sims|mediafire|sim\s*file\s*share|the\s+sims\s+resource)$/i.test(
       rawAuthor
     )
       ? rawAuthor
@@ -2189,16 +2408,17 @@ export function parseGenericHtml(html: string, url: string): BrowserPageMetadata
   const textWithLines = stripHtmlPreserveLines(html);
   const isSims4PatchVersion = (v: string) => /^v?1\.1\d{2}\.\d+\.\d+$/i.test(v.trim());
 
-  // Extract downloadable archive/mod filenames if present on custom creator pages (e.g. MCCC zips)
+  // Extract downloadable archive/mod filenames from <a href="..."> links FIRST (handles static
+  // creator pages like Around The Sims 4 where buttons use icons instead of visible filenames),
+  // then fall back to visible text filenames (e.g. MCCC zips).
   const seenFiles = new Set<string>();
   const remoteFiles: RemoteFileCandidate[] = [];
   let fileVersion: string | null = null;
-  for (const m of textWithLines.matchAll(
-    /(?:^|[\s"'<>|(])([A-Za-z0-9[\]()_.-]{3,160}\.(?:zip|rar|7z|package|ts4script))(?=$|[\s"'<>|),])/gi
-  )) {
-    const cleanName = m[1].trim();
+  const pushGenericFile = (rawCandidate: string) => {
+    const cleanName = rawCandidate.trim();
+    if (!cleanName || cleanName.length > 160 || isInstructionProseFilename(cleanName)) return;
     const key = cleanName.toLowerCase();
-    if (seenFiles.has(key)) continue;
+    if (seenFiles.has(key)) return;
     seenFiles.add(key);
     const ymdDot = /(20\d{2})[_.-](\d{1,2})[_.-](\d{1,2})/.exec(cleanName);
     const rawV =
@@ -2212,6 +2432,29 @@ export function parseGenericHtml(html: string, url: string): BrowserPageMetadata
       version: rawV && !isSims4PatchVersion(rawV) ? rawV : null,
       updatedAt: extractNewestDateFromText(cleanName),
     });
+  };
+  for (const m of html.matchAll(
+    /<a\b[^>]+href=["']([^"'#?]+?\.(?:zip|rar|7z|package|ts4script))(?:\?[^"']*)?["']/gi
+  )) {
+    const rawHrefPath = m[1].replace(/\\/g, '/');
+    const lastSeg = rawHrefPath.split('/').pop() ?? '';
+    let decoded = lastSeg;
+    try {
+      decoded = decodeURIComponent(lastSeg);
+    } catch {
+      // keep raw segment
+    }
+    if (decoded && /\.(zip|rar|7z|package|ts4script)$/i.test(decoded)) {
+      pushGenericFile(decoded);
+    }
+  }
+  for (const m of textWithLines.matchAll(
+    /(?:^|[\s"'<>|(])([A-Za-z0-9[\]()_.-]{3,160}\.(?:zip|rar|7z|package|ts4script))(?=$|[\s"'<>|),])/gi
+  )) {
+    const existingLower = Array.from(seenFiles);
+    if (!isTruncatedSuffixOfExisting(m[1], existingLower)) {
+      pushGenericFile(m[1]);
+    }
   }
 
   // Filter out Sims 4 game-compatibility lines ("PC: 1.130.60.1030 / Mac: 1.130.60.1230", "Game Version:")
@@ -2288,7 +2531,13 @@ export function parseGenericHtml(html: string, url: string): BrowserPageMetadata
   const visibleUpdatedIso = visibleUpdatedMatch
     ? extractNewestDateFromText(visibleUpdatedMatch[1])
     : null;
-  const updatedAt = tumblrSsrUpdatedAt ?? (updatedMatch ? updatedMatch[1] : visibleUpdatedIso);
+  const httpLastModMs = httpLastModified ? parseFlexibleDateToMs(httpLastModified) : null;
+  const httpLastModIso = httpLastModMs !== null ? formatDateYmd(httpLastModMs) : null;
+  const updatedAt =
+    tumblrSsrUpdatedAt ??
+    (updatedMatch ? updatedMatch[1] : null) ??
+    visibleUpdatedIso ??
+    httpLastModIso;
 
   const version =
     safeTitleVer ??
@@ -2603,6 +2852,7 @@ export async function probeModSourceUrl(
     }
 
     const html = await resp.text();
+    const httpLastModified = resp.headers?.get?.('last-modified') ?? null;
     const meta =
       site === 'loverslab'
         ? parseLoversLabHtml(html, normalized)
@@ -2614,7 +2864,9 @@ export async function probeModSourceUrl(
               ? parseModTheSimsHtml(html, normalized)
               : site === 'simfileshare'
                 ? parseSimFileShareHtml(html, normalized)
-                : parseGenericHtml(html, normalized);
+                : site === 'tsr'
+                  ? parseTsrHtml(html, normalized)
+                  : parseGenericHtml(html, normalized, httpLastModified);
 
     if (site === 'loverslab' && !meta.isAuthOrChallengePage) {
       const dlFiles = await fetchLoversLabDownloadFiles(normalized, pageFetchImpl);
@@ -2791,6 +3043,7 @@ export const BROWSER_PAGE_INSPECT_SCRIPT = `(() => {
   else if (host.includes('modthesims.info') || host.includes('modthesims.com')) site = 'modthesims';
   else if (host.includes('simfileshare.net')) site = 'simfileshare';
   else if (host.includes('mediafire.com')) site = 'mediafire';
+  else if (host.includes('thesimsresource.com')) site = 'tsr';
 
   // Read enough of long creator posts (e.g. Patreon changelogs & bottom Attachments) without cutting off early
   const bodyText = (document.body?.innerText || '').slice(0, 80000);
@@ -2839,7 +3092,7 @@ export const BROWSER_PAGE_INSPECT_SCRIPT = `(() => {
   let rawTitle = (cfProjectTitle || h1 || safeOgTitle || (!isPlaceholderHeading(cleanDocTitle) ? cleanDocTitle : '') || '')
     .replace(/^\\s*(?:Mod\\s*The\\s*Sims|Sim\\s*File\\s*Share)\\s*[-–:|]\\s*/i, '')
     .replace(/\\s*[-|–]\\s*(?:Download|Files)\\s*[-|–].*$/i, '')
-    .replace(/\\s*[-|–]\\s*(?:The\\s+Sims\\s+4\\s+[^-|–]*[-|–]\\s*)?(LoversLab|Wicked\\.?CC|CurseForge|Patreon|Mod\\s*The\\s*Sims|Sim\\s*File\\s*Share|MediaFire).*$/i, '')
+    .replace(/\\s*[-|–]\\s*(?:The\\s+Sims\\s+4\\s+[^-|–]*[-|–]\\s*|Sims\\s*4\\s+Downloads\\s*[-|–]\\s*)?(LoversLab|Wicked\\.?CC|CurseForge|Patreon|Mod\\s*The\\s*Sims|Sim\\s*File\\s*Share|MediaFire|The\\s+Sims\\s+Resource|TSR).*$/i, '')
     .trim();
   let mediaFireSharedAuthor = null;
   if (site === 'mediafire') {
@@ -2899,6 +3152,9 @@ export const BROWSER_PAGE_INSPECT_SCRIPT = `(() => {
     for (const m of txt.matchAll(/(?:^|[^\\d])(0?[1-9]|1[0-2])[-_./](0?[1-9]|[12]\\d|3[01])[-_./](20\\d{2})(?=$|[^\\d])/g)) {
       put(fmtIso(Number(m[3]), Number(m[1]), Number(m[2])));
     }
+    for (const m of txt.matchAll(/(?:^|[^\\d/])(0?[1-9]|1[0-2])\\/(0?[1-9]|[12]\\d|3[01])\\/(1[4-9]|2\\d|3[0-8])(?=$|[^\\d/])/g)) {
+      put(fmtIso(2000 + Number(m[3]), Number(m[1]), Number(m[2])));
+    }
     for (const m of txt.matchAll(/\\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\\.?\\s+(0?[1-9]|[12]\\d|3[01])(?:st|nd|rd|th)?,?\\s+(20\\d{2})\\b/gi)) {
       const mon = monthMap[m[1].toLowerCase()];
       if (mon) put(fmtIso(Number(m[3]), mon, Number(m[2])));
@@ -2935,8 +3191,8 @@ export const BROWSER_PAGE_INSPECT_SCRIPT = `(() => {
       loversLabVer = badgeTxt;
     }
     if (!loversLabVer) {
-      const wn = /what['’]s\\s+new\\s+in\\s+version\\s+([a-z0-9._-]*\\d[a-z0-9._-]*)/i.exec(bodyText);
-      if (wn) loversLabVer = cleanMetaText(wn[1]);
+      const wn = /what['’]s\\s+new\\s+in\\s+version\\s+([a-z0-9._/-]*\\d[a-z0-9._/-]*)/i.exec(bodyText);
+      if (wn) loversLabVer = cleanMetaText(wn[1].replace(/\\/+$/, ''));
     }
   }
 
@@ -2967,12 +3223,35 @@ export const BROWSER_PAGE_INSPECT_SCRIPT = `(() => {
     return null;
   };
 
+  const isInstructionProse = (s) => /^(?:unzip|extract|download|delete|remove|place|put|drag|move|copy|install|open|drop|rename|replace|keep|use|select|choose|only|do\\s+not|don['’]t|make\\s+sure|click|grab|get|find)\\s+/i.test(String(s || '').trim());
   const attachmentItems = [];
   document.querySelectorAll('a, button, [role="button"], [data-tag*="attachment"], [data-tag="post-attachment-link"], [data-tag*="attachments"] a, a[href*="/file?"], .ipsDataItem_title, .ipsDialog h4, .ipsDialog .ipsType_break').forEach((el) => {
+    if (typeof el.closest === 'function') {
+      // Never scrape unrelated files from LoversLab comment feeds, sidebars, or "Other files from author" carousels
+      if (el.closest('.ipsComment, [data-role="commentFeed"], .ipsWidget, aside, [class*="carousel" i], [class*="similar" i], [class*="related" i]')) {
+        return;
+      }
+      if (site === 'loverslab') {
+        const hrefStr = (typeof el.getAttribute === 'function' ? el.getAttribute('href') : '') || '';
+        const inDialog = Boolean(el.closest('.ipsDialog, [data-role="downloadDialog"]'));
+        if (!inDialog && !/do=download|confirm=1/i.test(hrefStr)) {
+          return;
+        }
+      }
+    }
     const dlAttr = typeof el.getAttribute === 'function' ? (el.getAttribute('download') || '') : '';
+    const hrefAttr = typeof el.getAttribute === 'function' ? (el.getAttribute('href') || '') : '';
     const t = (el.innerText || el.textContent || dlAttr || '').trim();
-    const firstLine = t.split(/\\r?\\n/)[0].trim();
-    if (firstLine && firstLine.length <= 180 && /\\.(zip|rar|7z|package|ts4script)\\b/i.test(firstLine)) {
+    let firstLine = t.split(/\\r?\\n/)[0].trim();
+    if ((!firstLine || !/\\.(zip|rar|7z|package|ts4script)\\b/i.test(firstLine)) && site === 'generic' && hrefAttr) {
+      const cleanPath = hrefAttr.split(/[?#]/)[0].replace(/\\\\/g, '/');
+      const seg = cleanPath.split('/').pop() || '';
+      try {
+        const dec = decodeURIComponent(seg).trim();
+        if (/\\.(zip|rar|7z|package|ts4script)$/i.test(dec)) firstLine = dec;
+      } catch {}
+    }
+    if (firstLine && firstLine.length <= 180 && /\\.(zip|rar|7z|package|ts4script)\\b/i.test(firstLine) && !isInstructionProse(firstLine)) {
       const row = typeof el.closest === 'function'
         ? el.closest('.ipsDataItem, li, [data-tag*="attachment"], [role="listitem"]')
         : null;
@@ -2985,7 +3264,10 @@ export const BROWSER_PAGE_INSPECT_SCRIPT = `(() => {
   if (!skipProseFallback) {
     // Capture full standalone filename lines (preserving spaces like "AWE-Core 1.2.1.zip")
     for (const m of bodyText.matchAll(/^[ \\t]*([^\\r\\n]{3,140}\\.(?:zip|rar|7z|package|ts4script))[ \\t]*$/gim)) {
-      attachmentItems.push({ text: m[1].trim(), uploadedAt: null });
+      const cand = m[1].trim();
+      if (!isInstructionProse(cand)) {
+        attachmentItems.push({ text: cand, uploadedAt: null });
+      }
     }
     const seenFullLower = attachmentItems.map((x) => x.text.toLowerCase());
     if (attachmentItems.length === 0) {
@@ -2993,7 +3275,7 @@ export const BROWSER_PAGE_INSPECT_SCRIPT = `(() => {
         const tok = m[1].trim();
         const tokLower = tok.toLowerCase();
         // Avoid adding truncated suffix like "1.2.1.zip" if "awe-core 1.2.1.zip" was already captured
-        if (!seenFullLower.some((full) => full === tokLower || full.endsWith(' ' + tokLower))) {
+        if (!isInstructionProse(tok) && !seenFullLower.some((full) => full === tokLower || full.endsWith(' ' + tokLower))) {
           attachmentItems.push({ text: tok, uploadedAt: null });
         }
       }
@@ -3049,7 +3331,7 @@ export const BROWSER_PAGE_INSPECT_SCRIPT = `(() => {
   }
 
   let bodyExplicitVer = null;
-  if (site !== 'modthesims' && site !== 'simfileshare' && site !== 'mediafire') {
+  if (site !== 'modthesims' && site !== 'simfileshare' && site !== 'mediafire' && site !== 'tsr') {
     const nonPatchBody = bodyText
       .slice(0, 12000)
       .split('\\n')
@@ -3079,7 +3361,7 @@ export const BROWSER_PAGE_INSPECT_SCRIPT = `(() => {
   for (const m of bodyText.matchAll(/(?:^|\\n)\\s*(?:updates?|changelog|patch\\s+notes?|release\\s+notes?|what'?s\\s+new)\\s*(?:[:\\-–]|\\n)([\\s\\S]{0,3500})/gi)) {
     putChangelog(findNewestDate(m[1]));
   }
-  for (const m of bodyText.matchAll(/\\b(?:last\\s+updated|updated\\s+on|updated|uploaded)\\s*[:\\-–]?\\s*([^\\n]{0,120})/gi)) {
+  for (const m of bodyText.matchAll(/\\b(?:last\\s+updated|last\\s+modified|updated\\s+on|updated|modified|uploaded|published|release\\s+date|submitted)\\s*[:\\-–]?\\s*([^\\n]{0,120})/gi)) {
     putChangelog(findNewestDate(m[1]));
   }
 
@@ -3122,7 +3404,7 @@ export const BROWSER_PAGE_INSPECT_SCRIPT = `(() => {
       ? (loversLabVer || titleVer || attachmentVer || explicitVer || newestDate)
       : site === 'wickedcc'
         ? (wccPreferredBodyVer || wccPreferredAttVer || wccPreferredTitleVer || wccFileOrTitleDate || newestDate)
-        : (site === 'modthesims' || site === 'simfileshare' || site === 'mediafire')
+        : (site === 'modthesims' || site === 'simfileshare' || site === 'mediafire' || site === 'tsr')
           ? (titleVer || newestDate || attachmentVer)
           : (explicitVer || attachmentVer || newestDate);
   const updatedAt = site === 'wickedcc'
@@ -3181,7 +3463,17 @@ export const BROWSER_PAGE_INSPECT_SCRIPT = `(() => {
   if (!rawAuthor && site === 'mediafire' && mediaFireSharedAuthor) {
     rawAuthor = mediaFireSharedAuthor;
   }
-  if (rawAuthor && /^(mediafire|sim\\s*file\\s*share)$/i.test(rawAuthor.trim())) {
+  if (!rawAuthor && site === 'tsr') {
+    const tsrArtistEl = document.querySelector('a[href*="/artists/"]');
+    const tsrCand = (tsrArtistEl?.innerText || tsrArtistEl?.textContent || '').trim();
+    if (tsrCand && !/^(?:artists?|the\\s+sims\\s+resource|tsr)$/i.test(tsrCand)) {
+      rawAuthor = tsrCand;
+    } else if (rawTitle) {
+      const poss = /^([A-Za-z0-9_.-]{2,40})['’]s\\s+/.exec(rawTitle);
+      if (poss) rawAuthor = poss[1].trim();
+    }
+  }
+  if (rawAuthor && /^(mediafire|sim\\s*file\\s*share|the\\s+sims\\s+resource|tsr)$/i.test(rawAuthor.trim())) {
     rawAuthor = null;
   }
   const author = cleanMetaText(rawAuthor);
@@ -3191,11 +3483,18 @@ export const BROWSER_PAGE_INSPECT_SCRIPT = `(() => {
   const seenReq = new Set();
   const nonModReqRe = /(?:discord\\.gg|discord\\.com|twitter\\.com|x\\.com|instagram\\.com|youtube\\.com|youtu\\.be|ko-fi\\.com|paypal\\.|buymeacoffee\\.com|\\/profile\\/)/i;
   const addReq = (rawName, rawUrl) => {
-    const clean = cleanMetaText(String(rawName || '')
-      .replace(/^[\\s,;•*\\-–]+|[\\s,;•*\\-–.]+$/g, '')
-      .replace(/^(?:and|or)\\s+/i, ''));
+    let stripped = String(rawName || '')
+      .replace(/^[\\s,;•*\\-–]+|[\\s,;•*\\-–.!?]+$/g, '')
+      .replace(/^(?:and|or)\\s+/i, '')
+      .trim();
+    const colonIdx = stripped.indexOf(':');
+    if (colonIdx > 0 && colonIdx < stripped.length - 2) {
+      const right = stripped.slice(colonIdx + 1).trim();
+      if (right.length >= 3) stripped = right;
+    }
+    const clean = cleanMetaText(stripped);
     if (!clean || clean.length < 2 || clean.length > 90) return;
-    if (/^(?:here|link|click here|download|patreon|discord|none|n\\/a)$/i.test(clean)) return;
+    if (/^(?:here|link|click here|download|patreon|discord|none|n\\/a|nothing|independent\\s+meshes?|no\\s+requir(?:es?|ements?)(?:\\s+needed)?|none\\s+required)$/i.test(clean)) return;
     const key = clean.toLowerCase();
     if (seenReq.has(key)) return;
     seenReq.add(key);

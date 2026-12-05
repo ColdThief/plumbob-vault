@@ -6,6 +6,7 @@ import type {
   AppUpdateCheckResult,
   BrowserPageMetadata,
   DismissedConflictRecord,
+  DownloadCacheReport,
   DownloadEvent,
   FolderNode,
   GameCacheReport,
@@ -13,6 +14,7 @@ import type {
   ModCategory,
   ModFileRecord,
   ModProfileRecord,
+  MoveFilesOptions,
   ScanProgressEvent,
   ScanResult,
   TrackedModRecord,
@@ -64,6 +66,7 @@ export default function App() {
   const [history, setHistory] = useState<UpdateHistoryRecord[]>([]);
   const [healthReport, setHealthReport] = useState<HealthReport | null>(null);
   const [cacheReport, setCacheReport] = useState<GameCacheReport | null>(null);
+  const [downloadCacheReport, setDownloadCacheReport] = useState<DownloadCacheReport | null>(null);
   const [dismissedConflicts, setDismissedConflicts] = useState<DismissedConflictRecord[]>([]);
   const [profiles, setProfiles] = useState<ModProfileRecord[]>([]);
   const [troubleshootSession, setTroubleshootSession] =
@@ -114,6 +117,7 @@ export default function App() {
   const [scanning, setScanning] = useState(false);
   const [healthScanning, setHealthScanning] = useState(false);
   const [cleaningCache, setCleaningCache] = useState(false);
+  const [cleaningDownloadCache, setCleaningDownloadCache] = useState(false);
   const [scanProgress, setScanProgress] = useState<ScanProgressEvent | null>(null);
   const [checkingAll, setCheckingAll] = useState(false);
   const [testingCfKey, setTestingCfKey] = useState(false);
@@ -133,7 +137,14 @@ export default function App() {
   const [adBlockerStatus, setAdBlockerStatus] = useState<AdBlockerStatus | null>(null);
 
   // Modals
-  const [moveModalFiles, setMoveModalFiles] = useState<ModFileRecord[] | null>(null);
+  const [moveModalState, setMoveModalState] = useState<{
+    files: ModFileRecord[];
+    modalTitle?: string;
+    initialTargetFolder?: string;
+    initialPreserveSubfolders?: boolean;
+    sourceBaseFolderRelPath?: string;
+    trackedModId?: number | null;
+  } | null>(null);
   const [activePreview, setActivePreview] = useState<{
     preview: UpdatePreview;
     sourceUrl?: string;
@@ -662,12 +673,12 @@ export default function App() {
   const handleMoveFilesToFolder = async (
     fileIds: number[],
     targetFolderRelPath: string,
-    cleanEmptySourceFolders: boolean
+    options: MoveFilesOptions
   ) => {
     const res = await window.api.moveFilesToFolder(
       fileIds,
       targetFolderRelPath,
-      cleanEmptySourceFolders
+      options
     );
     const destLabel = res.destinationFolder ? `Mods/${res.destinationFolder}` : 'Mods/ (root)';
     if (res.movedCount === 0) {
@@ -966,6 +977,34 @@ export default function App() {
     }
   }, []);
 
+  const handleRefreshDownloadCache = useCallback(async () => {
+    try {
+      const rep = await window.api.inspectDownloadCache();
+      setDownloadCacheReport(rep);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const handleCleanDownloadCache = async () => {
+    setCleaningDownloadCache(true);
+    try {
+      const res = await window.api.clearDownloadCache();
+      setDownloadCacheReport(res.report);
+      pushToast(
+        res.removedFolders > 0
+          ? `Moved ${res.removedFolders} cached download(s) safely to Recycle Bin`
+          : 'Download cache is already empty',
+        'success'
+      );
+      await refreshAll();
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      setCleaningDownloadCache(false);
+    }
+  };
+
   const handleCleanCache = async (includeExceptionLogs: boolean) => {
     setCleaningCache(true);
     try {
@@ -1120,6 +1159,7 @@ export default function App() {
           navigateToTab(tab);
           if (tab === 'health') {
             void handleRefreshCache();
+            void handleRefreshDownloadCache();
             if (!healthReport) {
               void handleRunHealthScan();
             }
@@ -1158,7 +1198,16 @@ export default function App() {
             pushToast(`No mod files inside Mods/${relPath} to move.`, 'info');
             return;
           }
-          setMoveModalFiles(folderFiles);
+          const parentFolder = relPath.includes('/')
+            ? relPath.slice(0, relPath.lastIndexOf('/'))
+            : '';
+          setMoveModalState({
+            files: folderFiles,
+            modalTitle: `Relocate Folder: Mods/${relPath}`,
+            initialTargetFolder: parentFolder,
+            initialPreserveSubfolders: true,
+            sourceBaseFolderRelPath: relPath,
+          });
         }}
       />
 
@@ -1191,7 +1240,7 @@ export default function App() {
             onBulkToggle={(ids, disable) => void handleBulkToggle(ids, disable)}
             onBulkTrash={(ids) => void handleBulkTrash(ids)}
             onSetFilesCategory={(ids, cat) => void handleSetFilesCategory(ids, cat)}
-            onMoveFiles={(filesToMove) => setMoveModalFiles(filesToMove)}
+            onMoveFiles={(filesToMove) => setMoveModalState({ files: filesToMove })}
             onTrackSelectedFiles={(files) =>
               setTrackModalState({ open: true, prefillFiles: files })
             }
@@ -1219,6 +1268,44 @@ export default function App() {
             onOpenInBrowser={(mod) => void handleOpenModInBrowser(mod)}
             onStartBrowserQueue={(mods) => void handleStartBrowserQueue(mods)}
             onUpdateFromArchive={(mod) => void handleInstallFromArchive(mod.id)}
+            onReinstallFromArchive={async (mod) => {
+              if (!mod.lastArchivePath) {
+                pushToast('No saved archive found for this mod — use Update File... instead.', 'info');
+                return;
+              }
+              try {
+                const preview = await window.api.prepareUpdateFromArchive(
+                  mod.lastArchivePath,
+                  mod.id
+                );
+                setActivePreview({
+                  preview,
+                  sourceUrl: mod.sourceUrl || undefined,
+                  overrideDetectedVersion: mod.installedVersion ?? mod.remoteVersion ?? null,
+                });
+              } catch (err) {
+                pushToast(err instanceof Error ? err.message : String(err), 'error');
+              }
+            }}
+            onMoveModFolder={(mod) => {
+              const owned = (scan?.files ?? []).filter((f) => f.trackedModId === mod.id);
+              if (owned.length === 0) {
+                pushToast(`No files currently linked to "${mod.name}".`, 'info');
+                return;
+              }
+              const baseDir = mod.installRelDir;
+              const parentDir = baseDir.includes('/')
+                ? baseDir.slice(0, baseDir.lastIndexOf('/'))
+                : baseDir;
+              setMoveModalState({
+                files: owned,
+                modalTitle: `Relocate Mod: ${mod.name}`,
+                initialTargetFolder: parentDir,
+                initialPreserveSubfolders: true,
+                sourceBaseFolderRelPath: baseDir,
+                trackedModId: mod.id,
+              });
+            }}
             onToggleModDisabled={async (mod) => {
               await window.api.toggleTrackedModDisabled(mod.id, !mod.isDisabled);
               pushToast(
@@ -1384,10 +1471,15 @@ export default function App() {
         {activeTab === 'health' && (
           <HealthToolsView
             report={healthReport}
+            files={scan?.files ?? []}
+            maxScriptDepth={scan?.maxScriptDepth ?? 1}
+            maxPackageDepth={scan?.maxPackageDepth ?? 5}
             cacheReport={cacheReport}
+            downloadCacheReport={downloadCacheReport}
             dismissedConflicts={dismissedConflicts}
             scanning={healthScanning}
             cleaningCache={cleaningCache}
+            cleaningDownloadCache={cleaningDownloadCache}
             scanProgress={scanProgress}
             onRunScan={() => void handleRunHealthScan()}
             onFixDepth={async (fileId) => {
@@ -1395,7 +1487,9 @@ export default function App() {
                 await window.api.fixDepthIssue(fileId);
                 pushToast('Moved script mod (and paired packages) up to depth 1!', 'success');
                 await refreshAll();
-                await handleRunHealthScan();
+                if (healthReport) {
+                  await handleRunHealthScan();
+                }
               } catch (err) {
                 pushToast(err instanceof Error ? err.message : String(err), 'error');
               }
@@ -1430,6 +1524,8 @@ export default function App() {
             }}
             onRefreshCache={() => void handleRefreshCache()}
             onCleanCache={(includeLogs) => void handleCleanCache(includeLogs)}
+            onRefreshDownloadCache={() => void handleRefreshDownloadCache()}
+            onCleanDownloadCache={() => void handleCleanDownloadCache()}
           />
         )}
 
@@ -1523,14 +1619,19 @@ export default function App() {
         />
       )}
 
-      {moveModalFiles && (
+      {moveModalState && (
         <MoveFilesModal
-          files={moveModalFiles}
+          files={moveModalState.files}
           existingFolders={flattenFolderPaths(scan?.folders ?? [])}
           maxScriptDepth={scan?.maxScriptDepth ?? 1}
           maxPackageDepth={scan?.maxPackageDepth ?? 5}
+          modalTitle={moveModalState.modalTitle}
+          initialTargetFolder={moveModalState.initialTargetFolder}
+          initialPreserveSubfolders={moveModalState.initialPreserveSubfolders}
+          sourceBaseFolderRelPath={moveModalState.sourceBaseFolderRelPath}
+          trackedModId={moveModalState.trackedModId}
           onMove={handleMoveFilesToFolder}
-          onClose={() => setMoveModalFiles(null)}
+          onClose={() => setMoveModalState(null)}
         />
       )}
 

@@ -5,12 +5,14 @@ import type {
   FinishTroubleshootResult,
   ModFileRecord,
   ModProfileRecord,
+  MoveFilesOptions,
   MoveFilesResult,
   TroubleshootRoundRecord,
   TroubleshootScope,
   TroubleshootSessionRecord,
 } from '../shared/types';
 import {
+  computeCommonFolderRelPath,
   computeSubfolderDepth,
   getFolderRelPath,
   setOffSuffix,
@@ -484,12 +486,17 @@ export function moveFilesToFolderOnDisk(
   modsDir: string,
   fileIds: number[],
   targetFolderRelPath: string,
-  cleanEmptySourceFolders = true
+  options: boolean | MoveFilesOptions = true
 ): MoveFilesResult {
   const uniqueIds = Array.from(new Set(fileIds));
   if (uniqueIds.length === 0) {
     throw new Error('Select at least one file to move.');
   }
+
+  const cleanEmptySourceFolders =
+    typeof options === 'boolean' ? options : (options.cleanEmptySourceFolders ?? true);
+  const preserveSubfolders =
+    typeof options === 'object' && options !== null ? Boolean(options.preserveSubfolders) : false;
 
   const cleanTarget = sanitizeTargetFolderRelPath(targetFolderRelPath);
   const rootResolved = path.resolve(modsDir);
@@ -503,15 +510,43 @@ export function moveFilesToFolderOnDisk(
   const allFiles = db.listModFiles();
   const byId = new Map(allFiles.map((f) => [f.id, f]));
 
-  const filesToMove: ModFileRecord[] = [];
+  const selectedRecords: ModFileRecord[] = [];
   for (const id of uniqueIds) {
     const rec = byId.get(id);
-    if (!rec) continue;
-    if (rec.folderRelPath.toLowerCase() === cleanTarget.toLowerCase()) continue; // already there
-    filesToMove.push(rec);
+    if (rec) selectedRecords.push(rec);
   }
 
-  if (filesToMove.length === 0) {
+  const sourceBase = preserveSubfolders
+    ? sanitizeTargetFolderRelPath(
+        typeof options === 'object' && options?.sourceBaseFolderRelPath !== undefined
+          ? options.sourceBaseFolderRelPath
+          : computeCommonFolderRelPath(selectedRecords.map((r) => r.folderRelPath))
+      )
+    : '';
+
+  const computeDestRelPath = (rec: ModFileRecord): string => {
+    if (!preserveSubfolders) {
+      return cleanTarget ? `${cleanTarget}/${rec.fileName}` : rec.fileName;
+    }
+    let relUnderBase: string;
+    if (sourceBase && rec.relPath.toLowerCase().startsWith(`${sourceBase.toLowerCase()}/`)) {
+      relUnderBase = rec.relPath.slice(sourceBase.length + 1);
+    } else if (!sourceBase) {
+      relUnderBase = rec.relPath;
+    } else {
+      relUnderBase = rec.fileName;
+    }
+    return toPosixRelPath(cleanTarget ? `${cleanTarget}/${relUnderBase}` : relUnderBase);
+  };
+
+  const plannedMoves: Array<{ rec: ModFileRecord; newRelPath: string }> = [];
+  for (const rec of selectedRecords) {
+    const newRelPath = computeDestRelPath(rec);
+    if (newRelPath.toLowerCase() === rec.relPath.toLowerCase()) continue; // already there
+    plannedMoves.push({ rec, newRelPath });
+  }
+
+  if (plannedMoves.length === 0) {
     return {
       movedCount: 0,
       destinationFolder: cleanTarget,
@@ -521,24 +556,31 @@ export function moveFilesToFolderOnDisk(
     };
   }
 
+  // Sort shallowest source paths first when relocating upward so parent folders vacate cleanly
+  plannedMoves.sort((a, b) => a.rec.relPath.split('/').length - b.rec.relPath.split('/').length);
+
   // Pre-flight collision check across the entire batch before touching disk
   const seenDestLower = new Set<string>();
-  for (const rec of filesToMove) {
+  const batchSourceLower = new Set(plannedMoves.map((m) => m.rec.relPath.toLowerCase()));
+  for (const { rec, newRelPath } of plannedMoves) {
     const srcAbs = path.join(modsDir, rec.relPath);
     if (!fs.existsSync(srcAbs)) {
       throw new Error(`File no longer exists on disk: ${rec.relPath}`);
     }
-    const newRelPath = cleanTarget ? `${cleanTarget}/${rec.fileName}` : rec.fileName;
     const destKey = newRelPath.toLowerCase();
     if (seenDestLower.has(destKey)) {
       throw new Error(
-        `Multiple selected files are named "${rec.fileName}" — cannot move both into "${cleanTarget || 'Mods/'}".`
+        `Multiple selected files would map to "${newRelPath}" — cannot overwrite in one move.`
       );
     }
     seenDestLower.add(destKey);
 
     const dstAbs = path.join(modsDir, newRelPath);
-    if (fs.existsSync(dstAbs) && path.resolve(srcAbs) !== path.resolve(dstAbs)) {
+    if (
+      fs.existsSync(dstAbs) &&
+      path.resolve(srcAbs) !== path.resolve(dstAbs) &&
+      !batchSourceLower.has(destKey)
+    ) {
       throw new Error(`A file already exists at "${newRelPath}".`);
     }
   }
@@ -548,6 +590,9 @@ export function moveFilesToFolderOnDisk(
   const depthWarnings: string[] = [];
   const sourceFoldersToCheck = new Set<string>();
   const affectedTrackedModIds = new Set<number>();
+  if (typeof options === 'object' && options?.trackedModId != null) {
+    affectedTrackedModIds.add(options.trackedModId);
+  }
   const dbUpdates: Array<{
     fileId: number;
     newRelPath: string;
@@ -559,16 +604,17 @@ export function moveFilesToFolderOnDisk(
     depthExceeded: boolean;
   }> = [];
 
-  for (const rec of filesToMove) {
+  for (const { rec, newRelPath } of plannedMoves) {
     const srcAbs = path.join(modsDir, rec.relPath);
-    const newRelPath = cleanTarget ? `${cleanTarget}/${rec.fileName}` : rec.fileName;
     const dstAbs = path.join(modsDir, newRelPath);
+    fs.mkdirSync(path.dirname(dstAbs), { recursive: true });
 
     fs.renameSync(srcAbs, dstAbs);
 
     if (rec.folderRelPath) sourceFoldersToCheck.add(rec.folderRelPath);
     if (rec.trackedModId != null) affectedTrackedModIds.add(rec.trackedModId);
 
+    const newFolderRelPath = getFolderRelPath(newRelPath);
     const newDepth = computeSubfolderDepth(newRelPath);
     const maxAllowed =
       rec.fileType === 'ts4script' ? rules.maxScriptDepth : rules.maxPackageDepth;
@@ -584,7 +630,7 @@ export function moveFilesToFolderOnDisk(
       newRelPath,
       newActiveRelPath: stripOffSuffix(newRelPath),
       newFileName: rec.fileName,
-      newFolderRelPath: cleanTarget,
+      newFolderRelPath,
       isDisabled: rec.isDisabled,
       depth: newDepth,
       depthExceeded,
@@ -602,31 +648,25 @@ export function moveFilesToFolderOnDisk(
     const ownedFiles = db.listFilesForTrackedMod(modId);
     if (ownedFiles.length === 0) continue;
 
-    const distinctFolders = Array.from(
-      new Set(ownedFiles.map((f) => f.folderRelPath.toLowerCase()))
-    );
-    if (distinctFolders.length === 1) {
-      const singleFolder = ownedFiles[0].folderRelPath;
-      const singleFolderLower = singleFolder.toLowerCase();
-      const hasUnrelatedSiblings =
-        singleFolderLower === '' ||
-        currentAllFiles.some(
-          (f) => f.trackedModId !== modId && f.folderRelPath.toLowerCase() === singleFolderLower
-        );
-      const patch: { installRelDir?: string; ownershipMode?: 'folder' | 'manifest' } = {};
-      if (singleFolderLower !== mod.installRelDir.toLowerCase()) {
-        patch.installRelDir = singleFolder;
-      }
-      if (mod.ownershipMode === 'folder' && hasUnrelatedSiblings) {
-        patch.ownershipMode = 'manifest';
-      }
-      if (patch.installRelDir !== undefined || patch.ownershipMode !== undefined) {
-        db.updateTrackedMod(modId, patch);
-        updatedTrackedMods += 1;
-      }
-    } else if (mod.ownershipMode === 'folder') {
-      // Files of a folder-owned mod were split across folders -> switch safely to manifest mode
-      db.updateTrackedMod(modId, { ownershipMode: 'manifest' });
+    const commonFolder = computeCommonFolderRelPath(ownedFiles.map((f) => f.folderRelPath));
+    const commonLower = commonFolder.toLowerCase();
+    const hasUnrelatedInTree =
+      commonLower === '' ||
+      currentAllFiles.some(
+        (f) =>
+          f.trackedModId !== modId &&
+          (f.folderRelPath.toLowerCase() === commonLower ||
+            f.folderRelPath.toLowerCase().startsWith(`${commonLower}/`))
+      );
+    const patch: { installRelDir?: string; ownershipMode?: 'folder' | 'manifest' } = {};
+    if (commonLower !== mod.installRelDir.toLowerCase()) {
+      patch.installRelDir = commonFolder;
+    }
+    if (mod.ownershipMode === 'folder' && hasUnrelatedInTree) {
+      patch.ownershipMode = 'manifest';
+    }
+    if (patch.installRelDir !== undefined || patch.ownershipMode !== undefined) {
+      db.updateTrackedMod(modId, patch);
       updatedTrackedMods += 1;
     }
   }

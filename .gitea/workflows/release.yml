@@ -40,7 +40,7 @@ jobs:
         run: npm run build
 
       - name: Package Windows x64 NSIS Installer & Portable EXE
-        run: npx electron-builder --win --x64
+        run: npx electron-builder --win --x64 --publish never
 
       - name: Publish Gitea Release with SHA-256 checksums
         env:

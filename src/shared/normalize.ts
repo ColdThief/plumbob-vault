@@ -168,6 +168,15 @@ export function extractVersionFromText(text: string): string | null {
     return mdyDateMatch[1];
   }
 
+  // 2-digit-year slash dates common on LoversLab/creator titles (e.g. "8/2/26", "08/02/26")
+  const mdyShortMatch =
+    /(?:^|[\s([_-])((?:0?[1-9]|1[0-2])\/(?:0?[1-9]|[12]\d|3[01])\/(?:1[4-9]|2\d|3[0-8]))(?=$|[\s)\],_-])/.exec(
+      cleaned
+    );
+  if (mdyShortMatch) {
+    return mdyShortMatch[1];
+  }
+
   return null;
 }
 
@@ -231,6 +240,18 @@ export function parseDateVersionToIso(raw: string | null | undefined): string | 
     if (b <= 12 && a <= 31) return formatIsoDate(y, b, a);
   }
 
+  // 2-digit-year slash/dash dates (e.g. "8/2/26", "08/02/26", "08-02-26") — avoids dotted semver
+  const mdyShort = /^(0?[1-9]|[12]\d|3[01])[/-](0?[1-9]|[12]\d|3[01])[/-](1[4-9]|2\d|3[0-8])$/.exec(
+    s
+  );
+  if (mdyShort) {
+    const a = Number(mdyShort[1]);
+    const b = Number(mdyShort[2]);
+    const y = 2000 + Number(mdyShort[3]);
+    if (a <= 12 && b <= 31) return formatIsoDate(y, a, b);
+    if (b <= 12 && a <= 31) return formatIsoDate(y, b, a);
+  }
+
   // "March 21, 2026" or "Mar 21 2026"
   const monthFirst =
     /^(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+(0?[1-9]|[12]\d|3[01])(?:st|nd|rd|th)?,?\s+(20\d{2})$/i.exec(
@@ -276,6 +297,11 @@ export function extractNewestDateFromText(text: string): string | null {
     consider(formatIsoDate(Number(m[3]), Number(m[1]), Number(m[2])));
   }
   for (const m of text.matchAll(
+    /(?:^|[^\d/])(0?[1-9]|1[0-2])\/(0?[1-9]|[12]\d|3[01])\/(1[4-9]|2\d|3[0-8])(?=$|[^\d/])/g
+  )) {
+    consider(formatIsoDate(2000 + Number(m[3]), Number(m[1]), Number(m[2])));
+  }
+  for (const m of text.matchAll(
     /\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+(0?[1-9]|[12]\d|3[01])(?:st|nd|rd|th)?,?\s+(20\d{2})\b/gi
   )) {
     const mon = MONTH_NAME_MAP[m[1].toLowerCase()];
@@ -311,6 +337,7 @@ export function detectSourceSite(url: string): SourceSite {
     }
     if (host === 'simfileshare.net' || host.endsWith('.simfileshare.net')) return 'simfileshare';
     if (host === 'mediafire.com' || host.endsWith('.mediafire.com')) return 'mediafire';
+    if (host === 'thesimsresource.com' || host.endsWith('.thesimsresource.com')) return 'tsr';
   } catch {
     // ignore invalid URL
   }
@@ -601,6 +628,15 @@ export function normalizeModSourceUrl(rawUrl: string): string {
       }
       parsed.searchParams.delete('dl');
     }
+    if (host === 'thesimsresource.com' || host.endsWith('.thesimsresource.com')) {
+      // Rewrite TSR download countdown URLs (/downloads/download/itemId/<id>) back to item details page
+      const tsrDlMatch = /^\/downloads\/download\/itemId\/(\d+)/i.exec(parsed.pathname);
+      if (tsrDlMatch) {
+        parsed.pathname = `/downloads/details/id/${tsrDlMatch[1]}/`;
+        parsed.search = '';
+        return parsed.toString();
+      }
+    }
     const transientParams = ['do', 'csrfKey', 'r', 'confirm', 'download', 'tab'];
     for (const key of transientParams) {
       parsed.searchParams.delete(key);
@@ -628,6 +664,9 @@ export function isTransientDownloadPageUrl(rawUrl: string | null | undefined): b
     }
     if (host === 'loverslab.com' || host.endsWith('.loverslab.com')) {
       if (parsed.searchParams.get('do')?.toLowerCase() === 'download') return true;
+    }
+    if (host === 'thesimsresource.com' || host.endsWith('.thesimsresource.com')) {
+      if (/\/downloads\/download\//i.test(parsed.pathname)) return true;
     }
   } catch {
     // ignore invalid URLs
@@ -1019,6 +1058,12 @@ export function normalizeFileMatchText(raw: string): string {
     .trim();
 }
 
+function isPatternExtraVersionWord(word: string): boolean {
+  return /^(?:v?\d+[a-z]?|ver\d*|version|rev\d*|rc\d*|beta\d*|alpha\d*|hotfix\d*|patch\d*|fix\d*|final|official|public|free|update\d*|updated|new|wip|patrons?)$/i.test(
+    word
+  );
+}
+
 /**
  * Score how well a remote/downloaded filename (e.g. "AWE-Core 1.2.1.zip") matches a specific
  * tracked mod on a shared multi-file page.
@@ -1039,12 +1084,43 @@ export function scoreFileNameForTrackedMod(
   if (pattern) {
     const normPattern = normalizeFileMatchText(pattern);
     if (!normPattern) return 0;
-    if (normFile.includes(normPattern) || fileName.toLowerCase().includes(pattern.toLowerCase())) {
+
+    // 1. Exact normalized stem match (e.g. "WW_0nizu_Animations" === "WW_0nizu_Animations.package")
+    if (normFile === normPattern) {
+      return 1500 + normPattern.length;
+    }
+
+    // 2. Contiguous word-boundary match (e.g. "AWE-Core" inside "AWE-Core 1.2.1.zip")
+    const paddedFile = ` ${normFile} `;
+    const paddedPat = ` ${normPattern} `;
+    if (paddedFile.includes(paddedPat)) {
+      const remainder = paddedFile.replace(paddedPat, ' ').trim();
+      const extraWords = remainder ? remainder.split(/\s+/).filter(Boolean) : [];
+      const onlyVersionExtras =
+        extraWords.length > 0 && extraWords.every((w) => isPatternExtraVersionWord(w));
+      return (onlyVersionExtras ? 1300 : 1050) + normPattern.length;
+    }
+
+    // 3. Raw case-insensitive substring match for unseparated stems (e.g. "ActorAndProducerCareers")
+    if (
+      normPattern.length >= 6 &&
+      (normFile.includes(normPattern) || fileName.toLowerCase().includes(pattern.toLowerCase()))
+    ) {
       return 1000 + normPattern.length;
     }
-    const patTokens = extractMeaningfulTokens(pattern);
-    if (patTokens.length > 0 && patTokens.every((t) => fileTokens.has(t))) {
-      return 700 + patTokens.length * 50;
+
+    // 4. Token-bag fallback (for reordered version inserts like "AWE Core" vs "AWE v1.2 Core"):
+    //    require ALL normalized pattern words (never collapsing down to a bare creator name!) AND
+    //    reject if the filename contains extra non-version variant words (e.g. "Group", "SpecialGift").
+    const patWords = normPattern.split(' ').filter(Boolean);
+    const fileWords = normFile.split(' ').filter(Boolean);
+    const fileWordSet = new Set(fileWords);
+    const patWordSet = new Set(patWords);
+    if (patWords.length >= 2 && patWords.every((w) => fileWordSet.has(w))) {
+      const extraWords = fileWords.filter((w) => !patWordSet.has(w));
+      if (extraWords.every((w) => isPatternExtraVersionWord(w))) {
+        return 750 + patWords.length * 40;
+      }
     }
     return -1;
   }
@@ -1179,6 +1255,72 @@ function extractRequirementTokens(raw: string): string[] {
   );
 }
 
+/**
+ * Strip optional colon-prefixed sub-mod context labels (e.g.
+ * "Vampires react to periods: Lot 51's Core Library" -> "Lot 51's Core Library")
+ * and trailing exclamation/period punctuation so requirement checks match cleanly.
+ */
+export function stripRequirementScopePrefix(rawName: string): string {
+  const cleaned = rawName.trim().replace(/^[:\s]+/, '').replace(/[!?.]+$/, '').trim();
+  const colonIdx = cleaned.lastIndexOf(':');
+  if (colonIdx > 0 && colonIdx < cleaned.length - 2) {
+    const right = cleaned.slice(colonIdx + 1).trim();
+    if (right.length >= 3) return right;
+  }
+  return cleaned;
+}
+
+/**
+ * Return true if two tokens (length >= 6) are within Levenshtein edit distance 1
+ * (1 substitution, 1 insertion/deletion, or 1 adjacent transposition) so minor creator
+ * typos like "Whicked Whims" still match "Wicked Whims".
+ */
+function isWithinOneEdit(a: string, b: string): boolean {
+  if (a.length < 6 || b.length < 6) return false;
+  const diff = Math.abs(a.length - b.length);
+  if (diff > 1) return false;
+  if (a === b) return true;
+
+  if (a.length === b.length) {
+    let mismatches = 0;
+    let firstIdx = -1;
+    for (let i = 0; i < a.length; i++) {
+      if (a[i] !== b[i]) {
+        mismatches += 1;
+        if (mismatches === 1) firstIdx = i;
+        else if (mismatches === 2) {
+          // Allow single adjacent transposition (e.g. "wickde" vs "wicked")
+          if (i === firstIdx + 1 && a[firstIdx] === b[i] && a[i] === b[firstIdx]) {
+            continue;
+          }
+          return false;
+        } else {
+          return false;
+        }
+      }
+    }
+    return mismatches <= 2;
+  }
+
+  const shorter = a.length < b.length ? a : b;
+  const longer = a.length < b.length ? b : a;
+  let i = 0;
+  let j = 0;
+  let skipped = false;
+  while (i < shorter.length && j < longer.length) {
+    if (shorter[i] === longer[j]) {
+      i += 1;
+      j += 1;
+    } else if (!skipped) {
+      skipped = true;
+      j += 1;
+    } else {
+      return false;
+    }
+  }
+  return true;
+}
+
 export interface RequirementCheckStatus {
   installed: boolean;
   disabledOnly: boolean;
@@ -1199,8 +1341,10 @@ export function checkRequirementInstalled(
   ownedPackCodes: string[] = [],
   discoveredPacks: Array<{ code: string; name: string }> = []
 ): RequirementCheckStatus {
+  const effectiveName = stripRequirementScopePrefix(req.name);
+
   // 0a. Base Game is always owned by every Sims 4 player
-  if (isBaseGameRequirementText(req.name)) {
+  if (isBaseGameRequirementText(effectiveName)) {
     return {
       installed: true,
       disabledOnly: false,
@@ -1210,14 +1354,14 @@ export function checkRequirementInstalled(
   }
 
   // 0b. Official Sims 4 Expansion / Game / Stuff Pack / Kit requirement
-  const matchedPack = matchSims4PackRequirement(req.name, discoveredPacks);
+  const matchedPack = matchSims4PackRequirement(effectiveName, discoveredPacks);
   if (matchedPack) {
     const ownedSet = new Set(ownedPackCodes.map((c) => c.trim().toUpperCase()));
     const isOwned = ownedSet.has(matchedPack.code.toUpperCase());
     return {
       installed: isOwned,
       disabledOnly: false,
-      matchedBy: isOwned ? `${matchedPack.name} (${matchedPack.code})` : `${matchedPack.name} (${matchedPack.code})`,
+      matchedBy: `${matchedPack.name} (${matchedPack.code})`,
       kind: 'pack',
       packCode: matchedPack.code,
     };
@@ -1236,22 +1380,26 @@ export function checkRequirementInstalled(
     }
   }
 
-  const reqTokens = extractRequirementTokens(req.name);
+  const reqTokens = extractRequirementTokens(effectiveName);
   if (reqTokens.length === 0) {
     return { installed: false, disabledOnly: false, matchedBy: null };
   }
-  const reqNorm = normalizeFileMatchText(req.name);
+  const reqNorm = normalizeFileMatchText(effectiveName);
   const minMatches = reqTokens.length === 1 ? 1 : Math.max(2, Math.ceil(reqTokens.length * 0.6));
 
   const matchesText = (candidateText: string): boolean => {
     const candNorm = normalizeFileMatchText(candidateText);
     if (reqNorm.length >= 4 && candNorm.includes(reqNorm)) return true;
-    const candTokens = new Set(extractRequirementTokens(candidateText));
+    const candTokens = Array.from(new Set(extractRequirementTokens(candidateText)));
+    const candTokenSet = new Set(candTokens);
     let hits = 0;
     for (const t of reqTokens) {
       if (
-        candTokens.has(t) ||
-        Array.from(candTokens).some((ct) => t.length >= 4 && (ct.startsWith(t) || t.startsWith(ct)))
+        candTokenSet.has(t) ||
+        candTokens.some(
+          (ct) =>
+            (t.length >= 4 && (ct.startsWith(t) || t.startsWith(ct))) || isWithinOneEdit(t, ct)
+        )
       ) {
         hits += 1;
       }

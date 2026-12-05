@@ -1,17 +1,26 @@
 import React, { useMemo, useState } from 'react';
-import { FolderInput, X, AlertTriangle, Folder, FileCode2, PowerOff } from 'lucide-react';
-import type { ModFileRecord } from '../../shared/types';
-import { computeSubfolderDepth, toPosixRelPath } from '../../shared/normalize';
+import { FolderInput, X, AlertTriangle, Folder, FileCode2, PowerOff, FolderTree } from 'lucide-react';
+import type { ModFileRecord, MoveFilesOptions } from '../../shared/types';
+import {
+  computeCommonFolderRelPath,
+  computeSubfolderDepth,
+  toPosixRelPath,
+} from '../../shared/normalize';
 
 interface MoveFilesModalProps {
   files: ModFileRecord[];
   existingFolders: string[];
   maxScriptDepth: number;
   maxPackageDepth: number;
+  modalTitle?: string;
+  initialTargetFolder?: string;
+  initialPreserveSubfolders?: boolean;
+  sourceBaseFolderRelPath?: string;
+  trackedModId?: number | null;
   onMove: (
     fileIds: number[],
     targetFolderRelPath: string,
-    cleanEmptySourceFolders: boolean
+    options: MoveFilesOptions
   ) => Promise<void>;
   onClose: () => void;
 }
@@ -21,23 +30,82 @@ export const MoveFilesModal: React.FC<MoveFilesModalProps> = ({
   existingFolders,
   maxScriptDepth,
   maxPackageDepth,
+  modalTitle,
+  initialTargetFolder,
+  initialPreserveSubfolders,
+  sourceBaseFolderRelPath,
+  trackedModId,
   onMove,
   onClose,
 }) => {
-  const [targetFolder, setTargetFolder] = useState<string>('');
+  const commonBase = useMemo(
+    () =>
+      toPosixRelPath(
+        sourceBaseFolderRelPath ?? computeCommonFolderRelPath(files.map((f) => f.folderRelPath))
+      ),
+    [files, sourceBaseFolderRelPath]
+  );
+  const hasNestedSubfolders = useMemo(
+    () => files.some((f) => toPosixRelPath(f.folderRelPath).toLowerCase() !== commonBase.toLowerCase()),
+    [files, commonBase]
+  );
+
+  const [targetFolder, setTargetFolder] = useState<string>(initialTargetFolder ?? '');
+  const [preserveSubfolders, setPreserveSubfolders] = useState<boolean>(
+    initialPreserveSubfolders ?? hasNestedSubfolders
+  );
   const [cleanEmpty, setCleanEmpty] = useState(true);
   const [moving, setMoving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const cleanTarget = useMemo(() => toPosixRelPath(targetFolder.trim()), [targetFolder]);
+
+  const plannedPreview = useMemo(() => {
+    const baseLower = commonBase.toLowerCase();
+    return files.map((f) => {
+      let relUnderBase = f.fileName;
+      if (preserveSubfolders) {
+        if (baseLower && toPosixRelPath(f.relPath).toLowerCase().startsWith(`${baseLower}/`)) {
+          relUnderBase = toPosixRelPath(f.relPath).slice(commonBase.length + 1);
+        } else if (!baseLower) {
+          relUnderBase = toPosixRelPath(f.relPath);
+        }
+      }
+      const destRelPath = toPosixRelPath(
+        cleanTarget ? `${cleanTarget}/${relUnderBase}` : relUnderBase
+      );
+      return {
+        file: f,
+        destRelPath,
+        destDepth: computeSubfolderDepth(destRelPath),
+      };
+    });
+  }, [files, cleanTarget, preserveSubfolders, commonBase]);
+
+  const maxDestScriptDepth = useMemo(() => {
+    let maxD = 0;
+    for (const p of plannedPreview) {
+      if (p.file.fileType === 'ts4script' && p.destDepth > maxD) maxD = p.destDepth;
+    }
+    return maxD;
+  }, [plannedPreview]);
+
+  const maxDestPackageDepth = useMemo(() => {
+    let maxD = 0;
+    for (const p of plannedPreview) {
+      if (p.file.fileType === 'package' && p.destDepth > maxD) maxD = p.destDepth;
+    }
+    return maxD;
+  }, [plannedPreview]);
+
   const targetDepth = cleanTarget ? cleanTarget.split('/').filter(Boolean).length : 0;
 
   const scriptFiles = useMemo(() => files.filter((f) => f.fileType === 'ts4script'), [files]);
   const disabledCount = useMemo(() => files.filter((f) => f.isDisabled).length, [files]);
 
-  const scriptDepthRisk = scriptFiles.length > 0 && targetDepth > maxScriptDepth;
+  const scriptDepthRisk = scriptFiles.length > 0 && maxDestScriptDepth > maxScriptDepth;
   const packageDepthRisk =
-    files.some((f) => f.fileType === 'package') && targetDepth > maxPackageDepth;
+    files.some((f) => f.fileType === 'package') && maxDestPackageDepth > maxPackageDepth;
 
   const sortedFolders = useMemo(
     () => [...existingFolders].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' })),
@@ -52,7 +120,12 @@ export const MoveFilesModal: React.FC<MoveFilesModalProps> = ({
       await onMove(
         files.map((f) => f.id),
         cleanTarget,
-        cleanEmpty
+        {
+          cleanEmptySourceFolders: cleanEmpty,
+          preserveSubfolders,
+          sourceBaseFolderRelPath: preserveSubfolders ? commonBase : undefined,
+          trackedModId: trackedModId ?? null,
+        }
       );
       onClose();
     } catch (err) {
@@ -69,7 +142,8 @@ export const MoveFilesModal: React.FC<MoveFilesModalProps> = ({
           <div className="flex items-center gap-2">
             <FolderInput className="w-4 h-4 text-sky-400" />
             <h2 className="text-sm font-semibold text-slate-100">
-              Move {files.length.toLocaleString()} File{files.length === 1 ? '' : 's'} Inside Mods/
+              {modalTitle ||
+                `Move ${files.length.toLocaleString()} File${files.length === 1 ? '' : 's'} Inside Mods/`}
             </h2>
           </div>
           <button
@@ -102,9 +176,12 @@ export const MoveFilesModal: React.FC<MoveFilesModalProps> = ({
               </div>
             </div>
             <div className="max-h-28 overflow-y-auto space-y-0.5 font-mono text-[11px] text-slate-300">
-              {files.slice(0, 20).map((f) => (
-                <div key={f.id} className="truncate" title={f.relPath}>
-                  {f.relPath}
+              {plannedPreview.slice(0, 20).map(({ file: f, destRelPath }) => (
+                <div key={f.id} className="truncate" title={`${f.relPath} → ${destRelPath}`}>
+                  <span className="text-slate-400">{f.relPath}</span>
+                  {destRelPath.toLowerCase() !== f.relPath.toLowerCase() && (
+                    <span className="text-sky-300"> → {destRelPath}</span>
+                  )}
                 </div>
               ))}
               {files.length > 20 && (
@@ -174,32 +251,55 @@ export const MoveFilesModal: React.FC<MoveFilesModalProps> = ({
               <div className="space-y-0.5">
                 {scriptDepthRisk && (
                   <p>
-                    <strong>Script Mod Depth Warning:</strong> You are moving{' '}
-                    {scriptFiles.length} <code>.ts4script</code> file
-                    {scriptFiles.length === 1 ? '' : 's'} to depth {targetDepth}. The Sims 4 only
-                    loads script mods up to <strong>depth {maxScriptDepth}</strong> (1 subfolder
-                    deep)!
+                    <strong>Script Mod Depth Warning:</strong> Moving {scriptFiles.length}{' '}
+                    <code>.ts4script</code> file{scriptFiles.length === 1 ? '' : 's'} would reach
+                    depth {maxDestScriptDepth}. The Sims 4 only loads script mods up to{' '}
+                    <strong>depth {maxScriptDepth}</strong> (1 subfolder deep)!
                   </p>
                 )}
                 {packageDepthRisk && (
                   <p>
-                    <strong>Package Depth Warning:</strong> Depth {targetDepth} exceeds your{' '}
-                    <code>Resource.cfg</code> package limit ({maxPackageDepth}).
+                    <strong>Package Depth Warning:</strong> Resulting depth {maxDestPackageDepth}{' '}
+                    exceeds your <code>Resource.cfg</code> package limit ({maxPackageDepth}).
                   </p>
                 )}
               </div>
             </div>
           )}
 
-          <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer select-none">
-            <input
-              type="checkbox"
-              checked={cleanEmpty}
-              onChange={(e) => setCleanEmpty(e.target.checked)}
-              className="accent-sky-400"
-            />
-            <span>Automatically remove now-empty source folders</span>
-          </label>
+          <div className="space-y-2">
+            {(hasNestedSubfolders || Boolean(initialPreserveSubfolders)) && (
+              <label className="flex items-start gap-2 text-xs text-slate-200 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={preserveSubfolders}
+                  onChange={(e) => setPreserveSubfolders(e.target.checked)}
+                  className="accent-sky-400 mt-0.5"
+                />
+                <span>
+                  <span className="inline-flex items-center gap-1 font-medium text-sky-200">
+                    <FolderTree className="w-3.5 h-3.5" />
+                    Preserve nested subfolder structure
+                  </span>
+                  <span className="block text-[11px] text-slate-400">
+                    Keeps nested subfolders under{' '}
+                    <code>Mods/{commonBase || '(root)'}</code> intact instead of flattening all
+                    files into one folder.
+                  </span>
+                </span>
+              </label>
+            )}
+
+            <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={cleanEmpty}
+                onChange={(e) => setCleanEmpty(e.target.checked)}
+                className="accent-sky-400"
+              />
+              <span>Automatically remove now-empty source folders</span>
+            </label>
+          </div>
 
           {error && (
             <div className="px-3 py-2 rounded-lg bg-rose-950/60 border border-rose-500/40 text-xs text-rose-200">

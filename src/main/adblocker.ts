@@ -60,6 +60,8 @@ const TRUSTED_MOD_AND_MIRROR_DOMAINS = [
   'sendspace.com',
   'files.fm',
   'thesimsresource.com',
+  'simsresource.com',
+  'tsrdownloads.com',
   'modthesims.info',
   'syboulette.fr',
   'tumblr.com',

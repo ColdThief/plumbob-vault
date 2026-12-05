@@ -22,8 +22,10 @@ import type {
   BrowserNoticeEvent,
   BrowserPageMetadata,
   CurseForgeMatchCandidate,
+  DownloadCacheReport,
   DownloadEvent,
   ModCategory,
+  MoveFilesOptions,
   ScanProgressEvent,
   TrackModInput,
   TrackedModRecord,
@@ -203,6 +205,70 @@ function sendAdBlockerStatus(status: AdBlockerStatus, immediate = false): void {
   }
 }
 
+function buildReadableDownloadSubdir(safeName: string, id: string): string {
+  const dateStamp = new Date().toISOString().slice(0, 10);
+  const shortId = id.replace(/-/g, '').slice(0, 8);
+  const stem = safeName
+    .replace(/\.(zip|rar|7z|package|ts4script)(OFF)?$/i, '')
+    .replace(/[^a-zA-Z0-9._-]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 48);
+  return stem ? `${dateStamp}_${shortId}_${stem}` : `${dateStamp}_${shortId}`;
+}
+
+function inspectDownloadCacheDir(downloadsRoot: string): DownloadCacheReport {
+  if (!fs.existsSync(downloadsRoot)) {
+    return { downloadsDir: downloadsRoot, folderCount: 0, fileCount: 0, totalBytes: 0 };
+  }
+  let folderCount = 0;
+  let fileCount = 0;
+  let totalBytes = 0;
+
+  const walkSize = (dir: string) => {
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walkSize(full);
+      } else if (entry.isFile()) {
+        fileCount += 1;
+        try {
+          totalBytes += fs.statSync(full).size;
+        } catch {
+          // ignore
+        }
+      }
+    }
+  };
+
+  let topEntries: fs.Dirent[];
+  try {
+    topEntries = fs.readdirSync(downloadsRoot, { withFileTypes: true });
+  } catch {
+    return { downloadsDir: downloadsRoot, folderCount: 0, fileCount: 0, totalBytes: 0 };
+  }
+  for (const entry of topEntries) {
+    const full = path.join(downloadsRoot, entry.name);
+    if (entry.isDirectory()) {
+      folderCount += 1;
+      walkSize(full);
+    } else if (entry.isFile()) {
+      fileCount += 1;
+      try {
+        totalBytes += fs.statSync(full).size;
+      } catch {
+        // ignore
+      }
+    }
+  }
+  return { downloadsDir: downloadsRoot, folderCount, fileCount, totalBytes };
+}
+
 function setupBrowserSession(): void {
   const modSession = session.fromPartition(BROWSER_PARTITION);
   const downloadsRoot = path.join(app.getPath('userData'), 'intercepted-downloads');
@@ -212,9 +278,9 @@ function setupBrowserSession(): void {
     const rawName = item.getFilename() || `download-${Date.now()}.zip`;
     const safeName = rawName.replace(/[<>:"/\\|?*]+/g, '_');
     const id = crypto.randomUUID();
-    // Isolate each download inside its own UUID subfolder so the file itself keeps
-    // its exact original filename (no timestamp numbers prepended to filenames/folders).
-    const itemDir = path.join(downloadsRoot, id);
+    // Isolate each download in a readable, date-sorted subfolder so the file keeps its exact
+    // original filename while staying easy to recognize in Explorer.
+    const itemDir = path.join(downloadsRoot, buildReadableDownloadSubdir(safeName, id));
     fs.mkdirSync(itemDir, { recursive: true });
     const savePath = path.join(itemDir, safeName);
     const sourcePageUrl = normalizeModSourceUrl(wc.getURL());
@@ -990,6 +1056,34 @@ function registerIpcHandlers(): void {
     }
   );
 
+  ipcMain.handle('downloads:inspect-cache', () => {
+    const downloadsRoot = path.join(app.getPath('userData'), 'intercepted-downloads');
+    return inspectDownloadCacheDir(downloadsRoot);
+  });
+
+  ipcMain.handle('downloads:clear-cache', async () => {
+    const downloadsRoot = path.join(app.getPath('userData'), 'intercepted-downloads');
+    const before = inspectDownloadCacheDir(downloadsRoot);
+    let removedFolders = 0;
+    if (fs.existsSync(downloadsRoot)) {
+      for (const entry of fs.readdirSync(downloadsRoot, { withFileTypes: true })) {
+        const target = path.join(downloadsRoot, entry.name);
+        try {
+          await shell.trashItem(target);
+          removedFolders += 1;
+        } catch {
+          // ignore locked entry
+        }
+      }
+    }
+    const report = inspectDownloadCacheDir(downloadsRoot);
+    return {
+      removedFolders,
+      freedBytes: Math.max(0, before.totalBytes - report.totalBytes),
+      report,
+    };
+  });
+
   ipcMain.handle('health:list-dismissed-conflicts', () => db.listDismissedConflicts());
 
   ipcMain.handle('health:dismiss-conflict', (_e, resourceKey: string, note?: string) =>
@@ -1005,13 +1099,13 @@ function registerIpcHandlers(): void {
   // -------------------- Phase 6: File Mover, Profiles & 50/50 Troubleshooter --------------------
   ipcMain.handle(
     'mods:move-to-folder',
-    (_e, fileIds: number[], targetFolderRelPath: string, cleanEmptySourceFolders = true) =>
+    (_e, fileIds: number[], targetFolderRelPath: string, options: boolean | MoveFilesOptions = true) =>
       moveFilesToFolderOnDisk(
         db,
         requireModsDir(),
         fileIds,
         targetFolderRelPath,
-        cleanEmptySourceFolders
+        options
       )
   );
 

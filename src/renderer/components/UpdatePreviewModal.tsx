@@ -411,6 +411,7 @@ export const UpdatePreviewModal: React.FC<UpdatePreviewModalProps> = ({
   const [showFolderFiles, setShowFolderFiles] = useState(false);
   const [folderFilesSearch, setFolderFilesSearch] = useState('');
   const [extraRemoveSet, setExtraRemoveSet] = useState<Set<string>>(() => new Set());
+  const [flattenDeepScripts, setFlattenDeepScripts] = useState(false);
   const [applying, setApplying] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -533,14 +534,24 @@ export const UpdatePreviewModal: React.FC<UpdatePreviewModalProps> = ({
     }
   };
 
+  const flattenScriptBaseDir = useMemo(
+    () =>
+      toPosixRelPath(targetRelDir)
+        .split('/')
+        .filter(Boolean)
+        .slice(0, 1)
+        .join('/'),
+    [targetRelDir]
+  );
+
   const effectiveItems = useMemo(() => {
     const cleanTargetDir = toPosixRelPath(targetRelDir);
     const cleanPreviewDir = toPosixRelPath(preview.targetRelDir);
     const dirChanged = cleanTargetDir !== cleanPreviewDir;
 
-    return preview.items.map((item) => {
-      const isExcluded = excludedIds.has(item.id);
-
+    // First pass: resolve base active paths after any target-folder change
+    const baseActiveByItemId = new Map<string, string>();
+    for (const item of preview.items) {
       let activeRelPath = item.targetActiveRelPath;
       if (item.action !== 'remove' && dirChanged) {
         const suffix =
@@ -550,6 +561,51 @@ export const UpdatePreviewModal: React.FC<UpdatePreviewModalProps> = ({
             : activeRelPath.split('/').pop() ?? activeRelPath;
         activeRelPath = toPosixRelPath(cleanTargetDir ? `${cleanTargetDir}/${suffix}` : suffix);
       }
+      baseActiveByItemId.set(item.id, activeRelPath);
+    }
+
+    // Optional 1-click Flatten Deep Scripts (relocates depth>1 .ts4script + paired .package in same subfolder)
+    if (flattenDeepScripts) {
+      const deepScriptSubdirs = new Set<string>();
+      for (const item of preview.items) {
+        if (item.action === 'remove' || excludedIds.has(item.id)) continue;
+        const activeRel = baseActiveByItemId.get(item.id) ?? item.targetActiveRelPath;
+        if (item.fileType === 'ts4script' && computeSubfolderDepth(activeRel) > 1) {
+          const idx = activeRel.lastIndexOf('/');
+          if (idx > 0) deepScriptSubdirs.add(activeRel.slice(0, idx).toLowerCase());
+        }
+      }
+      if (deepScriptSubdirs.size > 0) {
+        const occupied = new Set(
+          Array.from(baseActiveByItemId.values()).map((p) => p.toLowerCase())
+        );
+        for (const item of preview.items) {
+          if (item.action === 'remove' || excludedIds.has(item.id)) continue;
+          const activeRel = baseActiveByItemId.get(item.id) ?? item.targetActiveRelPath;
+          const idx = activeRel.lastIndexOf('/');
+          if (idx <= 0) continue;
+          const sub = activeRel.slice(0, idx).toLowerCase();
+          if (!deepScriptSubdirs.has(sub)) continue;
+          const fileBase = activeRel.slice(idx + 1);
+          const flatRel = toPosixRelPath(
+            flattenScriptBaseDir ? `${flattenScriptBaseDir}/${fileBase}` : fileBase
+          );
+          if (
+            flatRel.toLowerCase() !== activeRel.toLowerCase() &&
+            !occupied.has(flatRel.toLowerCase())
+          ) {
+            occupied.delete(activeRel.toLowerCase());
+            occupied.add(flatRel.toLowerCase());
+            baseActiveByItemId.set(item.id, flatRel);
+          }
+        }
+      }
+    }
+
+    return preview.items.map((item) => {
+      const isExcluded = excludedIds.has(item.id);
+      const activeRelPath = baseActiveByItemId.get(item.id) ?? item.targetActiveRelPath;
+      const pathChanged = activeRelPath.toLowerCase() !== item.targetActiveRelPath.toLowerCase();
 
       // Live detection of existing untracked (or sibling) files on disk at the target path
       const existingOnDisk =
@@ -599,7 +655,7 @@ export const UpdatePreviewModal: React.FC<UpdatePreviewModalProps> = ({
       const depthWarning =
         effectiveAction === 'remove'
           ? false
-          : dirChanged
+          : dirChanged || pathChanged
             ? item.fileType === 'ts4script'
               ? depth > 1
               : depth > 5
@@ -622,6 +678,8 @@ export const UpdatePreviewModal: React.FC<UpdatePreviewModalProps> = ({
     preview.targetRelDir,
     preview.trackedModId,
     targetRelDir,
+    flattenDeepScripts,
+    flattenScriptBaseDir,
     disabledOverrides,
     excludedIds,
     installedByActiveRelPath,
@@ -790,6 +848,19 @@ export const UpdatePreviewModal: React.FC<UpdatePreviewModalProps> = ({
     [effectiveItems]
   );
 
+  const hasDeepScriptWarning = useMemo(
+    () =>
+      effectiveItems.some(
+        (i) => !i.isExcluded && i.action !== 'remove' && i.fileType === 'ts4script' && i.depth > 1
+      ),
+    [effectiveItems]
+  );
+
+  const nonDepthWarnings = useMemo(
+    () => preview.warnings.filter((w) => !w.includes('max subfolder depth')),
+    [preview.warnings]
+  );
+
   const counts = useMemo(() => {
     let keptDisabled = 0;
     let replaced = 0;
@@ -898,6 +969,7 @@ export const UpdatePreviewModal: React.FC<UpdatePreviewModalProps> = ({
         disabledOverrides,
         excludedIds: Array.from(excludedIds),
         extraRemoveRelPaths: validExtraRemovals,
+        flattenDeepScripts,
       });
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -1093,26 +1165,54 @@ export const UpdatePreviewModal: React.FC<UpdatePreviewModalProps> = ({
             </div>
           )}
 
-          {(preview.warnings.length > 0 || liveDepthWarnings > 0) && (
-            <div className="rounded-lg border border-amber-500/40 bg-amber-950/40 p-3 space-y-1">
-              {preview.warnings
-                .filter((w) => !w.includes('max subfolder depth'))
-                .map((w, i) => (
-                  <div key={i} className="text-xs text-amber-200 flex items-start gap-2">
-                    <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
-                    <span>{w}</span>
-                  </div>
-                ))}
-              {liveDepthWarnings > 0 && (
-                <div className="text-xs text-amber-200 flex items-start gap-2">
+          {(nonDepthWarnings.length > 0 || liveDepthWarnings > 0) && (
+            <div className="rounded-lg border border-amber-500/40 bg-amber-950/40 p-3 space-y-1.5">
+              {nonDepthWarnings.map((w, i) => (
+                <div key={i} className="text-xs text-amber-200 flex items-start gap-2">
                   <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
-                  <span>
-                    {liveDepthWarnings} file(s) would exceed Sims 4&apos;s max subfolder depth (
-                    <code>.ts4script</code> max 1 subfolder deep). Choose a shallower folder before
-                    applying.
-                  </span>
+                  <span>{w}</span>
+                </div>
+              ))}
+              {liveDepthWarnings > 0 && (
+                <div className="text-xs text-amber-200 flex items-center justify-between gap-3 flex-wrap">
+                  <div className="flex items-start gap-2 min-w-0 flex-1">
+                    <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                    <span>
+                      {liveDepthWarnings} file(s) would exceed Sims 4&apos;s max subfolder depth (
+                      <code>.ts4script</code> max 1 subfolder deep). Choose a shallower folder or
+                      flatten deep scripts before applying.
+                    </span>
+                  </div>
+                  {hasDeepScriptWarning && !flattenDeepScripts && (
+                    <button
+                      type="button"
+                      onClick={() => setFlattenDeepScripts(true)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1 rounded-md bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-[11px] cursor-pointer shrink-0"
+                      title={`Move deep .ts4script files (and paired .package files in the same subfolder) up into Mods/${flattenScriptBaseDir || '(root)'}`}
+                    >
+                      <FolderTree className="w-3.5 h-3.5" />
+                      1-Click Fix: Flatten to Mods/{flattenScriptBaseDir || '(root)'}
+                    </button>
+                  )}
                 </div>
               )}
+            </div>
+          )}
+
+          {flattenDeepScripts && (
+            <div className="rounded-lg border border-emerald-500/35 bg-emerald-950/30 px-3 py-2 text-xs text-emerald-200 flex items-center justify-between gap-2 flex-wrap">
+              <span className="flex items-center gap-1.5">
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                Deep <code>.ts4script</code> files (and paired packages) will be flattened to{' '}
+                <code>Mods/{flattenScriptBaseDir || '(root)'}/</code> (depth 1).
+              </span>
+              <button
+                type="button"
+                onClick={() => setFlattenDeepScripts(false)}
+                className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-[11px] cursor-pointer"
+              >
+                Undo Flatten
+              </button>
             </div>
           )}
 

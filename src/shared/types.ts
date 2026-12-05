@@ -6,6 +6,7 @@ export type SourceSite =
   | 'modthesims'
   | 'simfileshare'
   | 'mediafire'
+  | 'tsr'
   | 'generic';
 
 export type ModFileType = 'package' | 'ts4script';
@@ -79,6 +80,10 @@ export interface TrackedModRecord {
   disabledFilesCount: number;
   /** Newest on-disk file modification timestamp (ms since epoch) across owned files */
   localMtimeMs?: number | null;
+  /** Last archive path installed/applied for this tracked mod (for 1-click Reinstall) */
+  lastArchivePath?: string | null;
+  /** True when lastArchivePath still exists on disk */
+  lastArchiveExists?: boolean;
 }
 
 export interface FolderNode {
@@ -172,6 +177,8 @@ export interface ApplyUpdateInput {
   excludedIds?: string[];
   /** Optional extra existing files in the target folder explicitly marked for rollback-safe removal */
   extraRemoveRelPaths?: string[];
+  /** Flatten depth-exceeding .ts4script files (and paired .package files in the same subfolder) up to targetRelDir */
+  flattenDeepScripts?: boolean;
 }
 
 export interface UpdateHistoryRecord {
@@ -291,12 +298,26 @@ export interface FinishTroubleshootResult {
   skippedErrors: string[];
 }
 
+export interface MoveFilesOptions {
+  cleanEmptySourceFolders?: boolean;
+  preserveSubfolders?: boolean;
+  sourceBaseFolderRelPath?: string;
+  trackedModId?: number | null;
+}
+
 export interface MoveFilesResult {
   movedCount: number;
   destinationFolder: string;
   depthWarnings: string[];
   cleanedEmptyFolders: string[];
   updatedTrackedMods: number;
+}
+
+export interface DownloadCacheReport {
+  downloadsDir: string;
+  folderCount: number;
+  fileCount: number;
+  totalBytes: number;
 }
 
 export interface HealthReport {
@@ -715,6 +736,12 @@ export interface ElectronAPI {
     freedBytes: number;
     report: GameCacheReport;
   }>;
+  inspectDownloadCache: () => Promise<DownloadCacheReport>;
+  clearDownloadCache: () => Promise<{
+    removedFolders: number;
+    freedBytes: number;
+    report: DownloadCacheReport;
+  }>;
   listDismissedConflicts: () => Promise<DismissedConflictRecord[]>;
   dismissConflict: (resourceKey: string, note?: string) => Promise<DismissedConflictRecord>;
   restoreDismissedConflict: (resourceKey: string) => Promise<void>;
@@ -724,7 +751,7 @@ export interface ElectronAPI {
   moveFilesToFolder: (
     fileIds: number[],
     targetFolderRelPath: string,
-    cleanEmptySourceFolders?: boolean
+    options?: boolean | MoveFilesOptions
   ) => Promise<MoveFilesResult>;
   listProfiles: () => Promise<ModProfileRecord[]>;
   saveProfileFromCurrent: (input: {

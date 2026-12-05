@@ -8,6 +8,43 @@ Versioning convention:
 
 ---
 
+## [0.7.9] - 2026-12-04
+
+### Added
+- **First-Class The Sims Resource (`thesimsresource.com`) Support:**
+  - Added dedicated **The Sims Resource** site detection, badge, dropdown option, and **Tracked Updates** filter pill (automatically upgrading existing links).
+  - Extracts the real creator name (instead of `"The Sims Resource"`), clean item title, `Published` / `Updated` dates, and required packs/meshes, while skipping temporary download countdown pages when stepping Back in the In-App Browser.
+- **Relocate Mod Folder (Preserve Nested Subfolders):**
+  - Added a **Preserve nested subfolder structure** mode in **Move Files** (enabled automatically when moving multi-subfolder mods or folders) and a 1-click **Move Folder** button on **Tracked Updates** cards so you can shift an entire nested mod tree to a new location without flattening subfolders or losing `*OFF` disabled states.
+- **1-Click "Reinstall" from Last Archive & Cleanable In-App Download Cache:**
+  - Remembers each tracked mod's last installed archive so a 1-click **Reinstall** button re-opens **Update Preview** directly from disk (letting you adjust target folder, flattening, or optional variants without re-downloading).
+  - New In-App Browser downloads now save in readable date-and-name subfolders instead of opaque IDs, and **Health & Tools** now includes a **Cached In-App Downloads** card showing cache size with 1-click Recycle-Bin cleanup.
+- **1-Click Depth Fix Inside Update Preview:**
+  - Added a **1-Click Fix: Flatten to `Mods/<folder>`** button right inside **Update Preview**'s depth-warning banner (with reversible **Undo Flatten**) to move deeply nested `.ts4script` add-ons and their paired `.package` files up to depth 1 before applying.
+- **Instant Depth Warnings in Health & Tools:**
+  - **Health & Tools** now shows live **Script & Package Subfolder Depth Guard** warnings and their **1-Click Fix** button immediately upon opening — no need to wait for a full duplicate/conflict Health Scan first.
+- **Generic Static Creator Page Multi-File & Update Detection:**
+  - Custom creator pages that host multiple downloads behind image or icon links (`<a href="...zip">` / `.package`) now surface clickable **Target Download Filename Pattern** chips and fall back to the page's HTTP `Last-Modified` date when no visible date tag is present, so you can link the content pack page itself instead of direct file URLs.
+
+### Fixed
+- **Smarter `.ts4script` Shared Helper Classification:**
+  - Automatically classifies identical shared creator utility modules and harmless public-release shims bundled across unrelated script mods as **Shared Helper (Harmless)** while continuing to flag real mutually exclusive script variants and duplicate script copies.
+- **Colon-Prefixed Sub-Mod Requirements & Typo Tolerance:**
+  - Strips sub-mod labels (e.g. `Sub-Mod Add-On: Required Mod`) and trailing punctuation when checking page requirements, deduplicates repeated dependencies cleanly, and tolerates minor 1-letter typos on longer mod names.
+- **Multi-File Pattern Matching & Winner-Based Assignment:**
+  - Tightened **Target Download Filename Pattern** matching so shorter base patterns never greedily claim sibling variants (such as `_Group_` or `_Special_` files) and switched **Assign / Fix Match** to winner-takes-all resolution so sibling mods never steal the currently-edited mod's own file.
+- **LoversLab Slash-Date Versions, Plain-Text Dates & Related-File Isolation:**
+  - Preserves slash-delimited and 2-digit-year date versions (such as `8/2/26`) in LoversLab headings and compares them chronologically against on-disk dates.
+  - Parses plain-text `Updated` / `Published` / `Submitted` dates from the LoversLab sidebar for version-less mods, excludes `"Other files from author"` carousels and comments from file detection, and guards single-file direct-download redirects cleanly.
+- **`wicked.cc` Instruction-Bullet Filtering:**
+  - Stopped `wicked.cc` and page scanners from picking up install-instruction bullets (such as `unzip mod.package`) as extra download files alongside real download cards.
+- **Empty Warning Banner in Update Preview:**
+  - Fixed an empty amber banner remaining visible in **Update Preview** after resolving a subfolder depth warning by changing the target folder.
+- **Release Packaging Notice:**
+  - Silenced a harmless implicit-publish deprecation notice during automated Windows release builds.
+
+---
+
 ## [0.7.8] - 2026-12-04
 
 ### Fixed

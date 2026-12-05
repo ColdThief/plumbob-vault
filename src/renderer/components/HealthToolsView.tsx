@@ -19,18 +19,27 @@ import {
   Eye,
 } from 'lucide-react';
 import type {
+  DepthIssue,
   DismissedConflictRecord,
+  DownloadCacheReport,
   GameCacheReport,
   HealthReport,
+  ModFileRecord,
   ScanProgressEvent,
 } from '../../shared/types';
+import { toPosixRelPath } from '../../shared/normalize';
 
 interface HealthToolsViewProps {
   report: HealthReport | null;
+  files: ModFileRecord[];
+  maxScriptDepth: number;
+  maxPackageDepth: number;
   cacheReport: GameCacheReport | null;
+  downloadCacheReport: DownloadCacheReport | null;
   dismissedConflicts: DismissedConflictRecord[];
   scanning: boolean;
   cleaningCache: boolean;
+  cleaningDownloadCache: boolean;
   scanProgress: ScanProgressEvent | null;
   onRunScan: () => void;
   onFixDepth: (fileId: number) => void;
@@ -42,6 +51,8 @@ interface HealthToolsViewProps {
   onCleanEmptyFolders: () => void;
   onRefreshCache: () => void;
   onCleanCache: (includeExceptionLogs: boolean) => void;
+  onRefreshDownloadCache: () => void;
+  onCleanDownloadCache: () => void;
 }
 
 function formatBytes(bytes: number): string {
@@ -53,10 +64,15 @@ function formatBytes(bytes: number): string {
 
 export const HealthToolsView: React.FC<HealthToolsViewProps> = ({
   report,
+  files,
+  maxScriptDepth,
+  maxPackageDepth,
   cacheReport,
+  downloadCacheReport,
   dismissedConflicts,
   scanning,
   cleaningCache,
+  cleaningDownloadCache,
   scanProgress,
   onRunScan,
   onFixDepth,
@@ -68,8 +84,51 @@ export const HealthToolsView: React.FC<HealthToolsViewProps> = ({
   onCleanEmptyFolders,
   onRefreshCache,
   onCleanCache,
+  onRefreshDownloadCache,
+  onCleanDownloadCache,
 }) => {
   const [includeExceptionLogs, setIncludeExceptionLogs] = useState(false);
+
+  // Instant depth warnings derived directly from the current Mods/ scan — available immediately
+  // without waiting for a full duplicate/conflict Health Scan!
+  const liveDepthIssues = useMemo<DepthIssue[]>(() => {
+    if (report) return report.depthIssues;
+    const issues: DepthIssue[] = [];
+    for (const f of files) {
+      if (!f.depthExceeded) continue;
+      const maxAllowed = f.fileType === 'ts4script' ? maxScriptDepth : maxPackageDepth;
+      const parts = toPosixRelPath(f.relPath).split('/').filter(Boolean);
+      const topFolder = parts.length > 1 ? parts[0] : '';
+      const suggestedDir =
+        f.fileType === 'ts4script'
+          ? topFolder || f.fileName.replace(/\.ts4script(OFF)?$/i, '')
+          : parts.slice(0, maxAllowed).join('/');
+      const suggestedRelPath = suggestedDir ? `${suggestedDir}/${f.fileName}` : f.fileName;
+      const pairedRelPaths =
+        f.fileType === 'ts4script'
+          ? files
+              .filter(
+                (other) =>
+                  other.id !== f.id &&
+                  other.fileType === 'package' &&
+                  other.folderRelPath.toLowerCase() === f.folderRelPath.toLowerCase()
+              )
+              .map((o) => o.relPath)
+          : [];
+      issues.push({
+        fileId: f.id,
+        relPath: f.relPath,
+        fileName: f.fileName,
+        fileType: f.fileType,
+        isDisabled: f.isDisabled,
+        currentDepth: f.depth,
+        maxAllowedDepth: maxAllowed,
+        suggestedRelPath,
+        pairedRelPaths,
+      });
+    }
+    return issues;
+  }, [report, files, maxScriptDepth, maxPackageDepth]);
   const [conflictKindFilter, setConflictKindFilter] = useState<
     'override' | 'identical_shared' | 'dismissed' | 'all'
   >('override');
@@ -307,6 +366,115 @@ export const HealthToolsView: React.FC<HealthToolsViewProps> = ({
             </div>
           )}
         </section>
+
+        {/* Cached In-App Browser Downloads Cleaner */}
+        <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 flex items-center justify-between gap-3 flex-wrap">
+          <div className="min-w-0">
+            <h2 className="text-sm font-semibold text-slate-100 flex items-center gap-2">
+              <HardDrive className="w-4 h-4 text-sky-400" />
+              Cached In-App Downloads
+            </h2>
+            <p className="text-[11px] text-slate-400 mt-0.5">
+              Archives downloaded through the In-App Browser are cached so 1-click{' '}
+              <strong>Reinstall</strong> works without re-downloading. Clear anytime to reclaim disk
+              space (moves to Recycle Bin).
+            </p>
+            {downloadCacheReport && (
+              <p className="text-[11px] text-slate-300 mt-1">
+                {downloadCacheReport.fileCount === 0 ? (
+                  <span className="text-slate-500">Download cache is empty (0 B).</span>
+                ) : (
+                  <>
+                    <strong>{downloadCacheReport.folderCount}</strong> cached download
+                    {downloadCacheReport.folderCount === 1 ? '' : 's'} (
+                    <strong className="text-sky-300">
+                      {formatBytes(downloadCacheReport.totalBytes)}
+                    </strong>
+                    )
+                  </>
+                )}
+              </p>
+            )}
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={onRefreshDownloadCache}
+              className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 cursor-pointer"
+              title="Refresh download cache size"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              disabled={
+                cleaningDownloadCache ||
+                !downloadCacheReport ||
+                downloadCacheReport.fileCount === 0
+              }
+              onClick={onCleanDownloadCache}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 disabled:opacity-40 border border-sky-500/40 text-sky-200 font-semibold text-xs cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              {cleaningDownloadCache
+                ? 'Clearing...'
+                : downloadCacheReport && downloadCacheReport.fileCount > 0
+                  ? `Clear Downloads (${formatBytes(downloadCacheReport.totalBytes)})`
+                  : 'Cache Empty'}
+            </button>
+          </div>
+        </section>
+
+        {/* Instant Depth Warnings (available immediately from Mods/ scan even before a Full Health Scan) */}
+        {!report && liveDepthIssues.length > 0 && (
+          <section className="rounded-xl border border-amber-500/35 bg-slate-900/60 p-4 space-y-3">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div>
+                <h2 className="text-sm font-semibold text-amber-200 flex items-center gap-2">
+                  <AlertTriangle className="w-4 h-4 text-amber-400" />
+                  Script &amp; Package Subfolder Depth Guard ({liveDepthIssues.length})
+                </h2>
+                <p className="text-[11px] text-slate-400">
+                  Detected immediately from your last library scan — limits from Resource.cfg:{' '}
+                  <code>.ts4script</code> max {maxScriptDepth} subfolder deep, <code>.package</code>{' '}
+                  max {maxPackageDepth} subfolders deep.
+                </p>
+              </div>
+            </div>
+            <div className="space-y-2">
+              {liveDepthIssues.map((issue) => (
+                <div
+                  key={issue.fileId}
+                  className="flex items-center justify-between gap-3 p-3 rounded-lg bg-amber-950/20 border border-amber-500/30 text-xs"
+                >
+                  <div className="space-y-0.5 min-w-0">
+                    <div className="font-mono text-amber-200 break-all">{issue.relPath}</div>
+                    <div className="text-[11px] text-slate-400">
+                      Depth <strong className="text-amber-300">{issue.currentDepth}</strong> (max{' '}
+                      {issue.maxAllowedDepth}) → Suggested:{' '}
+                      <code className="text-emerald-300">{issue.suggestedRelPath}</code>
+                      {issue.pairedRelPaths.length > 0 && (
+                        <span>
+                          {' '}
+                          (will also move {issue.pairedRelPaths.length} paired file
+                          {issue.pairedRelPaths.length === 1 ? '' : 's'} together)
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onFixDepth(issue.fileId)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-xs cursor-pointer shrink-0"
+                  >
+                    <Wrench className="w-3.5 h-3.5" />
+                    1-Click Fix
+                  </button>
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
 
         {!report ? (
           <div className="rounded-xl border border-dashed border-slate-800 p-12 text-center space-y-3">

@@ -14,11 +14,18 @@ const SHARED_SCRIPT_HELPERS = new Set([
   'scumbumbo_injector',
   'tuning_injector',
   'xml_injector',
+  'common_injector',
+  'lot51_injector',
+  'publicunlock',
+  'public_unlock',
   'six',
   'enum',
   'typing',
   'typing_extensions',
 ]);
+
+/** Creator Patreon/public-release announcement shims that are harmless across versions */
+const HARMLESS_CREATOR_SHIMS = new Set(['publicunlock', 'public_unlock']);
 
 interface ScriptModuleHit {
   file: ModFileRecord;
@@ -52,7 +59,16 @@ function isSharedHelperModule(moduleKey: string): boolean {
   if (SHARED_SCRIPT_HELPERS.has(moduleKey)) return true;
   if (moduleKey.endsWith('/__init__')) return true;
   const base = moduleKey.split('/').pop() ?? moduleKey;
-  return base === 'injector' || base === 'scumbumbo_injector';
+  return (
+    base === 'injector' ||
+    base === 'scumbumbo_injector' ||
+    HARMLESS_CREATOR_SHIMS.has(base)
+  );
+}
+
+function isHarmlessCreatorShim(moduleKey: string): boolean {
+  const base = moduleKey.split('/').pop() ?? moduleKey;
+  return HARMLESS_CREATOR_SHIMS.has(moduleKey) || HARMLESS_CREATOR_SHIMS.has(base);
 }
 
 /**
@@ -67,6 +83,7 @@ export function analyzeScriptConflicts(
   if (activeScripts.length < 2) return [];
 
   const byModule = new Map<string, ScriptModuleHit[]>();
+  const modulesByFileId = new Map<number, Set<string>>();
 
   for (const scriptFile of activeScripts) {
     const absPath = path.join(modsDir, scriptFile.relPath);
@@ -103,6 +120,7 @@ export function analyzeScriptConflicts(
       });
       byModule.set(norm.key, list);
     }
+    modulesByFileId.set(scriptFile.id, seenInFile);
   }
 
   // Collapse multi-module collisions between the exact same set of .ts4script files into one crisp entry
@@ -124,9 +142,27 @@ export function analyzeScriptConflicts(
 
     const distinctHashes = new Set(hits.map((h) => h.payloadHash));
     const helper = isSharedHelperModule(moduleKey);
-    // Any non-helper module collision (even identical bytecode!) means two active .ts4script files
-    // define the exact same mod module (variant conflict or duplicate copy of a script mod).
-    const isOverride = !helper || distinctHashes.size > 1;
+    const creatorShim = isHarmlessCreatorShim(moduleKey);
+
+    // Structural shared-helper check: if bytecode is 100% identical AND every participating
+    // .ts4script archive also has its own distinct non-colliding primary module(s), this is a
+    // shared creator utility library bundled across unrelated mods — NOT a duplicate/variant mod!
+    const everyArchiveHasOwnPrimaryModule =
+      distinctHashes.size === 1 &&
+      hits.every((h) => {
+        const fileMods = modulesByFileId.get(h.file.id);
+        if (!fileMods) return false;
+        for (const m of fileMods) {
+          if ((byModule.get(m)?.length ?? 0) === 1 && !isSharedHelperModule(m)) {
+            return true;
+          }
+        }
+        return false;
+      });
+
+    const isSharedUtility =
+      creatorShim || (helper && distinctHashes.size === 1) || everyArchiveHasOwnPrimaryModule;
+    const isOverride = !isSharedUtility;
 
     const sortedFiles = [...hits]
       .map((h) => h.file)

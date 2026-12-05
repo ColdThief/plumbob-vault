@@ -252,14 +252,12 @@ export const TrackModModal: React.FC<TrackModModalProps> = ({
     }
 
     const urlKey = canonicalSourceUrlKey(sourceUrl);
-    const siblingMods = urlKey
+    const sameUrlMods = urlKey
       ? trackedMods.filter(
-          (m) =>
-            m.id !== editing?.id &&
-            m.sourceUrl &&
-            canonicalSourceUrlKey(m.sourceUrl) === urlKey
+          (m) => m.sourceUrl && canonicalSourceUrlKey(m.sourceUrl) === urlKey
         )
       : [];
+    const siblingMods = sameUrlMods.filter((m) => m.id !== editing?.id);
 
     if (siblingMods.length === 0) {
       return {
@@ -279,43 +277,70 @@ export const TrackModModal: React.FC<TrackModModalProps> = ({
     const unassigned: RemoteFileCandidate[] = [];
     const assigned: Array<{ file: RemoteFileCandidate; assignedTo: string[] }> = [];
 
+    // Resolve each detected file using winner-takes-all scoring across ALL tracked mods sharing
+    // this URL (including the mod currently being edited!) so a shorter/broader sibling pattern
+    // can never steal this mod's own file into "already-assigned".
     for (const rf of rawFiles) {
       const normRemote = normalizeFileMatchText(rf.fileName);
-      const matchedModNames: string[] = [];
+      const scoredOwners: Array<{ id: number; name: string; score: number }> = [];
 
-      for (const sib of siblingMods) {
-        if (sib.sourceFilePattern?.trim()) {
+      for (const mod of sameUrlMods) {
+        const effectivePattern =
+          editing && mod.id === editing.id
+            ? sourceFilePattern.trim() || mod.sourceFilePattern
+            : mod.sourceFilePattern;
+        if (effectivePattern?.trim()) {
           const s = scoreFileNameForTrackedMod(rf.fileName, {
-            name: sib.name,
-            sourceFilePattern: sib.sourceFilePattern,
+            name: mod.name,
+            sourceFilePattern: effectivePattern,
           });
           if (s > 0) {
-            matchedModNames.push(sib.name);
+            scoredOwners.push({ id: mod.id, name: mod.name, score: s });
           }
         } else {
-          const owned = filesByModId.get(sib.id) ?? [];
-          const hasStemMatch = owned.some((ofn) => {
+          const owned = filesByModId.get(mod.id) ?? [];
+          let bestStemScore = 0;
+          for (const ofn of owned) {
             const normOwned = normalizeFileMatchText(ofn);
-            return (
-              normOwned.length >= 4 &&
-              (normRemote.includes(normOwned) || normOwned.includes(normRemote))
-            );
-          });
-          if (hasStemMatch) {
-            matchedModNames.push(sib.name);
+            if (normOwned.length >= 4) {
+              if (normRemote === normOwned) {
+                bestStemScore = Math.max(bestStemScore, 900 + normOwned.length);
+              } else if (normRemote.includes(normOwned) || normOwned.includes(normRemote)) {
+                bestStemScore = Math.max(
+                  bestStemScore,
+                  250 + Math.min(normOwned.length, normRemote.length)
+                );
+              }
+            }
+          }
+          if (bestStemScore > 0) {
+            scoredOwners.push({ id: mod.id, name: mod.name, score: bestStemScore });
           }
         }
       }
 
-      if (matchedModNames.length > 0) {
-        assigned.push({ file: rf, assignedTo: matchedModNames });
-      } else {
+      if (scoredOwners.length === 0) {
         unassigned.push(rf);
+        continue;
+      }
+
+      scoredOwners.sort((a, b) => b.score - a.score);
+      const topScore = scoredOwners[0].score;
+      const topWinners = scoredOwners.filter((x) => x.score === topScore);
+
+      // If the currently-edited mod itself wins (or ties for top), keep this file visible at top!
+      if (editing && topWinners.some((w) => w.id === editing.id)) {
+        unassigned.push(rf);
+      } else {
+        assigned.push({
+          file: rf,
+          assignedTo: topWinners.map((w) => w.name),
+        });
       }
     }
 
     return { unassignedRemoteFiles: unassigned, assignedRemoteFiles: assigned };
-  }, [probeResult, prefillFromBrowser, sourceUrl, trackedMods, editing?.id, allFiles]);
+  }, [probeResult, prefillFromBrowser, sourceUrl, trackedMods, editing, sourceFilePattern, allFiles]);
 
   const selectedFilesList = useMemo(
     () => allFiles.filter((f) => selectedFileIds.has(f.id)),
@@ -934,7 +959,7 @@ export const TrackModModal: React.FC<TrackModModalProps> = ({
               {/* Any-Site Source URL + Fetch Details */}
               <div className="space-y-2 p-3.5 rounded-xl bg-slate-950/70 border border-slate-800">
                 <label className="block text-slate-200 font-semibold">
-                  Source Page URL (wicked.cc, LoversLab, CurseForge, Patreon, Mod The Sims, Sim File Share, MediaFire, etc.)
+                  Source Page URL (wicked.cc, LoversLab, CurseForge, Patreon, Mod The Sims, TSR, Sim File Share, MediaFire, etc.)
                 </label>
                 <div className="flex gap-2">
                   <input
@@ -1046,6 +1071,7 @@ export const TrackModModal: React.FC<TrackModModalProps> = ({
                       <option value="curseforge">CurseForge</option>
                       <option value="patreon">Patreon</option>
                       <option value="modthesims">Mod The Sims</option>
+                      <option value="tsr">The Sims Resource</option>
                       <option value="simfileshare">Sim File Share</option>
                       <option value="mediafire">MediaFire</option>
                       <option value="generic">GitHub / Itch.io / Other URL</option>

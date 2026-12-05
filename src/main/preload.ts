@@ -11,6 +11,7 @@ import type {
   DownloadEvent,
   ElectronAPI,
   ModCategory,
+  MoveFilesOptions,
   ScanProgressEvent,
   TrackModInput,
   TrackedModRecord,
@@ -159,6 +160,8 @@ const api: ElectronAPI = {
   inspectGameCache: () => ipcRenderer.invoke('health:inspect-cache'),
   cleanGameCache: (options: { includeExceptionLogs: boolean }) =>
     ipcRenderer.invoke('health:clean-cache', options),
+  inspectDownloadCache: () => ipcRenderer.invoke('downloads:inspect-cache'),
+  clearDownloadCache: () => ipcRenderer.invoke('downloads:clear-cache'),
   listDismissedConflicts: () => ipcRenderer.invoke('health:list-dismissed-conflicts'),
   dismissConflict: (resourceKey: string, note?: string) =>
     ipcRenderer.invoke('health:dismiss-conflict', resourceKey, note),
@@ -170,13 +173,13 @@ const api: ElectronAPI = {
   moveFilesToFolder: (
     fileIds: number[],
     targetFolderRelPath: string,
-    cleanEmptySourceFolders = true
+    options: boolean | MoveFilesOptions = true
   ) =>
     ipcRenderer.invoke(
       'mods:move-to-folder',
       fileIds,
       targetFolderRelPath,
-      cleanEmptySourceFolders
+      options
     ),
   listProfiles: () => ipcRenderer.invoke('profiles:list'),
   saveProfileFromCurrent: (input: {

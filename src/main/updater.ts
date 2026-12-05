@@ -540,16 +540,11 @@ export class UpdateEngine {
         });
       }
 
-      // 2. Copy incoming files with disabled states preserved / applied
+      // 2. Compute effective active paths (applying optional flattenDeepScripts for depth-exceeding .ts4script + paired .package files)
+      const rules = parseResourceCfgDepth(modsDir);
+      const resolvedActiveByItemId = new Map<string, string>();
       for (const item of preview.items) {
-        if (item.action === 'remove') {
-          if (!excluded.has(item.id)) {
-            finalItems.push(item);
-          }
-          continue;
-        }
-        if (excluded.has(item.id) || !item.stagedAbsPath) continue;
-
+        if (item.action === 'remove' || excluded.has(item.id) || !item.stagedAbsPath) continue;
         let activeRelPath = item.targetActiveRelPath;
         if (dirChanged) {
           const suffix =
@@ -561,6 +556,59 @@ export class UpdateEngine {
             effectiveTargetDir ? `${effectiveTargetDir}/${suffix}` : suffix
           );
         }
+        resolvedActiveByItemId.set(item.id, activeRelPath);
+      }
+
+      if (input.flattenDeepScripts) {
+        const deepScriptSubdirs = new Set<string>();
+        for (const item of preview.items) {
+          const activeRel = resolvedActiveByItemId.get(item.id);
+          if (!activeRel) continue;
+          if (
+            item.fileType === 'ts4script' &&
+            computeSubfolderDepth(activeRel) > rules.maxScriptDepth
+          ) {
+            const sub = path.posix.dirname(activeRel);
+            if (sub && sub !== '.') deepScriptSubdirs.add(sub.toLowerCase());
+          }
+        }
+        if (deepScriptSubdirs.size > 0) {
+          const flattenBase = effectiveTargetDir
+            .split('/')
+            .filter(Boolean)
+            .slice(0, rules.maxScriptDepth)
+            .join('/');
+          const occupied = new Set(
+            Array.from(resolvedActiveByItemId.values()).map((p) => p.toLowerCase())
+          );
+          for (const item of preview.items) {
+            const activeRel = resolvedActiveByItemId.get(item.id);
+            if (!activeRel) continue;
+            const sub = path.posix.dirname(activeRel);
+            if (!sub || sub === '.' || !deepScriptSubdirs.has(sub.toLowerCase())) continue;
+            const flatRel = toPosixRelPath(
+              flattenBase ? `${flattenBase}/${path.posix.basename(activeRel)}` : path.posix.basename(activeRel)
+            );
+            if (flatRel.toLowerCase() !== activeRel.toLowerCase() && !occupied.has(flatRel.toLowerCase())) {
+              occupied.delete(activeRel.toLowerCase());
+              occupied.add(flatRel.toLowerCase());
+              resolvedActiveByItemId.set(item.id, flatRel);
+            }
+          }
+        }
+      }
+
+      // 2b. Copy incoming files with disabled states preserved / applied
+      for (const item of preview.items) {
+        if (item.action === 'remove') {
+          if (!excluded.has(item.id)) {
+            finalItems.push(item);
+          }
+          continue;
+        }
+        if (excluded.has(item.id) || !item.stagedAbsPath) continue;
+
+        const activeRelPath = resolvedActiveByItemId.get(item.id) ?? item.targetActiveRelPath;
 
         // Preserve existing on-disk *OFF disabled state even when replacing an untracked file
         const existingOffAtDest = fs.existsSync(
@@ -670,6 +718,7 @@ export class UpdateEngine {
       installedVersion: appliedVersion,
       acknowledgedRemoteUpdatedAt: trackedMod.remoteUpdatedAt ?? new Date().toISOString(),
       updateStatus: 'up_to_date',
+      lastArchivePath: preview.archivePath || null,
       lastError: null,
     });
 
