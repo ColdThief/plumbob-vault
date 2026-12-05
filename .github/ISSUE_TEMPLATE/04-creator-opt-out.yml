@@ -1,0 +1,60 @@
+name: Creator Website / Ad-Shield Opt-Out Request
+description: For Sims 4 mod & CC creators requesting an ad-shield allowlist entry or adjustments for their official website.
+title: "[Creator Request]: "
+labels:
+  - creator-request
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ### Creator-First Policy
+        Plumbob Vault is built to support Sims 4 mod and CC creators:
+        - We **never** mirror, re-host, or redistribute mod files — players always visit your official page or use official APIs that honor creator permissions (including CurseForge `allowModDistribution === false` opt-outs).
+        - We **never** bypass paywalls, download timers, CAPTCHAs, or anti-bot checks.
+        - If you host your own website and would like standard display ads allowed on your domain (even when a user opts into full ad blocking) — or if you'd like us to adjust how Plumbob Vault interacts with your site — please submit the details below.
+
+  - type: input
+    id: creator-name
+    attributes:
+      label: Creator / Studio Name
+      placeholder: e.g. Your Creator Handle
+    validations:
+      required: true
+
+  - type: input
+    id: domains
+    attributes:
+      label: Official Website Domain(s)
+      description: List the domain(s) you own and operate (do not include third-party ad networks).
+      placeholder: e.g. mycreatorwebsite.com
+    validations:
+      required: true
+
+  - type: dropdown
+    id: request-type
+    attributes:
+      label: Request Type
+      options:
+        - Allow standard display ads on my official website (Creator Ad-Shield Opt-Out)
+        - Update or remove my website from the Creator Allowlist Registry
+        - Adjust how Plumbob Vault reads metadata or opens links on my site
+        - Other creator-related request
+    validations:
+      required: true
+
+  - type: textarea
+    id: verification
+    attributes:
+      label: Ownership Verification & Details
+      description: Share a link to your official creator profile (e.g. website, Patreon, CurseForge, or social link) so we can verify the request, plus any notes you'd like us to know.
+      placeholder: Link to your creator profile or page and any extra context...
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: notes
+    attributes:
+      label: Please Note
+      options:
+        - label: I understand that malicious popunder / click-hijack redirect protection remains active for user safety, while standard on-site display ads on verified creator domains will be respected.
+          required: true

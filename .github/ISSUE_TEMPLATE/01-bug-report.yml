@@ -1,0 +1,89 @@
+name: Bug Report
+description: Report a crash, unexpected error, or broken feature in Plumbob Vault.
+title: "[Bug]: "
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug! Please share as much detail as you can so we can reproduce and fix it quickly.
+        **Privacy & creator reminder:** Please do **not** upload paid/copyrighted `.package` or `.ts4script` files, personal API keys, or login cookies.
+
+  - type: input
+    id: version
+    attributes:
+      label: Plumbob Vault Version
+      description: Shown in the bottom-left of the sidebar or in Settings.
+      placeholder: e.g. v0.7.9
+    validations:
+      required: true
+
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Operating System & Build Type
+      options:
+        - Windows (Installer / Setup)
+        - Windows (Portable .exe)
+        - macOS (Apple Silicon / arm64)
+        - macOS (Intel / x64)
+        - Built from Source (Dev)
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area Affected
+      options:
+        - Mod Library & Folder Scanning
+        - Tracked Updates & Update Checks
+        - Update Preview, Installing & *OFF Preservation
+        - In-App Browser, Downloads & Ad/Popup Shield
+        - Mod Profiles & 50/50 Troubleshooter
+        - Health & Tools (Depth Guard, Duplicates, Conflicts, Cache)
+        - App Self-Updater
+        - Other
+    validations:
+      required: true
+
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: Describe the bug and what you expected to happen instead.
+      placeholder: When I clicked..., Plumbob Vault showed...
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to Reproduce
+      description: How can we trigger this issue?
+      placeholder: |
+        1. Go to '...'
+        2. Click '...'
+        3. See error or unexpected behavior
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Error Messages or Screenshots
+      description: Paste any error toast text or drag-and-drop screenshots here (crop out personal paths or private info if you prefer).
+      placeholder: Paste exact error message here...
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Quick Checks
+      options:
+        - label: I checked that this isn't already fixed in the latest release.
+          required: true
+        - label: I did not include any personal API keys or copyrighted mod files.
+          required: true

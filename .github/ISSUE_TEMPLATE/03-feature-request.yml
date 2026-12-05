@@ -1,0 +1,51 @@
+name: Feature Request / Suggestion
+description: Suggest a new feature, site integration, or quality-of-life improvement for Plumbob Vault.
+title: "[Suggestion]: "
+labels:
+  - enhancement
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Have an idea that would make managing your Sims 4 mods easier or safer? Share it below!
+
+  - type: dropdown
+    id: category
+    attributes:
+      label: Category
+      options:
+        - Mod Library & Organization
+        - Update Tracking & New Site Support
+        - Safety, Backups & Conflict Detection
+        - Mod Profiles & 50/50 Troubleshooting
+        - In-App Browser & Downloads
+        - UI / UX Polish
+        - Other
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem or workflow does this help with?
+      description: Describe what is frustrating or tedious today when managing your Sims 4 mods.
+      placeholder: Whenever I update / organize..., I have to...
+    validations:
+      required: true
+
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed Feature or Behavior
+      description: Describe how you'd like this to work inside Plumbob Vault.
+      placeholder: It would be great if Plumbob Vault could...
+    validations:
+      required: true
+
+  - type: textarea
+    id: extras
+    attributes:
+      label: Additional Context or Mockups
+      description: Any examples, screenshots, or edge cases to keep in mind.
+    validations:
+      required: false

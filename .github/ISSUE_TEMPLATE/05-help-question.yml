@@ -1,0 +1,27 @@
+name: Help / Usage Question
+description: Ask how a feature works (such as .packageOFF states, Sandbox mode, 50/50 troubleshooting, or rollbacks).
+title: "[Question]: "
+labels:
+  - question
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Not sure if something is a bug, or wondering how a Plumbob Vault feature works? Ask here!
+
+  - type: input
+    id: version
+    attributes:
+      label: Plumbob Vault Version (optional)
+      placeholder: e.g. v0.7.9
+    validations:
+      required: false
+
+  - type: textarea
+    id: question
+    attributes:
+      label: Your Question
+      description: Tell us what you're trying to do and where you got stuck.
+      placeholder: How do I...
+    validations:
+      required: true

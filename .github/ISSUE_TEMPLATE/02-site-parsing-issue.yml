@@ -1,0 +1,72 @@
+name: Site Detection / Mod Page Parsing Issue
+description: Report wrong version numbers, missing upload dates, phantom extra filenames, or broken links on a specific mod site.
+title: "[Site Parser]: "
+labels:
+  - bug
+  - site-parser
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this template whenever Plumbob Vault reads the wrong version, misses an update date, picks up extra non-download filenames, or has trouble with a specific creator website or file host.
+
+        *Note: Plumbob Vault respects paywalls, timers, CAPTCHAs, and Cloudflare checks — we cannot bypass login gates, paid tiers, or anti-bot verification.*
+
+  - type: input
+    id: version
+    attributes:
+      label: Plumbob Vault Version
+      placeholder: e.g. v0.7.9
+    validations:
+      required: true
+
+  - type: dropdown
+    id: site
+    attributes:
+      label: Website / Platform
+      options:
+        - CurseForge
+        - Patreon
+        - LoversLab
+        - wicked.cc
+        - Mod The Sims
+        - The Sims Resource (TSR)
+        - Sim File Share
+        - MediaFire
+        - Tumblr / Custom Creator Website
+        - Other Mirror / File Host
+    validations:
+      required: true
+
+  - type: input
+    id: url
+    attributes:
+      label: Example Mod Page URL (Public / Safe to Share)
+      description: Paste the mod page URL if it is publicly accessible (leave blank or describe the URL structure if you prefer not to link it).
+      placeholder: https://...
+    validations:
+      required: false
+
+  - type: dropdown
+    id: trigger
+    attributes:
+      label: Where did this happen?
+      options:
+        - Assign / Fix Match ("Fetch Info")
+        - Tracked Updates ("Check All" / background check)
+        - In-App Browser (auto-sync or "Read Version from Page")
+        - In-App Browser (download link / popup / redirect)
+        - Update Preview (Requirements detection)
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected-vs-actual
+    attributes:
+      label: What Plumbob Vault Detected vs. What the Page Shows
+      description: Tell us what Plumbob Vault showed (e.g. version, date, author, detected filenames) and what the page actually displays. Screenshots of both are super helpful!
+      placeholder: |
+        - Plumbob Vault detected: ...
+        - Actual page shows: ...
+    validations:
+      required: true
