@@ -8,6 +8,15 @@ Versioning convention:
 
 ---
 
+## [0.7.8] - 2026-12-04
+
+### Fixed
+- **Packaged App Library Scan Failure (`Cannot find module 'adm-zip'`):**
+  - Fixed a packaging issue introduced in `v0.7.7` where the unpacked background scanner worker could not resolve the `.ts4script` archive reader inside installed builds, causing startup library scans to fail and show an empty view (existing library data and mods remained completely untouched).
+  - Made the background scan worker fully self-contained with an automated build-time check, added an automatic in-process fallback if a background worker ever fails during startup, and fixed the `.ts4script` conflict badge label in **Health & Tools**.
+
+---
+
 ## [0.7.7] - 2026-12-04
 
 ### Added

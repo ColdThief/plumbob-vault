@@ -33,6 +33,18 @@ function resolveCompiledWorkerPath(): string | null {
   return null;
 }
 
+function runInProcessFallback<T>(
+  req: WorkerRequest,
+  onProgress?: (evt: ScanProgressEvent) => void
+): Promise<T> {
+  return Promise.resolve().then(() => {
+    if (req.type === 'scan') return executeScanJob(req, onProgress) as unknown as T;
+    if (req.type === 'health') return executeHealthJob(req, onProgress) as unknown as T;
+    if (req.type === 'fingerprint') return executeFingerprintJob(req, onProgress) as unknown as T;
+    return executePreviewJob(req, onProgress) as unknown as T;
+  });
+}
+
 function runWorkerRequest<T>(
   req: WorkerRequest,
   onProgress?: (evt: ScanProgressEvent) => void
@@ -41,17 +53,20 @@ function runWorkerRequest<T>(
 
   // In unit tests (Vitest running .ts directly without dist-electron), execute cleanly in-process
   if (!workerPath || process.env.VITEST === 'true') {
-    return Promise.resolve().then(() => {
-      if (req.type === 'scan') return executeScanJob(req, onProgress) as unknown as T;
-      if (req.type === 'health') return executeHealthJob(req, onProgress) as unknown as T;
-      if (req.type === 'fingerprint') return executeFingerprintJob(req, onProgress) as unknown as T;
-      return executePreviewJob(req, onProgress) as unknown as T;
-    });
+    return runInProcessFallback<T>(req, onProgress);
   }
 
   return new Promise<T>((resolve, reject) => {
-    const worker = new Worker(workerPath);
+    let worker: Worker;
+    try {
+      worker = new Worker(workerPath);
+    } catch (spawnErr) {
+      console.warn('[worker-runner] Failed to spawn scan worker; falling back in-process:', spawnErr);
+      runInProcessFallback<T>(req, onProgress).then(resolve, reject);
+      return;
+    }
     let settled = false;
+    let receivedAnyMessage = false;
 
     const cleanup = () => {
       void worker.terminate().catch(() => {});
@@ -65,6 +80,7 @@ function runWorkerRequest<T>(
           | { kind: 'result'; data: T }
           | { kind: 'error'; error: string }
       ) => {
+        receivedAnyMessage = true;
         if (msg.kind === 'progress') {
           onProgress?.(msg.event);
         } else if (msg.kind === 'result') {
@@ -83,6 +99,13 @@ function runWorkerRequest<T>(
       if (!settled) {
         settled = true;
         cleanup();
+        // If the worker crashed during startup before sending any message (e.g. packaging/OS issue),
+        // seamlessly fall back to in-process execution so the user's library always loads.
+        if (!receivedAnyMessage) {
+          console.warn('[worker-runner] Scan worker failed during startup; falling back in-process:', err);
+          runInProcessFallback<T>(req, onProgress).then(resolve, reject);
+          return;
+        }
         reject(err);
       }
     });
@@ -90,6 +113,11 @@ function runWorkerRequest<T>(
     worker.on('exit', (code) => {
       if (!settled) {
         settled = true;
+        if (!receivedAnyMessage) {
+          console.warn(`[worker-runner] Scan worker exited early (code ${code}); falling back in-process.`);
+          runInProcessFallback<T>(req, onProgress).then(resolve, reject);
+          return;
+        }
         reject(new Error(`Background scan worker exited unexpectedly (code ${code})`));
       }
     });

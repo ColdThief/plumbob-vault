@@ -1,6 +1,8 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { Worker } from 'node:worker_threads';
 import AdmZip from 'adm-zip';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
@@ -301,5 +303,96 @@ describe('v0.7.7 — Patreon Ignore-Until-Subscribed, Mirrors, Pattern Stems, Dy
     expect(sharedHelper).toBeDefined();
     expect(sharedHelper?.conflictKind).toBe('identical_shared');
     db.close();
+  });
+
+  it('builds a self-contained scan-worker.cjs that runs scan and .ts4script health checks with zero node_modules', async () => {
+    const repoRoot = path.resolve(__dirname, '..');
+    execFileSync(process.execPath, [path.join(repoRoot, 'scripts', 'build-electron.mjs')], {
+      cwd: repoRoot,
+      stdio: 'pipe',
+    });
+
+    const tmpRoot = makeTempDir('pv-v078-isolated-worker-');
+    const isolatedDir = path.join(tmpRoot, 'app.asar.unpacked', 'dist-electron');
+    fs.mkdirSync(isolatedDir, { recursive: true });
+    const isolatedWorkerPath = path.join(isolatedDir, 'scan-worker.cjs');
+    fs.copyFileSync(
+      path.join(repoRoot, 'dist-electron', 'scan-worker.cjs'),
+      isolatedWorkerPath
+    );
+
+    const modsDir = path.join(tmpRoot, 'Mods');
+    const authorDir = path.join(modsDir, 'CreatorScripts');
+    fs.mkdirSync(authorDir, { recursive: true });
+
+    const zipA = new AdmZip();
+    zipA.addFile('creator_mod.pyc', makeFakePyc(100, 'VARIANT_A'));
+    zipA.writeZip(path.join(authorDir, 'Creator-Mod.ts4script'));
+
+    const zipB = new AdmZip();
+    zipB.addFile('creator_mod.pyc', makeFakePyc(200, 'VARIANT_B'));
+    zipB.writeZip(path.join(authorDir, 'Creator-Mod-Alt.ts4script'));
+
+    const runIsolated = <T,>(payload: unknown): Promise<T> =>
+      new Promise<T>((resolve, reject) => {
+        const worker = new Worker(isolatedWorkerPath);
+        worker.on('message', (msg: { kind: string; data?: T; error?: string }) => {
+          if (msg.kind === 'result') {
+            void worker.terminate();
+            resolve(msg.data as T);
+          } else if (msg.kind === 'error') {
+            void worker.terminate();
+            reject(new Error(msg.error));
+          }
+        });
+        worker.on('error', (err) => {
+          void worker.terminate();
+          reject(err);
+        });
+        worker.postMessage(payload);
+      });
+
+    const scanOut = await runIsolated<{
+      discovered: Array<{ relPath: string; fileType: string; sizeBytes: number; mtimeMs: number; depth: number; depthExceeded: boolean; folderRelPath: string; fileName: string; canonicalName: string; activeRelPath: string; isDisabled: boolean; detectedCategory: string }>;
+    }>({
+      type: 'scan',
+      modsDir,
+      existingMeta: [],
+    });
+    expect(scanOut.discovered).toHaveLength(2);
+
+    const healthOut = await runIsolated<{
+      conflictGroups: Array<{ resourceKey: string; conflictKind: string; typeHex: string }>;
+    }>({
+      type: 'health',
+      modsDir,
+      maxScriptDepth: 1,
+      maxPackageDepth: 5,
+      files: scanOut.discovered.map((d, idx) => ({
+        id: idx + 1,
+        relPath: d.relPath,
+        activeRelPath: d.activeRelPath,
+        fileName: d.fileName,
+        canonicalName: d.canonicalName,
+        folderRelPath: d.folderRelPath,
+        fileType: d.fileType,
+        isDisabled: d.isDisabled,
+        sizeBytes: d.sizeBytes,
+        mtimeMs: d.mtimeMs,
+        depth: d.depth,
+        depthExceeded: d.depthExceeded,
+        category: d.detectedCategory,
+        categoryOverridden: false,
+        sha256: null,
+        cfFingerprint: null,
+        trackedModId: null,
+        trackedModName: null,
+      })),
+    });
+
+    const conflict = healthOut.conflictGroups.find((g) => g.resourceKey === 'SCRIPT:creator_mod');
+    expect(conflict).toBeDefined();
+    expect(conflict?.conflictKind).toBe('override');
+    expect(conflict?.typeHex).toBe('SCRIPT');
   });
 });

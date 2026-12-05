@@ -635,7 +635,9 @@ export const HealthToolsView: React.FC<HealthToolsViewProps> = ({
                 <div className="space-y-2.5">
                   {filteredConflicts.slice(0, conflictVisibleCount).map((conflict) => {
                     const isShared = conflict.conflictKind === 'identical_shared';
-                    const isScriptConflict = conflict.resourceKey.startsWith('script:');
+                    const isScriptConflict =
+                      conflict.typeHex === 'SCRIPT' ||
+                      conflict.resourceKey.toUpperCase().startsWith('SCRIPT:');
                     const isDismissed = dismissedSet.has(conflict.resourceKey);
                     return (
                       <div
