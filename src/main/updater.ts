@@ -463,9 +463,13 @@ export class UpdateEngine {
         sourceUrl: input.sourceUrl ?? '',
         sourceExternalId: input.sourceExternalId ?? null,
         installedVersion: input.newVersion ?? preview.detectedVersion ?? null,
+        dependencies: input.dependencies,
         directDownloadStatus:
           input.sourceSite === 'curseforge' && input.sourceExternalId ? 'allowed' : 'unknown',
       });
+    }
+    if (input.dependencies && input.dependencies.length > 0) {
+      this.db.mergeTrackedModDependencies(trackedMod.id, input.dependencies);
     }
 
     const previousVersion = trackedMod.installedVersion;

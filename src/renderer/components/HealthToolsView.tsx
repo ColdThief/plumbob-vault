@@ -22,16 +22,20 @@ import {
   Home,
   RotateCcw,
   FileCode2,
+  Clock,
 } from 'lucide-react';
 import type {
+  DependencyCheckReport,
   DepthIssue,
   DismissedConflictRecord,
   DownloadCacheReport,
+  ExceptionScanResult,
   GameCacheReport,
   GamePatchStatus,
   HealthReport,
   ModFileRecord,
   ScanProgressEvent,
+  TrayInspectReport,
 } from '../../shared/types';
 import { toPosixRelPath } from '../../shared/normalize';
 import {
@@ -67,9 +71,15 @@ interface HealthToolsViewProps {
   onCleanCache: (includeExceptionLogs: boolean) => void;
   onRefreshDownloadCache: () => void;
   onCleanDownloadCache: () => void;
-  // Phase 8 additions
+  // Phase 8 & v0.8.1 additions
   initialSubTab?: HealthSubTab;
   gamePatchStatus?: GamePatchStatus | null;
+  dependenciesReport?: DependencyCheckReport | null;
+  trayReport?: TrayInspectReport | null;
+  exceptionScanResult?: ExceptionScanResult | null;
+  onDependenciesReportChange?: (res: DependencyCheckReport) => void;
+  onTrayReportChange?: (res: TrayInspectReport) => void;
+  onExceptionScanResultChange?: (res: ExceptionScanResult) => void;
   onEnableFile?: (fileId: number) => void;
   onOpenUrlInBrowser?: (url: string) => void;
   onOpenAutoOrganize?: () => void;
@@ -112,6 +122,12 @@ export const HealthToolsView: React.FC<HealthToolsViewProps> = ({
   onCleanDownloadCache,
   initialSubTab,
   gamePatchStatus,
+  dependenciesReport,
+  trayReport,
+  exceptionScanResult,
+  onDependenciesReportChange,
+  onTrayReportChange,
+  onExceptionScanResultChange,
   onEnableFile,
   onOpenUrlInBrowser,
   onOpenAutoOrganize,
@@ -269,6 +285,18 @@ export const HealthToolsView: React.FC<HealthToolsViewProps> = ({
           </div>
 
           <div className="flex items-center gap-2 flex-wrap">
+            {report?.scannedAt && (
+              <span className="inline-flex items-center gap-1 text-[11px] text-slate-400 mr-1">
+                <Clock className="w-3 h-3 text-slate-500" />
+                Last scanned{' '}
+                {new Date(report.scannedAt).toLocaleString(undefined, {
+                  month: 'short',
+                  day: 'numeric',
+                  hour: 'numeric',
+                  minute: '2-digit',
+                })}
+              </span>
+            )}
             {onOpenAutoOrganize && (
               <button
                 type="button"
@@ -346,6 +374,8 @@ export const HealthToolsView: React.FC<HealthToolsViewProps> = ({
       <div className="flex-1 overflow-y-auto p-5 space-y-5">
         {subTab === 'crashes' && (
           <CrashAnalyzerPanel
+            result={exceptionScanResult}
+            onResultChange={onExceptionScanResultChange}
             onDisableFile={onDisableFile}
             onOpenUrlInBrowser={(url) => onOpenUrlInBrowser?.(url)}
             onNotify={(msg, tone) => onNotify?.(msg, tone)}
@@ -354,14 +384,19 @@ export const HealthToolsView: React.FC<HealthToolsViewProps> = ({
 
         {subTab === 'dependencies' && (
           <DependenciesMeshesPanel
+            report={dependenciesReport}
+            onReportChange={onDependenciesReportChange}
             onEnableFile={(fileId) => onEnableFile?.(fileId)}
             onOpenUrlInBrowser={(url) => onOpenUrlInBrowser?.(url)}
+            onRefreshVault={onRefreshVault}
             onNotify={(msg, tone) => onNotify?.(msg, tone)}
           />
         )}
 
         {subTab === 'tray' && (
           <TrayInspectorPanel
+            report={trayReport}
+            onReportChange={onTrayReportChange}
             onEnableFile={(fileId) => onEnableFile?.(fileId)}
             onNotify={(msg, tone) => onNotify?.(msg, tone)}
           />
@@ -389,7 +424,7 @@ export const HealthToolsView: React.FC<HealthToolsViewProps> = ({
             }`}
           >
             <div className="space-y-0.5">
-              <div className="text-sm font-semibold text-slate-100 flex items-center gap-2">
+              <div className="text-sm font-semibold text-slate-100 flex items-center gap-2 flex-wrap">
                 <FileCode2
                   className={`w-4 h-4 ${
                     gamePatchStatus.patchDetected ? 'text-amber-400' : 'text-sky-400'
@@ -401,10 +436,21 @@ export const HealthToolsView: React.FC<HealthToolsViewProps> = ({
                     v{gamePatchStatus.currentGameVersion}
                   </span>
                 )}
+                {gamePatchStatus.installedGameVersion &&
+                  gamePatchStatus.launchedGameVersion &&
+                  gamePatchStatus.installedGameVersion !== gamePatchStatus.launchedGameVersion && (
+                    <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-500/20 border border-amber-500/40 text-amber-200 font-semibold">
+                      Pre-Launch Patch (last launched v{gamePatchStatus.launchedGameVersion})
+                    </span>
+                  )}
               </div>
               <p className="text-[11px] text-slate-400">
                 {gamePatchStatus.patchDetected
-                  ? `Game updated from v${gamePatchStatus.lastSeenGameVersion} → v${gamePatchStatus.currentGameVersion}! Safely disable .ts4script mods (auto-saves a Mod Profile first) and check for updates.`
+                  ? gamePatchStatus.installedGameVersion &&
+                    gamePatchStatus.launchedGameVersion &&
+                    gamePatchStatus.installedGameVersion !== gamePatchStatus.launchedGameVersion
+                    ? `Installed game updated to v${gamePatchStatus.installedGameVersion} (last launched v${gamePatchStatus.launchedGameVersion})! Safely disable .ts4script mods before launching and check for updates.`
+                    : `Game updated from v${gamePatchStatus.lastSeenGameVersion} → v${gamePatchStatus.currentGameVersion}! Safely disable .ts4script mods (auto-saves a Mod Profile first) and check for updates.`
                   : `${gamePatchStatus.enabledScriptCount} of ${gamePatchStatus.totalScriptCount} script mod(s) enabled. Run Patch Day prep anytime before or after a Sims 4 update.`}
               </p>
             </div>

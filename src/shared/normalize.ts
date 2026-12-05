@@ -1598,3 +1598,90 @@ export function extractGameVersionString(rawText: string): string | null {
   const m = /\b(\d{1,2}\.\d{1,4}\.\d{1,5}(?:\.\d{1,5})?)\b/.exec(rawText);
   return m ? m[1] : null;
 }
+
+/**
+ * Compare two numeric Sims 4 game version strings (e.g. "1.130.105.1030" vs "1.128.90.1030").
+ * Returns >0 if a > b, <0 if a < b, 0 if equal.
+ */
+export function compareGameVersionStrings(a: string, b: string): number {
+  const pa = a.split('.').map((n) => Number.parseInt(n, 10) || 0);
+  const pb = b.split('.').map((n) => Number.parseInt(n, 10) || 0);
+  const maxLen = Math.max(pa.length, pb.length);
+  for (let i = 0; i < maxLen; i += 1) {
+    const diff = (pa[i] ?? 0) - (pb[i] ?? 0);
+    if (diff !== 0) return diff;
+  }
+  return 0;
+}
+
+const DEPENDENCY_STOPWORD_RE =
+  /^(?:too|also|it|its|this|that|these|those|both|all|any|some|more|most|here|link|click\s+here|download|patreon|discord|none|n\/a|nothing|optional|required|recommended|independent\s+meshes?|no\s+requir(?:es?|ements?)(?:\s+needed)?|none\s+required|the\s+sims\s*4|sims\s*4|ts4)$/i;
+
+const DEPENDENCY_PROSE_START_RE =
+  /^(?:but\b|however\b|without\b|this\s+mod\b|the\s+mod\b|my\s+mod\b|it\s+|it['’]s\b|if\s+you\b|if\s+the\b|being\s+|having\s+|as\s+well\s+as\b|will\s+|only\s+the\b|only\s+requires?\b|requires?\s+|you\s+(?:need|must|will|can|should|don['’]t)\b|please\b|note\b|make\s+sure\b|for\s+this\b|to\s+use\b)/i;
+
+const DEPENDENCY_PROSE_BODY_RE =
+  /\b(?:will\s+not|will\s+be|will\s+work|will\s+conflict|doesn['’]t|does\s+not|don['’]t|do\s+not|isn['’]t|aren['’]t|can['’]t|cannot|not\s+necessary|necessary\s+to|overrides?\s+the\b|conflict(?:s)?\s+with\b|alter\s+the\s+same|affect\s+the\b|stability\s+or\b|functionality\s+of\b|without\s+the\s+pack\b|without\s+it\b|work\s+perfectly\b|gameplay\s+elements\b|animations\s+will\b|interactions?\s+for\b|tunings?\b|lot\s+trait\b|level\s+\d+\b|in\s+sulani\b)/i;
+
+/**
+ * Clean a raw scraped requirement label and verify it looks like a real mod dependency
+ * rather than JSON escape noise, English prose clauses, stopwords, or wrapped EA pack text.
+ */
+export function sanitizeModDependencyName(rawName: string): string {
+  return rawName
+    .replace(/^[\s,:;•*\-–]+|[\s,:;•*\-–.!?]+$/g, '')
+    .replace(/^(?:and|or)\s+/i, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function isValidModDependencyName(
+  rawName: string,
+  options?: {
+    hasExplicitLink?: boolean;
+    allowSims4Packs?: boolean;
+    discoveredPacks?: Array<{ code: string; name: string }>;
+  }
+): boolean {
+  if (!rawName) return false;
+  // Reject raw unescaped JSON/code sequences (e.g. "\u00a0WickedWhims\n \n\n/r/...")
+  if (/\\u[0-9a-f]{4}|\\[nrt]|\/r\//i.test(rawName)) return false;
+
+  const cleaned = sanitizeModDependencyName(stripRequirementScopePrefix(rawName));
+  if (!cleaned || cleaned.length < 3) return false;
+  if (DEPENDENCY_STOPWORD_RE.test(cleaned)) return false;
+  if (DEPENDENCY_PROSE_START_RE.test(cleaned)) return false;
+  if (DEPENDENCY_PROSE_BODY_RE.test(cleaned)) return false;
+
+  // Reject unbalanced trailing/leading parentheses fragments like "Fitness level 3) in Sulani"
+  const openParens = (cleaned.match(/\(/g) ?? []).length;
+  const closeParens = (cleaned.match(/\)/g) ?? []).length;
+  if (openParens !== closeParens) return false;
+
+  // Reject sentences with internal sentence punctuation unless it's an explicit linked mod title
+  const hasExplicitLink = Boolean(options?.hasExplicitLink);
+  if (!hasExplicitLink && /[!?;]\s+\S/.test(cleaned)) return false;
+
+  // Unlinked plain-text requirements should be concise mod names, not long prose sentences
+  const words = cleaned.split(/\s+/).filter(Boolean);
+  if (!hasExplicitLink && (words.length > 7 || cleaned.length > 60)) return false;
+  if (cleaned.length > 90) return false;
+
+  if (!options?.allowSims4Packs) {
+    // Reject base-game or EA pack phrases even when wrapped with filler ("the Realm of Magic game pack", "only the Base Game")
+    const unwrapped = cleaned
+      .replace(/^(?:the\s+)?/i, '')
+      .replace(/\s+(?:expansion|game|stuff)\s+pack$/i, '')
+      .replace(/\s+kit$/i, '')
+      .trim();
+    if (isBaseGameRequirementText(cleaned) || isBaseGameRequirementText(unwrapped)) return false;
+    if (
+      matchSims4PackRequirement(cleaned, options?.discoveredPacks ?? []) ||
+      matchSims4PackRequirement(unwrapped, options?.discoveredPacks ?? [])
+    ) {
+      return false;
+    }
+  }
+
+  return true;
+}

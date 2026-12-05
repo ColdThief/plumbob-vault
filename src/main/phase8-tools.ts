@@ -22,6 +22,7 @@ import type {
   TrackedModRecord,
 } from '../shared/types';
 import {
+  compareGameVersionStrings,
   computeSubfolderDepth,
   extractGameVersionString,
   findMatchingExistingAuthorFolder,
@@ -31,6 +32,7 @@ import {
 } from '../shared/normalize';
 import { cleanGameCache, inspectGameCache } from './cache-cleaner';
 import type { AppDatabase } from './db';
+import { detectInstalledSims4Packs } from './packs';
 import {
   applyQuickPresetOnDisk,
   moveFilesToFolderOnDisk,
@@ -76,35 +78,155 @@ export function readSims4GameVersion(gameDataDir: string | null): {
   }
 }
 
+/**
+ * Read the installed Sims 4 patch version directly from the game's installation directory
+ * (Game/Bin/Default.ini, __Installer/installerdata.xml, or macOS Contents/Info.plist).
+ * EA App / Steam updates these files IMMEDIATELY when a patch finishes downloading — BEFORE
+ * the player launches the game (whereas Documents/.../GameVersion.txt only updates on launch!).
+ */
+export function readInstalledSims4Version(gameInstallDir: string | null): string | null {
+  if (!gameInstallDir || !fs.existsSync(gameInstallDir)) return null;
+
+  // 1. Windows Game/Bin/Default.ini ("gameversion = 1.130.105.1030")
+  const iniCandidates = [
+    path.join(gameInstallDir, 'Game', 'Bin', 'Default.ini'),
+    path.join(gameInstallDir, 'Game', 'Bin_LE', 'Default.ini'),
+    path.join(gameInstallDir, 'Contents', 'Resources', 'Default.ini'),
+  ];
+  for (const iniPath of iniCandidates) {
+    try {
+      if (!fs.existsSync(iniPath)) continue;
+      const text = fs.readFileSync(iniPath, 'utf8');
+      const m = /^\s*gameversion\s*=\s*([^\r\n]+)/im.exec(text);
+      if (m?.[1]) {
+        const ver = extractGameVersionString(m[1]);
+        if (ver) return ver;
+      }
+    } catch {
+      // ignore unreadable ini
+    }
+  }
+
+  // 2. EA App / Origin __Installer/installerdata.xml (<gameVersion version="1.130.105.1030" />)
+  const xmlCandidates = [
+    path.join(gameInstallDir, '__Installer', 'installerdata.xml'),
+    path.join(gameInstallDir, 'installerdata.xml'),
+  ];
+  for (const xmlPath of xmlCandidates) {
+    try {
+      if (!fs.existsSync(xmlPath)) continue;
+      const xml = fs.readFileSync(xmlPath, 'utf8');
+      const m =
+        /<gameVersion[^>]*\bversion=["']([^"']+)["']/i.exec(xml) ??
+        /<gameVersion[^>]*>([^<]+)<\/gameVersion>/i.exec(xml);
+      if (m?.[1]) {
+        const ver = extractGameVersionString(m[1]);
+        if (ver) return ver;
+      }
+    } catch {
+      // ignore unreadable xml
+    }
+  }
+
+  // 3. macOS Info.plist
+  const plistCandidates = [
+    path.join(gameInstallDir, 'Contents', 'Info.plist'),
+    path.join(gameInstallDir, 'The Sims 4.app', 'Contents', 'Info.plist'),
+  ];
+  for (const plistPath of plistCandidates) {
+    try {
+      if (!fs.existsSync(plistPath)) continue;
+      const plist = fs.readFileSync(plistPath, 'utf8');
+      const m =
+        /<key>CFBundleShortVersionString<\/key>\s*<string>([^<]+)<\/string>/i.exec(plist);
+      if (m?.[1]) {
+        const ver = extractGameVersionString(m[1]);
+        if (ver) return ver;
+      }
+    } catch {
+      // ignore unreadable plist
+    }
+  }
+
+  return null;
+}
+
 export function inspectGamePatchStatus(
   db: AppDatabase,
-  gameDataDir: string | null
+  gameDataDir: string | null,
+  explicitInstallDir?: string | null
 ): GamePatchStatus {
   const settings = db.getSettings();
   const files = db.listModFiles();
   const scripts = files.filter((f) => f.fileType === 'ts4script');
   const enabledScriptCount = scripts.filter((f) => !f.isDisabled).length;
 
-  const { exists, version: currentGameVersion } = readSims4GameVersion(gameDataDir);
+  let resolvedInstallDir =
+    explicitInstallDir !== undefined ? explicitInstallDir : settings.gameInstallDir ?? null;
+  if (!resolvedInstallDir) {
+    try {
+      const detected = detectInstalledSims4Packs(null);
+      if (detected.installDir) resolvedInstallDir = detected.installDir;
+    } catch {
+      // non-fatal
+    }
+  }
+
+  const installedGameVersion = readInstalledSims4Version(resolvedInstallDir);
+  const { exists: gameVersionFileExists, version: launchedGameVersion } =
+    readSims4GameVersion(gameDataDir);
+
+  let currentGameVersion: string | null = null;
+  let versionSource: GamePatchStatus['versionSource'] = null;
+  if (installedGameVersion && launchedGameVersion) {
+    if (compareGameVersionStrings(installedGameVersion, launchedGameVersion) >= 0) {
+      currentGameVersion = installedGameVersion;
+      versionSource = 'install_dir';
+    } else {
+      currentGameVersion = launchedGameVersion;
+      versionSource = 'game_version_txt';
+    }
+  } else if (installedGameVersion) {
+    currentGameVersion = installedGameVersion;
+    versionSource = 'install_dir';
+  } else if (launchedGameVersion) {
+    currentGameVersion = launchedGameVersion;
+    versionSource = 'game_version_txt';
+  }
+
   let lastSeenGameVersion = settings.lastSeenGameVersion || null;
 
-  // Baseline first observation cleanly without triggering a false alarm on initial install
-  if (currentGameVersion && !lastSeenGameVersion) {
+  // Detect a brand-new pre-launch patch immediately if EA App / Steam installed a newer version
+  // than the last-launched GameVersion.txt AND the player hasn't acknowledged it yet!
+  const unlaunchedPatchPending = Boolean(
+    installedGameVersion &&
+      launchedGameVersion &&
+      compareGameVersionStrings(installedGameVersion, launchedGameVersion) > 0 &&
+      lastSeenGameVersion !== installedGameVersion
+  );
+
+  // Baseline first observation cleanly ONLY when no pre-launch patch is already waiting
+  if (currentGameVersion && !lastSeenGameVersion && !unlaunchedPatchPending) {
     db.updateSettings({ lastSeenGameVersion: currentGameVersion });
     lastSeenGameVersion = currentGameVersion;
   }
 
   const patchDetected = Boolean(
-    currentGameVersion &&
-      lastSeenGameVersion &&
-      currentGameVersion !== lastSeenGameVersion
+    unlaunchedPatchPending ||
+      (currentGameVersion &&
+        lastSeenGameVersion &&
+        currentGameVersion !== lastSeenGameVersion)
   );
 
   return {
     gameDataDir,
-    gameVersionFileExists: exists,
+    gameInstallDir: resolvedInstallDir,
+    gameVersionFileExists,
     currentGameVersion,
-    lastSeenGameVersion,
+    installedGameVersion,
+    launchedGameVersion,
+    versionSource,
+    lastSeenGameVersion: lastSeenGameVersion ?? launchedGameVersion,
     patchDetected,
     enabledScriptCount,
     totalScriptCount: scripts.length,
@@ -115,13 +237,14 @@ export function inspectGamePatchStatus(
 export function acknowledgeGamePatchVersion(
   db: AppDatabase,
   gameDataDir: string | null,
-  version: string
+  version: string,
+  explicitInstallDir?: string | null
 ): GamePatchStatus {
   const trimmed = version.trim();
   if (trimmed) {
     db.updateSettings({ lastSeenGameVersion: trimmed });
   }
-  return inspectGamePatchStatus(db, gameDataDir);
+  return inspectGamePatchStatus(db, gameDataDir, explicitInstallDir);
 }
 
 /**

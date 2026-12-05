@@ -171,6 +171,7 @@ export interface ApplyUpdateInput {
   sourceUrl?: string;
   sourceSite?: SourceSite;
   sourceExternalId?: string | null;
+  dependencies?: ModRequirement[];
   newVersion?: string | null;
   ownershipMode?: OwnershipMode;
   /** Map of UpdateDiffItem.id -> willBeDisabled override */
@@ -504,6 +505,7 @@ export interface UrlProbeResult {
   version: string | null;
   updatedAt: string | null;
   remoteFiles?: RemoteFileCandidate[];
+  requirements?: ModRequirement[];
   directDownloadStatus: DirectDownloadStatus;
   requiresBrowser: boolean;
   fromCache?: boolean;
@@ -806,12 +808,21 @@ export interface ElectronAPI {
   listCreatorCollections: () => Promise<CreatorCollectionRecord[]>;
   saveCreatorCollection: (input: {
     authorName: string;
-    catalogUrl: string;
+    catalogUrl?: string;
+    catalogUrls?: CreatorCatalogLink[];
     platform?: SourceSite;
     notes?: string;
     ignoredItems?: string[];
   }) => Promise<CreatorCollectionRecord>;
   deleteCreatorCollection: (authorKey: string) => Promise<void>;
+  renameOrMergeAuthor: (
+    fromAuthorName: string,
+    toAuthorName: string
+  ) => Promise<{ updatedMods: number; targetAuthorName: string }>;
+  searchCurseForgeModsByAuthor: (input: {
+    authorName: string;
+    knownCfModIds?: string[];
+  }) => Promise<CurseForgeAuthorSearchResult>;
   inspectBrowserCatalog: (webContentsId: number) => Promise<BrowserCatalogExtract>;
   compareCreatorCatalog: (input: {
     authorName: string;
@@ -835,9 +846,13 @@ export interface ElectronAPI {
 
   // Phase 8: Dependency & Missing Mesh Checker
   runDependencyAndMeshCheck: () => Promise<DependencyCheckReport>;
+  removeTrackedModDependency: (trackedModId: number, dependencyName: string) => Promise<void>;
 
   // Phase 8: Tray / Household & Lot CC Inspector
   inspectTrayItems: () => Promise<TrayInspectReport>;
+
+  // v0.8.1: Persisted per-vault diagnostic reports
+  getCachedReports: () => Promise<CachedReportsBundle>;
 
   // Phase 8: Auto-Organize Loose Files by Author (Preview-First)
   planAutoOrganizeByAuthor: (scopeFolderRelPath?: string) => Promise<AutoOrganizePlan>;
@@ -868,15 +883,31 @@ export interface ElectronAPI {
 
 // ==================== Phase 8 Types ====================
 
+export interface CreatorCatalogLink {
+  url: string;
+  label?: string;
+  platform: SourceSite;
+}
+
 export interface CreatorCollectionRecord {
   id: number;
   authorKey: string;
   authorName: string;
+  /** Primary catalog URL (kept in sync with catalogUrls[0] for backward compatibility) */
   catalogUrl: string;
+  /** All saved catalog/collection URLs across platforms (Patreon, LoversLab, wicked.cc, site, etc.) */
+  catalogUrls: CreatorCatalogLink[];
   platform: SourceSite;
   notes: string;
   ignoredItems: string[];
   updatedAt: string;
+}
+
+export interface CurseForgeAuthorSearchResult {
+  authorId: number | null;
+  matchedAuthorName: string | null;
+  totalCount: number;
+  items: CurseForgeSearchItem[];
 }
 
 export interface BrowserCatalogItem {
@@ -884,6 +915,13 @@ export interface BrowserCatalogItem {
   url: string;
   dateText?: string | null;
   qualityVariant?: string | null;
+  isLocked?: boolean;
+}
+
+export interface PatreonCollectionLink {
+  title: string;
+  url: string;
+  countText?: string | null;
 }
 
 export interface BrowserCatalogExtract {
@@ -892,6 +930,9 @@ export interface BrowserCatalogExtract {
   author: string | null;
   site: SourceSite;
   items: BrowserCatalogItem[];
+  nextPageUrl?: string | null;
+  patreonPostsUrl?: string | null;
+  patreonCollections?: PatreonCollectionLink[];
 }
 
 export type CreatorCompareStatus =
@@ -906,6 +947,7 @@ export interface CreatorCompareEntry {
   url: string;
   dateText: string | null;
   qualityVariant: string | null;
+  isLocked?: boolean;
   status: CreatorCompareStatus;
   matchedTrackedModId: number | null;
   matchedTrackedModName: string | null;
@@ -926,8 +968,14 @@ export interface CreatorCollectionCompareResult {
 
 export interface GamePatchStatus {
   gameDataDir: string | null;
+  gameInstallDir?: string | null;
   gameVersionFileExists: boolean;
   currentGameVersion: string | null;
+  /** Version installed on disk in the game folder (updated by EA App / Steam before launching) */
+  installedGameVersion?: string | null;
+  /** Version last launched by the player (written to Documents/.../GameVersion.txt on launch) */
+  launchedGameVersion?: string | null;
+  versionSource?: 'install_dir' | 'game_version_txt' | null;
   lastSeenGameVersion: string | null;
   patchDetected: boolean;
   enabledScriptCount: number;
@@ -1035,6 +1083,28 @@ export interface TrayEntryRecord {
   matchedCc: TrayCcMatch[];
   disabledCcCount: number;
   unmatchedCustomIdCount: number;
+  /** Real embedded Gallery JPEG preview thumbnail (data:image/jpeg;base64,...) extracted from .hhi/.bpi/.rmi/.sgi */
+  thumbnailDataUrl?: string | null;
+  /** True when EA's .trayitem metadata flags the Household/Lot/Room as containing Custom Content */
+  usesModdedContent?: boolean;
+  /** Extracted Household details */
+  simNames?: string[];
+  simCount?: number | null;
+  householdFunds?: number | null;
+  /** Extracted Lot / Room details */
+  lotSize?: string | null;
+  lotPrice?: number | null;
+  bedrooms?: number | null;
+  bathrooms?: number | null;
+}
+
+export type CachedReportKind = 'health' | 'dependencies' | 'tray' | 'exceptions';
+
+export interface CachedReportsBundle {
+  health: HealthReport | null;
+  dependencies: DependencyCheckReport | null;
+  tray: TrayInspectReport | null;
+  exceptions: ExceptionScanResult | null;
 }
 
 export interface TrayInspectReport {
@@ -1162,6 +1232,7 @@ export interface VaultBackupBundle {
   creatorCollections: Array<{
     authorName: string;
     catalogUrl: string;
+    catalogUrls?: CreatorCatalogLink[];
     platform: SourceSite;
     notes: string;
     ignoredItems: string[];

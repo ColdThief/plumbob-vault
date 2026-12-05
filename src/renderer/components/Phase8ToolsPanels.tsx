@@ -24,6 +24,8 @@ import {
   Loader2,
   Sparkles,
   Link2,
+  X,
+  Clock,
 } from 'lucide-react';
 import type {
   DependencyCheckReport,
@@ -42,28 +44,50 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 
+function formatScannedAt(iso?: string | null): string | null {
+  if (!iso) return null;
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return null;
+  return d.toLocaleString(undefined, {
+    month: 'short',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+  });
+}
+
 // ==================== 1. Crash Analyzer Panel ====================
 
 interface CrashAnalyzerPanelProps {
+  result?: ExceptionScanResult | null;
+  onResultChange?: (res: ExceptionScanResult) => void;
   onDisableFile: (fileId: number) => void;
   onOpenUrlInBrowser: (url: string) => void;
   onNotify: (msg: string, tone: 'info' | 'success' | 'error') => void;
 }
 
 export const CrashAnalyzerPanel: React.FC<CrashAnalyzerPanelProps> = ({
+  result: controlledResult,
+  onResultChange,
   onDisableFile,
   onOpenUrlInBrowser,
   onNotify,
 }) => {
   const [loading, setLoading] = useState(false);
-  const [result, setResult] = useState<ExceptionScanResult | null>(null);
+  const [internalResult, setInternalResult] = useState<ExceptionScanResult | null>(null);
   const [expandedLogId, setExpandedLogId] = useState<string | null>(null);
+
+  const result = controlledResult !== undefined ? controlledResult : internalResult;
+  const updateResult = (next: ExceptionScanResult) => {
+    setInternalResult(next);
+    onResultChange?.(next);
+  };
 
   const runScan = async () => {
     setLoading(true);
     try {
       const res = await window.api.scanExceptionLogs();
-      setResult(res);
+      updateResult(res);
     } catch (err) {
       onNotify(err instanceof Error ? err.message : String(err), 'error');
     } finally {
@@ -72,8 +96,13 @@ export const CrashAnalyzerPanel: React.FC<CrashAnalyzerPanelProps> = ({
   };
 
   useEffect(() => {
-    void runScan();
+    if (!result) {
+      void runScan();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  const lastScannedLabel = formatScannedAt(result?.scannedAt);
 
   const handleTrashLog = async (absPath: string, fileName: string) => {
     try {
@@ -101,15 +130,23 @@ export const CrashAnalyzerPanel: React.FC<CrashAnalyzerPanelProps> = ({
             reports in your Sims 4 folder to pinpoint implicated mods.
           </p>
         </div>
-        <button
-          type="button"
-          disabled={loading}
-          onClick={() => void runScan()}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs text-slate-200 font-medium cursor-pointer"
-        >
-          <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-          {loading ? 'Scanning Logs...' : 'Rescan Exception Logs'}
-        </button>
+        <div className="flex items-center gap-2.5 flex-wrap">
+          {lastScannedLabel && (
+            <span className="inline-flex items-center gap-1 text-[11px] text-slate-400">
+              <Clock className="w-3 h-3 text-slate-500" />
+              Last scanned {lastScannedLabel}
+            </span>
+          )}
+          <button
+            type="button"
+            disabled={loading}
+            onClick={() => void runScan()}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs text-slate-200 font-medium cursor-pointer"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            {loading ? 'Scanning Logs...' : 'Rescan Exception Logs'}
+          </button>
+        </div>
       </div>
 
       {!result || result.logs.length === 0 ? (
@@ -265,30 +302,65 @@ export const CrashAnalyzerPanel: React.FC<CrashAnalyzerPanelProps> = ({
 // ==================== 2. Dependency & Missing Mesh Checker Panel ====================
 
 interface DependenciesMeshesPanelProps {
+  report?: DependencyCheckReport | null;
+  onReportChange?: (res: DependencyCheckReport) => void;
   onEnableFile: (fileId: number) => void;
   onOpenUrlInBrowser: (url: string) => void;
+  onRefreshVault?: () => Promise<void>;
   onNotify: (msg: string, tone: 'info' | 'success' | 'error') => void;
 }
 
 export const DependenciesMeshesPanel: React.FC<DependenciesMeshesPanelProps> = ({
+  report: controlledReport,
+  onReportChange,
   onEnableFile,
   onOpenUrlInBrowser,
+  onRefreshVault,
   onNotify,
 }) => {
   const [loading, setLoading] = useState(false);
-  const [report, setReport] = useState<DependencyCheckReport | null>(null);
+  const [internalReport, setInternalReport] = useState<DependencyCheckReport | null>(null);
+  const [removingKey, setRemovingKey] = useState<string | null>(null);
+
+  const report = controlledReport !== undefined ? controlledReport : internalReport;
+  const updateReport = (next: DependencyCheckReport) => {
+    setInternalReport(next);
+    onReportChange?.(next);
+  };
 
   const runCheck = async () => {
     setLoading(true);
     try {
       const res = await window.api.runDependencyAndMeshCheck();
-      setReport(res);
+      updateReport(res);
     } catch (err) {
       onNotify(err instanceof Error ? err.message : String(err), 'error');
     } finally {
       setLoading(false);
     }
   };
+
+  const handleRemoveDependency = async (
+    trackedModId: number,
+    trackedModName: string,
+    dependencyName: string
+  ) => {
+    const key = `${trackedModId}:${dependencyName}`;
+    setRemovingKey(key);
+    try {
+      await window.api.removeTrackedModDependency(trackedModId, dependencyName);
+      onNotify(`Removed "${dependencyName}" from ${trackedModName}.`, 'info');
+      const res = await window.api.runDependencyAndMeshCheck();
+      updateReport(res);
+      await onRefreshVault?.();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      setRemovingKey(null);
+    }
+  };
+
+  const lastScannedLabel = formatScannedAt(report?.scannedAt);
 
   return (
     <div className="space-y-4">
@@ -299,20 +371,29 @@ export const DependenciesMeshesPanel: React.FC<DependenciesMeshesPanelProps> = (
             Mod Dependencies &amp; Missing Parent Mesh Checker
           </h2>
           <p className="text-xs text-slate-400 mt-0.5">
-            Verifies creator-listed required mods (e.g. XML Injector, Lot51 Core Library) and scans
-            CAS/Build-Buy recolor <code className="text-slate-300">.package</code> files for missing
-            or disabled (<code className="text-violet-300">*OFF</code>) custom parent meshes.
+            Verifies creator-listed &amp; CurseForge required mods (e.g. XML Injector, Lot51 Core
+            Library) and scans CAS/Build-Buy recolor <code className="text-slate-300">.package</code>{' '}
+            files for missing or disabled (<code className="text-violet-300">*OFF</code>) custom
+            parent meshes.
           </p>
         </div>
-        <button
-          type="button"
-          disabled={loading}
-          onClick={() => void runCheck()}
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-sky-500 hover:bg-sky-400 disabled:opacity-50 text-slate-950 font-semibold text-xs cursor-pointer"
-        >
-          <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-          {loading ? 'Checking Dependencies & Meshes...' : 'Run Dependency & Mesh Check'}
-        </button>
+        <div className="flex items-center gap-2.5 flex-wrap">
+          {lastScannedLabel && (
+            <span className="inline-flex items-center gap-1 text-[11px] text-slate-400">
+              <Clock className="w-3 h-3 text-slate-500" />
+              Last scanned {lastScannedLabel}
+            </span>
+          )}
+          <button
+            type="button"
+            disabled={loading}
+            onClick={() => void runCheck()}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-sky-500 hover:bg-sky-400 disabled:opacity-50 text-slate-950 font-semibold text-xs cursor-pointer"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            {loading ? 'Checking Dependencies & Meshes...' : 'Run Dependency & Mesh Check'}
+          </button>
+        </div>
       </div>
 
       {!report ? (
@@ -398,6 +479,22 @@ export const DependenciesMeshesPanel: React.FC<DependenciesMeshesPanelProps> = (
                           Get Requirement
                         </button>
                       )}
+                      <button
+                        type="button"
+                        disabled={removingKey === `${d.trackedModId}:${d.dependencyName}`}
+                        onClick={() =>
+                          void handleRemoveDependency(
+                            d.trackedModId,
+                            d.trackedModName,
+                            d.dependencyName
+                          )
+                        }
+                        title="Remove false-positive or unwanted requirement from this tracked mod"
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-800 hover:bg-rose-500/20 border border-slate-700 hover:border-rose-500/40 text-[11px] text-slate-400 hover:text-rose-200 disabled:opacity-50 cursor-pointer"
+                      >
+                        <X className="w-3 h-3" />
+                        Remove
+                      </button>
                     </div>
                   </div>
                 ))}
@@ -478,25 +575,35 @@ export const DependenciesMeshesPanel: React.FC<DependenciesMeshesPanelProps> = (
 // ==================== 3. Tray / Household & Lot CC Inspector Panel ====================
 
 interface TrayInspectorPanelProps {
+  report?: TrayInspectReport | null;
+  onReportChange?: (res: TrayInspectReport) => void;
   onEnableFile: (fileId: number) => void;
   onNotify: (msg: string, tone: 'info' | 'success' | 'error') => void;
 }
 
 export const TrayInspectorPanel: React.FC<TrayInspectorPanelProps> = ({
+  report: controlledReport,
+  onReportChange,
   onEnableFile,
   onNotify,
 }) => {
   const [loading, setLoading] = useState(false);
-  const [report, setReport] = useState<TrayInspectReport | null>(null);
+  const [internalReport, setInternalReport] = useState<TrayInspectReport | null>(null);
   const [kindFilter, setKindFilter] = useState<'all' | TrayItemKind>('all');
   const [search, setSearch] = useState('');
   const [selectedTrayId, setSelectedTrayId] = useState<string | null>(null);
+
+  const report = controlledReport !== undefined ? controlledReport : internalReport;
+  const updateReport = (next: TrayInspectReport) => {
+    setInternalReport(next);
+    onReportChange?.(next);
+  };
 
   const runInspect = async () => {
     setLoading(true);
     try {
       const res = await window.api.inspectTrayItems();
-      setReport(res);
+      updateReport(res);
       if (res.items.length > 0 && !selectedTrayId) {
         setSelectedTrayId(res.items[0].trayId);
       }
@@ -515,8 +622,9 @@ export const TrayInspectorPanel: React.FC<TrayInspectorPanelProps> = ({
       if (q) {
         const hitName = i.name.toLowerCase().includes(q);
         const hitCreator = i.creatorName.toLowerCase().includes(q);
+        const hitSim = (i.simNames ?? []).some((s) => s.toLowerCase().includes(q));
         const hitCc = i.matchedCc.some((c) => c.fileName.toLowerCase().includes(q));
-        if (!hitName && !hitCreator && !hitCc) return false;
+        if (!hitName && !hitCreator && !hitSim && !hitCc) return false;
       }
       return true;
     });
@@ -524,6 +632,8 @@ export const TrayInspectorPanel: React.FC<TrayInspectorPanelProps> = ({
 
   const activeItem =
     filtered.find((i) => i.trayId === selectedTrayId) ?? filtered[0] ?? null;
+
+  const lastScannedLabel = formatScannedAt(report?.scannedAt);
 
   return (
     <div className="space-y-4">
@@ -541,15 +651,23 @@ export const TrayInspectorPanel: React.FC<TrayInspectorPanelProps> = ({
             <code className="text-violet-300">*OFF</code> CC).
           </p>
         </div>
-        <button
-          type="button"
-          disabled={loading}
-          onClick={() => void runInspect()}
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 font-semibold text-xs cursor-pointer"
-        >
-          <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-          {loading ? 'Indexing Tray & Mods...' : 'Scan Tray Folder'}
-        </button>
+        <div className="flex items-center gap-2.5 flex-wrap">
+          {lastScannedLabel && (
+            <span className="inline-flex items-center gap-1 text-[11px] text-slate-400">
+              <Clock className="w-3 h-3 text-slate-500" />
+              Last scanned {lastScannedLabel}
+            </span>
+          )}
+          <button
+            type="button"
+            disabled={loading}
+            onClick={() => void runInspect()}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 font-semibold text-xs cursor-pointer"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            {loading ? 'Indexing Tray & Mods...' : 'Scan Tray Folder'}
+          </button>
+        </div>
       </div>
 
       {!report ? (
@@ -599,42 +717,68 @@ export const TrayInspectorPanel: React.FC<TrayInspectorPanelProps> = ({
 
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-3">
             {/* Left list of Tray items */}
-            <div className="lg:col-span-5 rounded-xl border border-slate-800 bg-slate-900/60 divide-y divide-slate-800/80 max-h-[480px] overflow-y-auto">
+            <div className="lg:col-span-5 rounded-xl border border-slate-800 bg-slate-900/60 divide-y divide-slate-800/80 max-h-[520px] overflow-y-auto">
               {filtered.map((item) => {
                 const selected = activeItem?.trayId === item.trayId;
+                const metaSnippet =
+                  item.kind === 'household'
+                    ? item.simCount
+                      ? `${item.simCount} Sim${item.simCount === 1 ? '' : 's'}`
+                      : null
+                    : item.lotSize ?? null;
                 return (
                   <button
                     key={item.trayId}
                     type="button"
                     onClick={() => setSelectedTrayId(item.trayId)}
-                    className={`w-full text-left px-3.5 py-2.5 transition-colors cursor-pointer ${
+                    className={`w-full text-left px-3 py-2.5 transition-colors cursor-pointer flex items-center gap-3 ${
                       selected ? 'bg-emerald-500/15' : 'hover:bg-slate-800/60'
                     }`}
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-100 truncate">
+                    {item.thumbnailDataUrl ? (
+                      <img
+                        src={item.thumbnailDataUrl}
+                        alt={item.name}
+                        className="w-11 h-11 rounded-lg object-cover border border-slate-700/80 bg-slate-950 shrink-0"
+                      />
+                    ) : (
+                      <div className="w-11 h-11 rounded-lg border border-slate-800 bg-slate-950 flex items-center justify-center shrink-0">
                         {item.kind === 'household' ? (
-                          <Users className="w-3.5 h-3.5 text-violet-400 shrink-0" />
+                          <Users className="w-4 h-4 text-violet-400" />
                         ) : item.kind === 'lot' ? (
-                          <Home className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                          <Home className="w-4 h-4 text-emerald-400" />
                         ) : (
-                          <Box className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                          <Box className="w-4 h-4 text-sky-400" />
                         )}
-                        <span className="truncate">{item.name}</span>
-                      </span>
-                      <span className="text-[10px] px-1.5 py-0.2 rounded bg-slate-800 text-slate-300 tabular-nums shrink-0">
-                        {item.matchedCc.length} CC
-                      </span>
-                    </div>
-                    <div className="flex items-center justify-between gap-2 mt-1 text-[11px] text-slate-400">
-                      <span className="truncate">
-                        {item.creatorName ? `by ${item.creatorName}` : item.kind}
-                      </span>
-                      {item.disabledCcCount > 0 && (
-                        <span className="text-violet-300 font-medium shrink-0">
-                          {item.disabledCcCount} disabled (*OFF)
+                      </div>
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-slate-100 truncate">
+                          {item.name}
                         </span>
-                      )}
+                        <div className="flex items-center gap-1 shrink-0">
+                          {item.usesModdedContent && (
+                            <span className="text-[9px] px-1.5 py-0.2 rounded bg-sky-500/20 border border-sky-500/35 text-sky-300 font-semibold">
+                              CC
+                            </span>
+                          )}
+                          <span className="text-[10px] px-1.5 py-0.2 rounded bg-slate-800 text-slate-300 tabular-nums">
+                            {item.matchedCc.length} CC
+                          </span>
+                        </div>
+                      </div>
+                      <div className="flex items-center justify-between gap-2 mt-1 text-[11px] text-slate-400">
+                        <span className="truncate">
+                          {item.creatorName ? `by ${item.creatorName}` : item.kind}
+                          {metaSnippet ? ` • ${metaSnippet}` : ''}
+                        </span>
+                        {item.disabledCcCount > 0 && (
+                          <span className="text-violet-300 font-medium shrink-0">
+                            {item.disabledCcCount} OFF
+                          </span>
+                        )}
+                      </div>
                     </div>
                   </button>
                 );
@@ -642,24 +786,99 @@ export const TrayInspectorPanel: React.FC<TrayInspectorPanelProps> = ({
             </div>
 
             {/* Right detail pane */}
-            <div className="lg:col-span-7 rounded-xl border border-slate-800 bg-slate-900/60 p-4 space-y-3 max-h-[480px] overflow-y-auto">
+            <div className="lg:col-span-7 rounded-xl border border-slate-800 bg-slate-900/60 p-4 space-y-3 max-h-[520px] overflow-y-auto">
               {activeItem ? (
                 <>
-                  <div>
-                    <div className="flex items-center justify-between gap-2">
-                      <h3 className="text-sm font-bold text-slate-100">{activeItem.name}</h3>
-                      <span className="text-[10px] font-mono text-slate-500">
-                        {activeItem.trayId} • {formatBytes(activeItem.totalSizeBytes)}
-                      </span>
-                    </div>
-                    {activeItem.creatorName && (
-                      <div className="text-xs text-slate-400">
-                        Creator: <strong className="text-slate-200">{activeItem.creatorName}</strong>
+                  <div className="flex items-start gap-3.5">
+                    {activeItem.thumbnailDataUrl ? (
+                      <img
+                        src={activeItem.thumbnailDataUrl}
+                        alt={activeItem.name}
+                        className="w-24 h-24 rounded-xl object-cover border border-slate-700/80 bg-slate-950 shrink-0 shadow-md"
+                      />
+                    ) : (
+                      <div className="w-20 h-20 rounded-xl border border-slate-800 bg-slate-950 flex items-center justify-center shrink-0">
+                        {activeItem.kind === 'household' ? (
+                          <Users className="w-7 h-7 text-violet-400" />
+                        ) : activeItem.kind === 'lot' ? (
+                          <Home className="w-7 h-7 text-emerald-400" />
+                        ) : (
+                          <Box className="w-7 h-7 text-sky-400" />
+                        )}
                       </div>
                     )}
-                    {activeItem.description && (
-                      <p className="text-xs text-slate-400 mt-1">{activeItem.description}</p>
-                    )}
+                    <div className="min-w-0 flex-1 space-y-1.5">
+                      <div className="flex items-start justify-between gap-2 flex-wrap">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <h3 className="text-sm font-bold text-slate-100">{activeItem.name}</h3>
+                          <span className="text-[10px] px-1.5 py-0.2 rounded bg-slate-800 text-slate-300 capitalize">
+                            {activeItem.kind}
+                          </span>
+                          {activeItem.usesModdedContent && (
+                            <span className="text-[10px] px-1.5 py-0.2 rounded bg-sky-500/20 border border-sky-500/35 text-sky-300 font-semibold">
+                              Uses Custom Content
+                            </span>
+                          )}
+                        </div>
+                        <span className="text-[10px] font-mono text-slate-500">
+                          {activeItem.trayId} • {formatBytes(activeItem.totalSizeBytes)}
+                        </span>
+                      </div>
+
+                      {activeItem.creatorName && (
+                        <div className="text-xs text-slate-400">
+                          Creator:{' '}
+                          <strong className="text-slate-200">{activeItem.creatorName}</strong>
+                        </div>
+                      )}
+
+                      {/* Rich Household / Lot Metadata Chips */}
+                      <div className="flex items-center gap-1.5 flex-wrap text-[11px]">
+                        {activeItem.simCount != null && activeItem.simCount > 0 && (
+                          <span className="px-2 py-0.5 rounded bg-violet-500/15 border border-violet-500/30 text-violet-200">
+                            {activeItem.simCount} Sim{activeItem.simCount === 1 ? '' : 's'}
+                          </span>
+                        )}
+                        {activeItem.householdFunds != null && (
+                          <span className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-200 tabular-nums">
+                            §{activeItem.householdFunds.toLocaleString()}
+                          </span>
+                        )}
+                        {activeItem.lotSize && (
+                          <span className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-200">
+                            {activeItem.lotSize}
+                          </span>
+                        )}
+                        {activeItem.lotPrice != null && activeItem.lotPrice > 0 && (
+                          <span className="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-amber-200 tabular-nums">
+                            §{activeItem.lotPrice.toLocaleString()}
+                          </span>
+                        )}
+                        {activeItem.bedrooms != null && activeItem.bedrooms > 0 && (
+                          <span className="px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-300">
+                            {activeItem.bedrooms} Bed
+                          </span>
+                        )}
+                        {activeItem.bathrooms != null && activeItem.bathrooms > 0 && (
+                          <span className="px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-300">
+                            {activeItem.bathrooms} Bath
+                          </span>
+                        )}
+                      </div>
+
+                      {activeItem.simNames && activeItem.simNames.length > 0 && (
+                        <div className="text-[11px] text-slate-300">
+                          <span className="text-slate-500">Sims:</span>{' '}
+                          {activeItem.simNames.join(', ')}
+                        </div>
+                      )}
+
+                      {activeItem.description && (
+                        <p className="text-xs text-slate-400 mt-1 whitespace-pre-line">
+                          {activeItem.description}
+                        </p>
+                      )}
+                    </div>
                   </div>
 
                   <div className="space-y-1.5">

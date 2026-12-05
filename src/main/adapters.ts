@@ -13,10 +13,12 @@ import {
   evaluateModUpdate,
   extractNewestDateFromText,
   extractVersionFromText,
+  isValidModDependencyName,
   normalizeModSourceUrl,
   parseDateVersionToIso,
   parseFlexibleDateToMs,
   pickBestRemoteFileForMod,
+  sanitizeModDependencyName,
   stripRequirementScopePrefix,
 } from '../shared/normalize';
 import { matchSims4PackRequirement } from '../shared/sims4-packs';
@@ -214,33 +216,46 @@ export function extractRequirementsFromHtml(html: string): ModRequirement[] {
   const results: ModRequirement[] = [];
   const seen = new Set<string>();
 
+  // Strip <script>, <style>, and <noscript> blocks FIRST so JSON-LD / JS strings
+  // (like "\u00a0WickedWhims\n \n\n/r/...") can never leak into extracted requirements!
+  const cleanHtml = html
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<noscript[\s\S]*?<\/noscript>/gi, ' ');
+
   const pushReq = (rawName: string, rawUrl?: string | null) => {
-    const baseClean = stripHtml(rawName)
-      .replace(/^[\s,:;•*\-–]+|[\s,:;•*\-–.!?]+$/g, '')
-      .replace(/^(?:and|or)\s+/i, '')
-      .trim();
-    const clean = stripRequirementScopePrefix(baseClean);
-    if (!clean || clean.length < 2 || clean.length > 90) return;
+    const baseClean = sanitizeModDependencyName(stripHtml(rawName));
+    const clean = sanitizeModDependencyName(stripRequirementScopePrefix(baseClean));
+    const url =
+      rawUrl && /^https?:\/\//i.test(rawUrl) && !NON_MOD_REQ_HOST_RE.test(rawUrl)
+        ? rawUrl
+        : null;
     if (
-      /^(?:here|link|click here|download|patreon|discord|none|n\/a|nothing|independent\s+meshes?|no\s+requir(?:es?|ements?)(?:\s+needed)?|none\s+required)$/i.test(
-        clean
-      )
+      !isValidModDependencyName(clean, {
+        hasExplicitLink: Boolean(url),
+        allowSims4Packs: true,
+      })
     ) {
       return;
     }
-    const url = rawUrl && /^https?:\/\//i.test(rawUrl) && !NON_MOD_REQ_HOST_RE.test(rawUrl)
-      ? rawUrl
-      : null;
     const key = clean.toLowerCase();
     if (seen.has(key)) return;
     seen.add(key);
     results.push({ name: clean, url });
   };
 
-  for (const m of html.matchAll(
-    /(?:requirements?|requires|required\s+mods?|dependencies)\s*:?\s*(?:<\/(?:strong|b|u|span|em|h[1-6])>\s*)*([\s\S]{1,900}?)(?:<\/p>|<\/div>|<\/ul>|<\/ol>|<hr|translations?\s*:|thanks\s+to|changelog|credits?\s*:)/gi
+  for (const m of cleanHtml.matchAll(
+    /(?:(^|>|\n)\s*(?:<(?:strong|b|u|span|em|h[1-6]|p|li|div)[^>]*>\s*)*)?(requirements?|requires|required\s+mods?|dependencies)\s*([:\-–])?\s*(?:<\/(?:strong|b|u|span|em|h[1-6])>\s*)*([\s\S]{1,650}?)(?:<\/p>|<\/div>|<\/ul>|<\/ol>|<hr|translations?\s*:|thanks\s+to|changelog|credits?\s*:)/gi
   )) {
-    const block = m[1];
+    const atBoundary = Boolean(m[1]);
+    const keyword = (m[2] || '').toLowerCase();
+    const hasPunctLabel = Boolean(m[3]);
+    const block = m[4];
+    const isStructuredHeading =
+      hasPunctLabel ||
+      (atBoundary && keyword !== 'requires') ||
+      /^required\s+mods?$|^dependencies$|^requirements?$/i.test(keyword);
+
     let foundLink = false;
     for (const a of block.matchAll(/<a[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi)) {
       const href = a[1];
@@ -251,10 +266,27 @@ export function extractRequirementsFromHtml(html: string): ModRequirement[] {
         foundLink = true;
       }
     }
-    if (!foundLink) {
-      const plain = stripHtml(block);
-      for (const part of plain.split(/,|;|\band\b|\n/i)) {
-        pushReq(part, null);
+
+    // For unlinked plain-text requirements, ONLY parse structured headings ("Requirements:",
+    // "Required Mods:", "Dependencies:") and stop at the first sentence terminator so ordinary
+    // mid-paragraph prose ("This mod requires ... Without it, animations will be missing...")
+    // is never shredded into bogus dependencies.
+    if (!foundLink && isStructuredHeading) {
+      const plain = stripHtmlPreserveLines(block);
+      const sentences = plain.split(/(?<=[.!?])(?:\s+|\n+)(?=[A-Z•\-*])/);
+      for (let i = 0; i < sentences.length; i++) {
+        const seg = sentences[i].trim();
+        if (!seg) continue;
+        // Always inspect the first segment; for later segments after a period/exclamation,
+        // only keep explicit sub-mod label lines ("Bonus Trait: ...") or bulleted items
+        // so explanatory prose ("Without it, animations will be missing...") is skipped.
+        const isLabeledOrBulleted =
+          /^[•\-*]\s*\S/.test(seg) ||
+          /^[A-Za-z0-9][A-Za-z0-9\s/+&-]{1,35}:\s+\S/.test(seg);
+        if (i > 0 && !isLabeledOrBulleted) break;
+        for (const part of seg.split(/,|;|\band\b|\n/i)) {
+          pushReq(part, null);
+        }
       }
     }
     if (results.length >= 10) break;
@@ -1578,6 +1610,11 @@ export async function checkTrackedModUpdate(
   }
 }
 
+interface CurseForgeFileDependencyDto {
+  modId: number;
+  relationType: number; // 3 = RequiredDependency
+}
+
 interface CurseForgeModDto {
   id: number;
   name: string;
@@ -1585,6 +1622,7 @@ interface CurseForgeModDto {
   isAvailable?: boolean;
   allowModDistribution?: boolean | null;
   dateModified?: string;
+  links?: { websiteUrl?: string };
   latestFiles?: Array<{
     displayName?: string;
     fileName?: string;
@@ -1593,7 +1631,68 @@ interface CurseForgeModDto {
     isAvailable?: boolean;
     downloadUrl?: string | null;
     modules?: Array<{ name?: string }>;
+    dependencies?: CurseForgeFileDependencyDto[];
   }>;
+}
+
+const cfDependencyMetaCache = new Map<number, ModRequirement>();
+
+/**
+ * Resolve structured CurseForge Required Dependencies (relationType === 3) from a mod's
+ * latestFile into official mod names + CurseForge URLs via a single cached batch POST /v1/mods.
+ */
+export async function resolveCurseForgeRequiredDependencies(
+  cfMod: CurseForgeModDto,
+  latestFile: NonNullable<CurseForgeModDto['latestFiles']>[number] | undefined,
+  apiKey: string,
+  fetchImpl: typeof fetch = globalThis.fetch
+): Promise<ModRequirement[]> {
+  const depSource = latestFile?.dependencies?.length
+    ? latestFile.dependencies
+    : (cfMod.latestFiles ?? []).flatMap((f) => f.dependencies ?? []);
+
+  const requiredIds = Array.from(
+    new Set(
+      depSource
+        .filter((d) => d && d.relationType === 3 && Number.isSafeInteger(d.modId) && d.modId > 0 && d.modId !== cfMod.id)
+        .map((d) => d.modId)
+    )
+  );
+  if (requiredIds.length === 0) return [];
+
+  const missingIds = requiredIds.filter((id) => !cfDependencyMetaCache.has(id));
+  if (missingIds.length > 0 && apiKey.trim()) {
+    try {
+      const resp = await fetchImpl('https://api.curseforge.com/v1/mods', {
+        method: 'POST',
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+          'x-api-key': apiKey.trim(),
+        },
+        body: JSON.stringify({ modIds: missingIds }),
+      });
+      if (resp.ok) {
+        const json = (await resp.json()) as {
+          data?: Array<{ id: number; name?: string; links?: { websiteUrl?: string } }>;
+        };
+        for (const depMod of json.data ?? []) {
+          if (depMod.id && depMod.name?.trim()) {
+            cfDependencyMetaCache.set(depMod.id, {
+              name: depMod.name.trim(),
+              url: depMod.links?.websiteUrl?.trim() || null,
+            });
+          }
+        }
+      }
+    } catch {
+      // non-fatal: never break an update check if dependency resolution fails
+    }
+  }
+
+  return requiredIds
+    .map((id) => cfDependencyMetaCache.get(id))
+    .filter((r): r is ModRequirement => Boolean(r));
 }
 
 async function checkCurseForgeApi(
@@ -1756,6 +1855,16 @@ async function checkCurseForgeApi(
       directDownloadStatus,
       lastError: null,
     });
+
+    // Auto-persist official CurseForge Relations -> Required Dependencies (relationType === 3)
+    const cfRequiredDeps = await resolveCurseForgeRequiredDependencies(
+      cfMod,
+      latestFile,
+      apiKey
+    );
+    if (cfRequiredDeps.length > 0) {
+      db.mergeTrackedModDependencies(mod.id, cfRequiredDeps);
+    }
 
     const optOutNote =
       directDownloadStatus === 'opt_out'
@@ -2728,6 +2837,12 @@ export async function probeModSourceUrl(
                 : latestFile && latestFile.downloadUrl === null
                   ? 'opt_out'
                   : 'unknown';
+          const cfRequiredDeps = await resolveCurseForgeRequiredDependencies(
+            cfMod,
+            latestFile,
+            curseforgeApiKey.trim(),
+            fetchImpl
+          );
           const cfResult: UrlProbeResult = {
             ok: true,
             canonicalUrl: cfMod.links?.websiteUrl || normalized,
@@ -2737,6 +2852,7 @@ export async function probeModSourceUrl(
             author: cfMod.authors?.[0]?.name || null,
             version,
             updatedAt: latestFile?.fileDate ?? cfMod.dateModified ?? null,
+            requirements: cfRequiredDeps.length > 0 ? cfRequiredDeps : undefined,
             directDownloadStatus,
             requiresBrowser: false,
             message: `Fetched "${cfMod.name}" from CurseForge API.`,
@@ -3180,6 +3296,9 @@ export const BROWSER_PAGE_INSPECT_SCRIPT = `(() => {
     .replace(/\\s*[-|–]\\s*(?:Download|Files)\\s*[-|–].*$/i, '')
     .replace(/\\s*[-|–]\\s*(?:The\\s+Sims\\s+4\\s+[^-|–]*[-|–]\\s*|Sims\\s*4\\s+Downloads\\s*[-|–]\\s*)?(LoversLab|Wicked\\.?CC|CurseForge|Patreon|Mod\\s*The\\s*Sims|Sim\\s*File\\s*Share|MediaFire|The\\s+Sims\\s+Resource|TSR).*$/i, '')
     .trim();
+  if (site === 'curseforge') {
+    rawTitle = rawTitle.replace(/^download\\s+/i, '').trim();
+  }
   let mediaFireSharedAuthor = null;
   if (site === 'mediafire') {
     const mfBanner = /^([^\\n]{2,80})\\s+shared\\s+by\\s+"([^"]{1,60})"/im.exec(bodyText.slice(0, 4000));
@@ -3613,19 +3732,23 @@ export const BROWSER_PAGE_INSPECT_SCRIPT = `(() => {
       if (right.length >= 3) stripped = right;
     }
     const clean = cleanMetaText(stripped);
-    if (!clean || clean.length < 2 || clean.length > 90) return;
-    if (/^(?:here|link|click here|download|patreon|discord|none|n\\/a|nothing|independent\\s+meshes?|no\\s+requir(?:es?|ements?)(?:\\s+needed)?|none\\s+required)$/i.test(clean)) return;
+    if (!clean || clean.length < 3 || clean.length > 90) return;
+    if (/\\\\u[0-9a-f]{4}|\\\\[nrt]|\\/r\\//i.test(clean)) return;
+    if (/^(?:too|also|it|this|that|both|all|more|here|link|click here|download|patreon|discord|none|n\\/a|nothing|independent\\s+meshes?|no\\s+requir(?:es?|ements?)(?:\\s+needed)?|none\\s+required)$/i.test(clean)) return;
+    if (/^(?:but\\b|however\\b|without\\b|this\\s+mod\\b|the\\s+mod\\b|being\\s+|as\\s+well\\s+as\\b|will\\s+|only\\s+the\\b)/i.test(clean)) return;
+    if (/\\b(?:will\\s+not|will\\s+be|will\\s+work|will\\s+conflict|doesn['’]t|not\\s+necessary|overrides?\\s+the\\b|conflict(?:s)?\\s+with\\b|tunings?\\b|level\\s+\\d+\\b)/i.test(clean)) return;
+    const urlOut = rawUrl && /^https?:\\/\\//i.test(rawUrl) && !nonModReqRe.test(rawUrl) ? rawUrl : null;
+    if (!urlOut && (clean.split(/\\s+/).length > 7 || clean.length > 60)) return;
     const key = clean.toLowerCase();
     if (seenReq.has(key)) return;
     seenReq.add(key);
-    const urlOut = rawUrl && /^https?:\\/\\//i.test(rawUrl) && !nonModReqRe.test(rawUrl) ? rawUrl : null;
     requirements.push({ name: clean, url: urlOut });
   };
   document.querySelectorAll('p, li, div').forEach((el) => {
     if (requirements.length >= 10) return;
     const txt = (el.innerText || '').trim();
     if (!txt || txt.length > 500) return;
-    if (!/^(?:requirements?|requires|required\\s+mods?|dependencies)\\s*[:\\-–]?/i.test(txt)) return;
+    if (!/^(?:requirements?|required\\s+mods?|dependencies)\\s*[:\\-–]?/i.test(txt)) return;
     // Skip huge container divs that wrap an entire post
     if (el.children && el.querySelectorAll('p, div').length > 4) return;
     let foundLink = false;
@@ -3653,8 +3776,9 @@ export const BROWSER_PAGE_INSPECT_SCRIPT = `(() => {
       }
     }
     if (!foundLink) {
-      const afterLabel = txt.replace(/^(?:requirements?|requires|required\\s+mods?|dependencies)\\s*[:\\-–]?\\s*/i, '');
-      for (const part of afterLabel.split(/,|;|\\band\\b|\\n/i)) {
+      const afterLabel = txt.replace(/^(?:requirements?|required\\s+mods?|dependencies)\\s*[:\\-–]?\\s*/i, '');
+      const firstSentence = afterLabel.split(/(?<=[.!?])\\s+(?=[A-Z])/)[0] || afterLabel;
+      for (const part of firstSentence.split(/,|;|\\band\\b|\\n/i)) {
         addReq(part, null);
       }
     }
@@ -3691,6 +3815,7 @@ export const BROWSER_PAGE_INSPECT_SCRIPT = `(() => {
 export const BROWSER_CATALOG_EXTRACT_SCRIPT = `(() => {
   const pageUrl = window.location.href;
   const host = window.location.hostname.toLowerCase();
+  const pathname = window.location.pathname || '/';
   let site = 'generic';
   if (host.includes('loverslab.com')) site = 'loverslab';
   else if (host.includes('wicked.cc')) site = 'wickedcc';
@@ -3704,39 +3829,107 @@ export const BROWSER_CATALOG_EXTRACT_SCRIPT = `(() => {
   const pageTitle = (document.querySelector('h1')?.innerText || document.title || '').trim() || null;
   let author = null;
   if (site === 'patreon') {
-    const h = document.querySelector('[data-tag="creator-public-page-name"], h1');
-    if (h) author = (h.innerText || '').trim();
+    const h = document.querySelector('[data-tag="creator-public-page-name"], header h1, main h1, h1');
+    const candidate = h ? (h.innerText || '').trim() : '';
+    if (candidate && !/^collections?$/i.test(candidate)) author = candidate;
+    if (!author) {
+      const m = /\\/(?:cw\\/|c\\/)?([^/?#]+)(?:\\/(?:collections|posts|home|shop))?/i.exec(pathname);
+      if (m && !['posts', 'collection', 'collections', 'home', 'login'].includes(m[1].toLowerCase())) {
+        author = decodeURIComponent(m[1]);
+      }
+    }
+  } else if (site === 'wickedcc') {
+    const h1 = (document.querySelector('h1')?.innerText || '').trim();
+    const m = /\\/(?:author|creator|creators)\\/([^/?#]+)/i.exec(pathname);
+    author = h1 || (m ? decodeURIComponent(m[1]).replace(/[-_]+/g, ' ') : null);
   } else if (site === 'curseforge') {
-    const m = /\\/members\\/([^/?#]+)/i.exec(window.location.pathname);
+    const m = /\\/members\\/([^/?#]+)/i.exec(pathname);
     if (m) author = decodeURIComponent(m[1]);
   } else if (site === 'tsr') {
-    const m = /\\/artists\\/([^/?#]+)/i.exec(window.location.pathname);
+    const m = /\\/artists\\/([^/?#]+)/i.exec(pathname);
     if (m) author = decodeURIComponent(m[1]).replace(/[-_]+/g, ' ');
   }
 
-  const navIgnoreRe = /^(?:home|about|shop|membership|collections?|posts?|downloads?|files?|next|prev(?:ious)?|back|sign\\s*in|log\\s*in|register|join|terms|privacy|help|faq|support|comments?|likes?|share|more|view\\s+all|read\\s+more|see\\s+more|download|patrons?|creator\\s+terms\\s+of\\s+use)$/i;
+  const navIgnoreRe = /^(?:home|about|shop|membership|collections?|posts?|downloads?|files?|next|prev(?:ious)?|back|sign\\s*in|log\\s*in|register|join|terms|privacy|help|faq|support|comments?|likes?|share|more|view\\s+all|read\\s+more|see\\s+more|download|patrons?|creator\\s+terms\\s+of\\s+use|categories|tags|creators|contact|mods|animations|body|clothing|accessories|objects|translations|other|sort\\s+by.*|\\d+)$/i;
+  const paginationUrlRe = /(?:\\/page\\/\\d+\\/?$|[?&]page=\\d+)/i;
+  const nonItemPathRe = /\\/(?:categories?|tags?|creators?|authors?|about|contact|terms|privacy|faq|support|search|login|register|account|profile|settings|discord|twitter|bluesky|where-to-start|how-to-install)(?:\\/|$)/i;
+
   const items = [];
   const seen = new Set();
 
-  const addItem = (title, href, dateText) => {
-    const t = String(title || '').replace(/\\s+/g, ' ').trim();
-    if (!t || t.length < 3 || t.length > 180 || navIgnoreRe.test(t)) return;
-    let absHref = '';
+  const resolveUrl = (href) => {
     try {
-      absHref = href ? new URL(href, pageUrl).toString() : pageUrl;
+      return href ? new URL(href, pageUrl).toString() : '';
     } catch {
-      absHref = pageUrl;
+      return '';
     }
+  };
+
+  const addItem = (title, href, dateText, isLocked) => {
+    const rawLine = String(title || '').split(/\\r?\\n/).map((s) => s.trim()).filter(Boolean)[0] || '';
+    const t = rawLine.replace(/\\s+/g, ' ').trim();
+    if (!t || t.length < 3 || t.length > 180 || navIgnoreRe.test(t)) return;
+    const absHref = resolveUrl(href) || pageUrl;
     if (!/^https?:/i.test(absHref)) return;
-    const key = absHref.split('#')[0].toLowerCase() + '::' + t.toLowerCase();
+    if (paginationUrlRe.test(absHref)) return;
+    const key = absHref.split('#')[0].split('?')[0].toLowerCase();
     if (seen.has(key)) return;
     seen.add(key);
     items.push({
       title: t,
       url: absHref,
-      dateText: dateText ? String(dateText).trim() : null
+      dateText: dateText ? String(dateText).trim() : null,
+      isLocked: Boolean(isLocked)
     });
   };
+
+  const extractCardTitle = (a, card) => {
+    const attrTitle = (a.getAttribute('title') || a.getAttribute('aria-label') || '').trim();
+    const imgAlt = (a.querySelector?.('img')?.getAttribute('alt') || card?.querySelector?.('img')?.getAttribute('alt') || '').trim();
+    const heading = card?.querySelector?.('h1, h2, h3, h4, [data-tag="post-title"], [class*="title" i]');
+    const headingText = heading ? (heading.textContent || heading.innerText || '').trim() : '';
+    const rawInner = (a.innerText || a.textContent || '').trim();
+    const firstLine = rawInner.split(/\\r?\\n/).map((s) => s.trim()).filter((s) => s && !navIgnoreRe.test(s))[0] || '';
+    const best = [attrTitle, headingText, firstLine, imgAlt].find(
+      (c) => c && c.length >= 3 && !navIgnoreRe.test(c) && !/\\.{3}$|…$/.test(c)
+    );
+    return best || headingText || firstLine || imgAlt || attrTitle;
+  };
+
+  const detectCardLocked = (card) => {
+    if (!card || site !== 'patreon') return false;
+    const txt = (card.innerText || card.textContent || '').toLowerCase();
+    if (/\\b(?:join\\s+to\\s+unlock|upgrade\\s+to\\s+unlock|unlock\\s+this\\s+post|unlock\\s+post|locked)\\b/.test(txt)) {
+      return true;
+    }
+    return Boolean(card.querySelector?.('[data-tag*="locked" i], [aria-label*="locked" i]'));
+  };
+
+  // Patreon /collections hub detection
+  let patreonPostsUrl = null;
+  const patreonCollections = [];
+  if (site === 'patreon') {
+    const colMatch = /^(\\/(?:cw\\/|c\\/)?[^/?#]+)\\/collections\\/?$/i.exec(pathname);
+    if (colMatch) {
+      patreonPostsUrl = resolveUrl(colMatch[1] + '/posts');
+      const colSeen = new Set();
+      document.querySelectorAll('a[href*="/collection/"]').forEach((a) => {
+        if (a.closest?.('nav, header, footer')) return;
+        const abs = resolveUrl(a.getAttribute('href') || a.href || '');
+        if (!abs || colSeen.has(abs.toLowerCase())) return;
+        const lines = (a.innerText || a.textContent || '').split(/\\r?\\n/).map((s) => s.trim()).filter(Boolean);
+        const countLine = lines.find((l) => /^\\d+$/.test(l)) || null;
+        const nameLine = lines.find((l) => !/^\\d+$/.test(l) && l.length >= 2) || (a.getAttribute('title') || '').trim();
+        if (!nameLine || navIgnoreRe.test(nameLine)) return;
+        colSeen.add(abs.toLowerCase());
+        patreonCollections.push({
+          title: nameLine,
+          url: abs,
+          countText: countLine
+        });
+      });
+    }
+  }
 
   const selectorsBySite = {
     patreon: [
@@ -3766,6 +3959,14 @@ export const BROWSER_CATALOG_EXTRACT_SCRIPT = `(() => {
       'a[href*="/file/"]'
     ],
     wickedcc: [
+      'a[href*="/mods/"]',
+      'a[href*="/animations/"]',
+      'a[href*="/objects/"]',
+      'a[href*="/body/"]',
+      'a[href*="/clothing/"]',
+      'a[href*="/accessories/"]',
+      'a[href*="/translations/"]',
+      'a[href*="/other/"]',
       'a[href*="/download"]',
       'article a[href], h2 a[href], h3 a[href]'
     ],
@@ -3787,21 +3988,119 @@ export const BROWSER_CATALOG_EXTRACT_SCRIPT = `(() => {
   }
 
   for (const a of allAnchors) {
-    if (a.closest('nav, header, footer')) continue;
+    if (a.closest?.('nav, header, footer')) continue;
     const href = a.getAttribute('href') || a.href || '';
-    const text = (a.innerText || a.textContent || a.getAttribute('title') || a.getAttribute('aria-label') || '').trim();
-    const card = a.closest('article, li, tr, [data-tag="post-card"], .ipsDataItem, .project-card');
-    const timeEl = card ? card.querySelector('time') : null;
-    const dateText = timeEl ? (timeEl.getAttribute('datetime') || timeEl.innerText || '').trim() : null;
-    if (text && !navIgnoreRe.test(text)) {
-      addItem(text, href, dateText);
-    } else if (card) {
-      const heading = card.querySelector('h1, h2, h3, h4, [data-tag="post-title"]');
-      if (heading) {
-        addItem(heading.innerText || heading.textContent || '', href, dateText);
+    const abs = resolveUrl(href);
+    if (!abs) continue;
+    try {
+      const u = new URL(abs);
+      if (site === 'wickedcc') {
+        const segs = u.pathname.split('/').filter(Boolean);
+        // Require a real item slug (e.g. /mods/onizu-toys or /onizu-animations), never bare /mods/ or /categories/...
+        if (segs.length < 2 && !/\\/(?:download)/i.test(u.pathname)) continue;
+        if (nonItemPathRe.test(u.pathname)) continue;
       }
+    } catch {
+      continue;
+    }
+    const card = a.closest?.('article, li, tr, [data-tag="post-card"], .ipsDataItem, .project-card, [class*="card" i], [class*="grid" i] > div');
+    const timeEl = card ? card.querySelector?.('time') : null;
+    const dateText = timeEl ? (timeEl.getAttribute('datetime') || timeEl.innerText || '').trim() : null;
+    const title = extractCardTitle(a, card);
+    if (title) {
+      addItem(title, abs, dateText, detectCardLocked(card));
     }
     if (items.length >= 250) break;
+  }
+
+  // Universal card fallback for custom creator sites / SPA grids when site-specific selectors find 0 items
+  if (items.length === 0 && patreonCollections.length === 0) {
+    const scope = document.querySelector('main') || document.body;
+    const anchors = scope ? scope.querySelectorAll('a[href]') : [];
+    for (const a of anchors) {
+      if (a.closest?.('nav, header, footer')) continue;
+      const href = a.getAttribute('href') || a.href || '';
+      const abs = resolveUrl(href);
+      if (!abs || paginationUrlRe.test(abs)) continue;
+      let parsedU;
+      try {
+        parsedU = new URL(abs);
+      } catch {
+        continue;
+      }
+      if (parsedU.href.split('#')[0] === pageUrl.split('#')[0]) continue;
+      if (nonItemPathRe.test(parsedU.pathname)) continue;
+      const segs = parsedU.pathname.split('/').filter(Boolean);
+      if (segs.length === 0) continue;
+      const card = a.closest?.('article, li, [class*="card" i], [class*="item" i], [class*="post" i]') || a.parentElement;
+      const hasVisualOrHeading = Boolean(
+        a.querySelector?.('img, h1, h2, h3, h4') ||
+        card?.querySelector?.('img, h1, h2, h3, h4')
+      );
+      if (!hasVisualOrHeading) continue;
+      const title = extractCardTitle(a, card);
+      if (title) {
+        addItem(title, abs, null, detectCardLocked(card));
+      }
+      if (items.length >= 250) break;
+    }
+  }
+
+  // Detect Next Page pagination link across wicked.cc, LoversLab, TSR, MTS, CurseForge, WordPress, etc.
+  let nextPageUrl = null;
+  const nextSelectors = [
+    'a[rel="next"]',
+    'link[rel="next"]',
+    '.ipsPagination_next:not(.ipsPagination_inactive) a[href]',
+    'a.next.page-numbers[href]',
+    'a[aria-label*="next" i][href]',
+    '.pagination a[href]',
+    'nav[aria-label*="pagination" i] a[href]'
+  ];
+  for (const sel of nextSelectors) {
+    if (nextPageUrl) break;
+    try {
+      const els = document.querySelectorAll(sel);
+      for (const el of els) {
+        const href = el.getAttribute('href') || el.href || '';
+        const abs = resolveUrl(href);
+        if (!abs || abs === pageUrl) continue;
+        const label = (el.innerText || el.textContent || el.getAttribute('aria-label') || '').trim().toLowerCase();
+        if (sel.includes('rel="next"') || sel.includes('ipsPagination_next') || sel.includes('next.page-numbers') || sel.includes('aria-label*="next"')) {
+          nextPageUrl = abs;
+          break;
+        }
+        if (/^(?:next|next\\s+page|›|»|>|→)$/.test(label)) {
+          nextPageUrl = abs;
+          break;
+        }
+      }
+    } catch {
+      // ignore selector error
+    }
+  }
+
+  // Fallback for Tailwind/Next.js pagination (e.g. wicked.cc) where buttons lack .pagination or rel="next"
+  if (!nextPageUrl) {
+    try {
+      const curPageMatch = /\\/page\\/(\\d+)\\/?(?:[?#]|$)|[?&]page=(\\d+)/i.exec(pageUrl);
+      const currentPageNum = curPageMatch ? Number(curPageMatch[1] || curPageMatch[2]) : 1;
+      const expectedNext = currentPageNum + 1;
+      const pageAnchors = document.querySelectorAll('a[href*="/page/"], a[href*="page="]');
+      for (const el of pageAnchors) {
+        const href = el.getAttribute('href') || el.href || '';
+        const abs = resolveUrl(href);
+        if (!abs || abs === pageUrl) continue;
+        const m = /\\/page\\/(\\d+)\\/?(?:[?#]|$)|[?&]page=(\\d+)/i.exec(abs);
+        const num = m ? Number(m[1] || m[2]) : 0;
+        if (num === expectedNext) {
+          nextPageUrl = abs;
+          break;
+        }
+      }
+    } catch {
+      // ignore
+    }
   }
 
   return {
@@ -3809,6 +4108,9 @@ export const BROWSER_CATALOG_EXTRACT_SCRIPT = `(() => {
     pageTitle,
     author,
     site,
-    items
+    items,
+    nextPageUrl,
+    patreonPostsUrl,
+    patreonCollections: patreonCollections.length > 0 ? patreonCollections : undefined
   };
 })()`;

@@ -168,8 +168,12 @@ export const UpdatePreviewModal: React.FC<UpdatePreviewModalProps> = ({
   // Analyze archive filename, open browser page metadata, and existing files on disk
   const initialContext = useMemo(() => {
     const archiveNaming = parseArchiveNaming(preview.archiveFileName);
-    const usablePageTitle =
+    const rawPageTitle =
       pageMeta?.title && !isPlaceholderPageTitle(pageMeta.title) ? pageMeta.title.trim() : null;
+    const usablePageTitle =
+      rawPageTitle && pageMeta?.site === 'curseforge'
+        ? rawPageTitle.replace(/^download\s+/i, '').trim() || rawPageTitle
+        : rawPageTitle;
     const cleanDefaultSourceUrl = defaultSourceUrl ? normalizeModSourceUrl(defaultSourceUrl) : '';
 
     const metaCheck =
@@ -342,12 +346,13 @@ export const UpdatePreviewModal: React.FC<UpdatePreviewModalProps> = ({
     } else if (isNewInstall && matchedAuthorFolder) {
       initialParentFolder = matchedAuthorFolder;
       initialExistingSelectedDir = matchedAuthorFolder;
-      if (preview.items.length > 1) {
-        // Multi-file CC set by an existing author -> neatly group inside Author/SetName/
+      const containsScriptFile = preview.items.some((i) => i.fileType === 'ts4script');
+      if (preview.items.length > 1 && !containsScriptFile) {
+        // Multi-file CC set (no scripts) by an existing author -> neatly group inside Author/SetName/
         initialPlacement = 'existing_subfolder';
         initialTargetDir = toPosixRelPath(`${matchedAuthorFolder}/${defaultChildName}`);
       } else {
-        // Single file by an existing author -> place safely into Author/ in shared manifest mode
+        // Single file OR script-bearing mod by an existing author -> keep safely at depth 1 inside Author/
         initialPlacement = 'existing_shared';
         initialTargetDir = matchedAuthorFolder;
       }
@@ -964,6 +969,7 @@ export const UpdatePreviewModal: React.FC<UpdatePreviewModalProps> = ({
         sourceUrl: cleanUrl,
         sourceSite: site,
         sourceExternalId: pageMeta?.sourceExternalId ?? null,
+        dependencies: pageMeta?.requirements?.length ? pageMeta.requirements : undefined,
         newVersion: version.trim() || null,
         ownershipMode: effectiveOwnershipMode,
         disabledOverrides,

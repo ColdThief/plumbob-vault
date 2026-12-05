@@ -24,6 +24,7 @@ import type {
   BrowserCatalogItem,
   BrowserNoticeEvent,
   BrowserPageMetadata,
+  CreatorCatalogLink,
   CurseForgeMatchCandidate,
   DownloadCacheReport,
   DownloadEvent,
@@ -72,6 +73,7 @@ import {
   matchInstalledModsOnCurseForge,
   parseCurseForgeInstallUrl,
   searchCurseForgeMods,
+  searchCurseForgeModsByAuthor,
   testCurseForgeApiConnection,
 } from './curseforge-matcher';
 import {
@@ -305,6 +307,16 @@ function inspectDownloadCacheDir(downloadsRoot: string): DownloadCacheReport {
 
 function setupBrowserSession(): void {
   const modSession = session.fromPartition(BROWSER_PARTITION);
+  // Strip Electron & app tokens so Google, Patreon, and Blogger treat the In-App Browser like standard desktop Chrome
+  const cleanChromeUa = modSession
+    .getUserAgent()
+    .replace(/\s*plumbob-vault\/[^\s]+/gi, '')
+    .replace(/\s*Electron\/[^\s]+/gi, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+  if (cleanChromeUa) {
+    modSession.setUserAgent(cleanChromeUa);
+  }
   const downloadsRoot = path.join(app.getPath('userData'), 'intercepted-downloads');
   fs.mkdirSync(downloadsRoot, { recursive: true });
 
@@ -505,6 +517,65 @@ function setupBrowserSession(): void {
           } catch {
             // non-fatal; keep whatever metadata was available
           }
+        }
+      }
+
+      // When CurseForge downloads from a /download/<fileId> countdown page ("Download <Mod Name>"),
+      // hydrate clean title (no "Download " prefix), author, version, numeric CF mod ID, and
+      // official Relations -> Required Dependencies via cached page metadata or the CurseForge API!
+      if (state === 'completed' && sourcePageUrl && detectSourceSite(sourcePageUrl) === 'curseforge') {
+        const cfApiKey = db.getSettings().curseforgeApiKey || '';
+        const cached = getCachedBrowserPageMeta(sourcePageUrl);
+        if (cached) {
+          pageMeta = {
+            ...(pageMeta ?? {
+              url: sourcePageUrl,
+              site: 'curseforge' as const,
+              title: null,
+              author: null,
+              version: null,
+              updatedAt: null,
+              isAuthOrChallengePage: false,
+            }),
+            title: cached.title || pageMeta?.title || null,
+            author: cached.author || pageMeta?.author || null,
+            version: cached.version || pageMeta?.version || null,
+            updatedAt: cached.updatedAt || pageMeta?.updatedAt || null,
+            sourceExternalId: cached.sourceExternalId || pageMeta?.sourceExternalId || null,
+            requirements: cached.requirements?.length ? cached.requirements : pageMeta?.requirements,
+          };
+          if (cached.url) resolvedSourcePageUrl = cached.url;
+        }
+        if (
+          cfApiKey.trim() &&
+          (!pageMeta?.sourceExternalId ||
+            !pageMeta?.version ||
+            !pageMeta?.requirements?.length ||
+            /^download\s+/i.test(pageMeta?.title ?? ''))
+        ) {
+          try {
+            const sessionFetch = modSession.fetch.bind(modSession) as typeof fetch;
+            const probed = await probeModSourceUrl(sourcePageUrl, cfApiKey, fetch, sessionFetch);
+            if (probed.ok) {
+              pageMeta = {
+                url: probed.canonicalUrl,
+                site: 'curseforge',
+                title: probed.title || pageMeta?.title || null,
+                author: probed.author || pageMeta?.author || null,
+                version: probed.version || pageMeta?.version || null,
+                updatedAt: probed.updatedAt || pageMeta?.updatedAt || null,
+                sourceExternalId: probed.sourceExternalId || pageMeta?.sourceExternalId || null,
+                requirements: probed.requirements?.length ? probed.requirements : pageMeta?.requirements,
+                isAuthOrChallengePage: false,
+              };
+              resolvedSourcePageUrl = probed.canonicalUrl;
+            }
+          } catch {
+            // non-fatal
+          }
+        }
+        if (pageMeta?.title) {
+          pageMeta.title = pageMeta.title.replace(/^download\s+/i, '').trim() || pageMeta.title;
         }
       }
       sendDownloadEvent({
@@ -1106,9 +1177,11 @@ function registerIpcHandlers(): void {
   });
 
   // -------------------- Health Tools --------------------
-  ipcMain.handle('health:scan', () =>
-    runHealthScanAsync(db, requireModsDir(), sendScanProgress)
-  );
+  ipcMain.handle('health:scan', async () => {
+    const report = await runHealthScanAsync(db, requireModsDir(), sendScanProgress);
+    db.saveCachedReport('health', report);
+    return report;
+  });
 
   ipcMain.handle('health:fix-depth', (_e, fileId: number) =>
     fixDepthIssueOnDisk(db, requireModsDir(), fileId)
@@ -1305,7 +1378,8 @@ function registerIpcHandlers(): void {
       _e,
       input: {
         authorName: string;
-        catalogUrl: string;
+        catalogUrl?: string;
+        catalogUrls?: CreatorCatalogLink[];
         platform?: SourceSite;
         notes?: string;
         ignoredItems?: string[];
@@ -1314,7 +1388,8 @@ function registerIpcHandlers(): void {
       db.upsertCreatorCollection({
         authorName: input.authorName,
         catalogUrl: input.catalogUrl,
-        platform: input.platform ?? detectCatalogPlatform(input.catalogUrl),
+        catalogUrls: input.catalogUrls,
+        platform: input.platform ?? (input.catalogUrl ? detectCatalogPlatform(input.catalogUrl) : undefined),
         notes: input.notes,
         ignoredItems: input.ignoredItems,
       })
@@ -1323,6 +1398,18 @@ function registerIpcHandlers(): void {
   ipcMain.handle('creators:delete-collection', (_e, authorKey: string) => {
     db.deleteCreatorCollection(authorKey);
   });
+
+  ipcMain.handle(
+    'creators:rename-author',
+    (_e, fromAuthorName: string, toAuthorName: string) =>
+      db.renameOrMergeAuthor(fromAuthorName, toAuthorName)
+  );
+
+  ipcMain.handle(
+    'creators:search-cf-author',
+    (_e, input: { authorName: string; knownCfModIds?: string[] }) =>
+      searchCurseForgeModsByAuthor(input, db.getSettings().curseforgeApiKey)
+  );
 
   ipcMain.handle(
     'creators:toggle-ignored',
@@ -1369,23 +1456,39 @@ function registerIpcHandlers(): void {
   );
 
   // 3. LastException / LastUIException Crash Analyzer
-  ipcMain.handle('exceptions:scan', () =>
-    scanExceptionLogs(db, requireModsDir(), getActiveGameDataDir())
-  );
+  ipcMain.handle('exceptions:scan', () => {
+    const res = scanExceptionLogs(db, requireModsDir(), getActiveGameDataDir());
+    db.saveCachedReport('exceptions', res);
+    return res;
+  });
 
   ipcMain.handle('exceptions:trash', (_e, absPath: string) =>
     trashExceptionLogOnDisk(getActiveGameDataDir(), absPath, (target) => shell.trashItem(target))
   );
 
   // 4. Dependency & Missing Mesh Checker
-  ipcMain.handle('health:check-dependencies', () =>
-    runDependencyAndMeshCheck(db, requireModsDir())
+  ipcMain.handle('health:check-dependencies', () => {
+    const rep = runDependencyAndMeshCheck(db, requireModsDir());
+    db.saveCachedReport('dependencies', rep);
+    return rep;
+  });
+
+  ipcMain.handle(
+    'health:remove-dependency',
+    (_e, trackedModId: number, dependencyName: string) => {
+      db.removeTrackedModDependency(trackedModId, dependencyName);
+    }
   );
 
   // 5. Tray / Household & Lot CC Inspector
-  ipcMain.handle('tray:inspect', () =>
-    inspectTrayItems(db, requireModsDir(), getActiveGameDataDir())
-  );
+  ipcMain.handle('tray:inspect', () => {
+    const rep = inspectTrayItems(db, requireModsDir(), getActiveGameDataDir());
+    db.saveCachedReport('tray', rep);
+    return rep;
+  });
+
+  // v0.8.1: Hydrate cached per-vault diagnostic reports across tabs & restarts
+  ipcMain.handle('reports:get-cached', () => db.getAllCachedReports());
 
   // 6. Auto-Organize Loose Files by Author (Preview-First)
   ipcMain.handle('organize:plan', (_e, scopeFolderRelPath?: string) =>

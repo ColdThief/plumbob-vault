@@ -22,13 +22,19 @@ import {
   BellOff,
   GitCompare,
   EyeOff,
+  FolderOpen,
+  Plus,
+  RefreshCw,
+  KeyRound,
 } from 'lucide-react';
 import type {
   AdBlockerStatus,
+  BrowserCatalogItem,
   CreatorCollectionCompareResult,
   CreatorCompareEntry,
   DownloadEvent,
   ModFileRecord,
+  PatreonCollectionLink,
   TrackedModRecord,
 } from '../../shared/types';
 import { canonicalSourceUrlKey } from '../../shared/normalize';
@@ -135,9 +141,20 @@ export const BrowserPane = forwardRef<BrowserPaneHandle, BrowserPaneProps>(
     const [inspecting, setInspecting] = useState(false);
     const [comparingCatalog, setComparingCatalog] = useState(false);
     const [compareResult, setCompareResult] = useState<CreatorCollectionCompareResult | null>(null);
+    const [compareAccumItems, setCompareAccumItems] = useState<BrowserCatalogItem[]>([]);
+    const [comparePagesScanned, setComparePagesScanned] = useState(0);
+    const [compareNextPageUrl, setCompareNextPageUrl] = useState<string | null>(null);
+    const [comparePatreonPostsUrl, setComparePatreonPostsUrl] = useState<string | null>(null);
+    const [comparePatreonCollections, setComparePatreonCollections] = useState<
+      PatreonCollectionLink[]
+    >([]);
+    const [hideLockedCompare, setHideLockedCompare] = useState(false);
     const [compareFilter, setCompareFilter] = useState<
       'missing' | 'installed_untracked' | 'installed_tracked' | 'ignored'
     >('missing');
+    const [hoverTargetUrl, setHoverTargetUrl] = useState('');
+    const [passkeyTipDismissed, setPasskeyTipDismissed] = useState(false);
+    const pendingAutoMergeRef = useRef(false);
     const [copiedTarget, setCopiedTarget] = useState(false);
     const [ready, setReady] = useState(false);
     const lastAutoInspectedNonceRef = useRef<number>(-1);
@@ -305,6 +322,14 @@ export const BrowserPane = forwardRef<BrowserPaneHandle, BrowserPaneProps>(
     if (!navRequest.url || navRequest.nonce === lastHandledNonceRef.current) return;
     if (!ready || !webviewRef.current) return;
     lastHandledNonceRef.current = navRequest.nonce;
+    // Clear any stale Compare Page drawer from a previous creator when opening a new external link
+    setCompareResult(null);
+    setCompareAccumItems([]);
+    setComparePagesScanned(0);
+    setCompareNextPageUrl(null);
+    setComparePatreonPostsUrl(null);
+    setComparePatreonCollections([]);
+    pendingAutoMergeRef.current = false;
     setAddressInput(navRequest.url);
     void webviewRef.current.loadURL(navRequest.url).catch(() => {});
   }, [navRequest, ready]);
@@ -357,11 +382,17 @@ export const BrowserPane = forwardRef<BrowserPaneHandle, BrowserPaneProps>(
       }
     };
 
+    const onUpdateTargetUrl = (e: Event) => {
+      const evt = e as Event & { url?: string };
+      setHoverTargetUrl((evt.url || '').trim());
+    };
+
     wv.addEventListener('dom-ready', onDomReady);
     wv.addEventListener('did-start-loading', onStartLoading);
     wv.addEventListener('did-stop-loading', onStopLoading);
     wv.addEventListener('did-navigate', onNavigate);
     wv.addEventListener('did-navigate-in-page', onNavigate);
+    wv.addEventListener('update-target-url', onUpdateTargetUrl);
 
     return () => {
       wv.removeEventListener('dom-ready', onDomReady);
@@ -369,6 +400,7 @@ export const BrowserPane = forwardRef<BrowserPaneHandle, BrowserPaneProps>(
       wv.removeEventListener('did-stop-loading', onStopLoading);
       wv.removeEventListener('did-navigate', onNavigate);
       wv.removeEventListener('did-navigate-in-page', onNavigate);
+      wv.removeEventListener('update-target-url', onUpdateTargetUrl);
     };
   }, []);
 
@@ -406,33 +438,61 @@ export const BrowserPane = forwardRef<BrowserPaneHandle, BrowserPaneProps>(
     }
   };
 
-  const handleCompareCatalogPage = async () => {
+  const runCompareCatalogPage = async (mergeWithExisting = false) => {
     if (!webviewRef.current || !ready) return;
     setComparingCatalog(true);
     try {
       const wcId = webviewRef.current.getWebContentsId();
       const extracted = await window.api.inspectBrowserCatalog(wcId);
       const authorGuess =
+        (mergeWithExisting && compareResult?.authorName) ||
         extracted.author ||
         (extracted.pageTitle ? extracted.pageTitle.split(/[-|–:]/)[0]?.trim() : '') ||
         'Creator';
+
+      const combinedItems = mergeWithExisting
+        ? [...compareAccumItems, ...extracted.items]
+        : extracted.items;
+
+      setCompareAccumItems(combinedItems);
+      setComparePagesScanned((prev) => (mergeWithExisting ? prev + 1 : 1));
+      setCompareNextPageUrl(extracted.nextPageUrl ?? null);
+      setComparePatreonPostsUrl(extracted.patreonPostsUrl ?? null);
+      if (extracted.patreonCollections && extracted.patreonCollections.length > 0) {
+        setComparePatreonCollections(extracted.patreonCollections);
+      } else if (!mergeWithExisting) {
+        setComparePatreonCollections([]);
+      }
+
       const compared = await window.api.compareCreatorCatalog({
         authorName: authorGuess,
         pageUrl: extracted.pageUrl,
-        items: extracted.items,
+        items: combinedItems,
       });
       setCompareResult(compared);
-      setCompareFilter(
-        compared.missingCount > 0
-          ? 'missing'
-          : compared.installedUntrackedCount > 0
-            ? 'installed_untracked'
-            : 'installed_tracked'
-      );
+      if (!mergeWithExisting) {
+        setCompareFilter(
+          compared.missingCount > 0
+            ? 'missing'
+            : compared.installedUntrackedCount > 0
+              ? 'installed_untracked'
+              : 'installed_tracked'
+        );
+      }
     } finally {
       setComparingCatalog(false);
     }
   };
+
+  // Auto-merge the next page once navigation finishes after clicking "Next Page & Merge →"
+  useEffect(() => {
+    if (!pendingAutoMergeRef.current || isLoading || !ready) return;
+    pendingAutoMergeRef.current = false;
+    const timer = setTimeout(() => {
+      void runCompareCatalogPage(true);
+    }, 650);
+    return () => clearTimeout(timer);
+  }, [isLoading, ready]);
 
   const handleToggleIgnoreCompareEntry = async (
     entry: CreatorCompareEntry,
@@ -448,6 +508,7 @@ export const BrowserPane = forwardRef<BrowserPaneHandle, BrowserPaneProps>(
         url: e.url,
         dateText: e.dateText,
         qualityVariant: e.qualityVariant,
+        isLocked: e.isLocked,
       })),
     });
     setCompareResult(rechecked);
@@ -532,6 +593,16 @@ export const BrowserPane = forwardRef<BrowserPaneHandle, BrowserPaneProps>(
               className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 font-medium cursor-pointer"
             >
               Go
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (addressInput.trim()) void window.api.openExternalUrl(addressInput.trim());
+              }}
+              title="Open current page in your default system browser (Chrome / Edge / Firefox)"
+              className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 hover:text-sky-200 cursor-pointer"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
             </button>
           </form>
 
@@ -629,7 +700,7 @@ export const BrowserPane = forwardRef<BrowserPaneHandle, BrowserPaneProps>(
             <button
               type="button"
               disabled={!ready || comparingCatalog}
-              onClick={() => void handleCompareCatalogPage()}
+              onClick={() => void runCompareCatalogPage(false)}
               title="Compare all mod posts/files listed on this creator collection page against your local vault"
               className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-violet-500/20 hover:bg-violet-500/30 disabled:opacity-40 border border-violet-500/40 text-violet-200 text-xs font-medium cursor-pointer"
             >
@@ -841,6 +912,28 @@ export const BrowserPane = forwardRef<BrowserPaneHandle, BrowserPaneProps>(
           </div>
         )}
 
+        {/* Passkey Sign-In Helper Banner on OAuth Passkey Challenges */}
+        {!passkeyTipDismissed &&
+          /accounts\.google\.com\/.*\/challenge\/pk/i.test(addressInput) && (
+            <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-sky-500/10 border border-sky-500/30 text-[11px] text-sky-100">
+              <div className="flex items-center gap-2 min-w-0">
+                <KeyRound className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                <span>
+                  Using a password manager passkey (like 1Password)? Electron doesn&apos;t bridge
+                  browser-extension passkeys yet — click <strong>Try another way</strong> below to
+                  sign in with password + 2FA (your session stays logged in afterward).
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPasskeyTipDismissed(true)}
+                className="p-0.5 rounded hover:bg-slate-800 text-slate-300 cursor-pointer shrink-0"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
         {/* Active / Recent Intercepted Downloads Bar */}
         {recentDownloads.length > 0 && (
           <div className="flex items-center gap-2 flex-wrap pt-1">
@@ -891,9 +984,21 @@ export const BrowserPane = forwardRef<BrowserPaneHandle, BrowserPaneProps>(
             {...({ allowpopups: 'true' } as Record<string, unknown>)}
             className="w-full h-full"
           />
+
+          {/* Chrome-style Bottom-Left Link Hover URL Preview */}
+          {hoverTargetUrl && (
+            <div className="pointer-events-none absolute left-0 bottom-0 z-20 max-w-[78%] px-2.5 py-1 rounded-tr-md bg-slate-900/95 border-t border-r border-slate-700/80 text-[11px] font-mono text-slate-200 truncate shadow-lg">
+              {hoverTargetUrl}
+            </div>
+          )}
         </div>
 
-        {compareResult && (
+        {compareResult && (() => {
+          const lockedTotal = compareResult.entries.filter((e) => e.isLocked).length;
+          const visibleEntries = compareResult.entries.filter(
+            (e) => e.status === compareFilter && (!hideLockedCompare || !e.isLocked)
+          );
+          return (
           <aside className="w-96 shrink-0 border-l border-slate-800 bg-slate-900 flex flex-col h-full">
             <div className="px-3.5 py-2.5 border-b border-slate-800 flex items-center justify-between gap-2">
               <div className="min-w-0">
@@ -901,17 +1006,113 @@ export const BrowserPane = forwardRef<BrowserPaneHandle, BrowserPaneProps>(
                   Compare with Vault: {compareResult.authorName}
                 </div>
                 <div className="text-[10px] text-slate-400">
-                  {compareResult.totalFound} item{compareResult.totalFound === 1 ? '' : 's'} detected on page
+                  {compareResult.totalFound} item{compareResult.totalFound === 1 ? '' : 's'}
+                  {comparePagesScanned > 1 ? ` across ${comparePagesScanned} pages` : ' detected'}
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => setCompareResult(null)}
-                className="p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-slate-200 cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  disabled={comparingCatalog}
+                  onClick={() => void runCompareCatalogPage(true)}
+                  title="Merge items from the currently visible page into this Compare list (great for Page 2, Load More, or another Patreon collection)"
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded bg-violet-500/20 hover:bg-violet-500/30 border border-violet-500/35 text-[10px] text-violet-200 font-medium cursor-pointer"
+                >
+                  <Plus className="w-3 h-3" />
+                  Merge
+                </button>
+                <button
+                  type="button"
+                  disabled={comparingCatalog}
+                  onClick={() => void runCompareCatalogPage(false)}
+                  title="Re-compare only the currently visible page from scratch"
+                  className="p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-slate-200 cursor-pointer"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${comparingCatalog ? 'animate-spin' : ''}`} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCompareResult(null);
+                    setCompareAccumItems([]);
+                    setComparePagesScanned(0);
+                    setCompareNextPageUrl(null);
+                    setComparePatreonPostsUrl(null);
+                    setComparePatreonCollections([]);
+                  }}
+                  className="p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-slate-200 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
             </div>
+
+            {/* Multi-page Next Page & Merge bar */}
+            {compareNextPageUrl && (
+              <div className="px-3 py-1.5 border-b border-slate-800 bg-violet-500/10 flex items-center justify-between gap-2 text-[11px]">
+                <span className="text-violet-200">More pages available on this catalog</span>
+                <button
+                  type="button"
+                  disabled={comparingCatalog}
+                  onClick={() => {
+                    pendingAutoMergeRef.current = true;
+                    navigateTo(compareNextPageUrl);
+                  }}
+                  className="px-2 py-0.5 rounded bg-violet-500 hover:bg-violet-400 text-slate-950 font-semibold text-[10px] cursor-pointer shrink-0"
+                >
+                  Next Page &amp; Merge →
+                </button>
+              </div>
+            )}
+
+            {/* Patreon /collections Hub Quick Navigation */}
+            {(comparePatreonPostsUrl || comparePatreonCollections.length > 0) && (
+              <div className="px-3 py-2 border-b border-slate-800 bg-orange-500/10 space-y-2 text-[11px]">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-orange-200">Patreon Collections Hub</span>
+                  {comparePatreonPostsUrl && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        pendingAutoMergeRef.current = false;
+                        navigateTo(comparePatreonPostsUrl);
+                      }}
+                      className="px-2 py-0.5 rounded bg-orange-500/25 hover:bg-orange-500/40 border border-orange-400/40 text-orange-100 font-semibold text-[10px] cursor-pointer"
+                    >
+                      Open All Posts (/posts) →
+                    </button>
+                  )}
+                </div>
+                {comparePatreonCollections.length > 0 && (
+                  <div className="max-h-32 overflow-y-auto space-y-1">
+                    {comparePatreonCollections.map((col) => (
+                      <div
+                        key={col.url}
+                        className="flex items-center justify-between gap-2 px-2 py-1 rounded bg-slate-950/70 border border-slate-800"
+                      >
+                        <span className="inline-flex items-center gap-1.5 text-slate-200 truncate">
+                          <FolderOpen className="w-3 h-3 text-orange-300 shrink-0" />
+                          <span className="truncate">{col.title}</span>
+                          {col.countText && (
+                            <span className="text-[10px] text-slate-500">({col.countText})</span>
+                          )}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            pendingAutoMergeRef.current = true;
+                            navigateTo(col.url);
+                          }}
+                          className="px-1.5 py-0.5 rounded bg-violet-500/25 hover:bg-violet-500/40 text-violet-200 text-[10px] font-medium cursor-pointer shrink-0"
+                        >
+                          Open &amp; Merge
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
 
             <div className="px-3 py-2 border-b border-slate-800 flex items-center gap-1 flex-wrap text-[11px]">
               <button
@@ -960,90 +1161,109 @@ export const BrowserPane = forwardRef<BrowserPaneHandle, BrowserPaneProps>(
                   Ignored ({compareResult.ignoredCount})
                 </button>
               )}
+              {lockedTotal > 0 && (
+                <label className="ml-auto inline-flex items-center gap-1 text-[10px] text-amber-200 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={hideLockedCompare}
+                    onChange={(e) => setHideLockedCompare(e.target.checked)}
+                    className="accent-amber-500"
+                  />
+                  Hide Locked ({lockedTotal})
+                </label>
+              )}
             </div>
 
             <div className="flex-1 overflow-y-auto p-3 space-y-2">
-              {compareResult.entries
-                .filter((e) => e.status === compareFilter)
-                .map((entry) => (
-                  <div
-                    key={entry.itemKey}
-                    className="rounded-lg border border-slate-800 bg-slate-950/70 p-2.5 space-y-1.5 text-xs"
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="font-medium text-slate-100 leading-snug">{entry.title}</div>
+              {visibleEntries.map((entry) => (
+                <div
+                  key={entry.itemKey}
+                  className="rounded-lg border border-slate-800 bg-slate-950/70 p-2.5 space-y-1.5 text-xs"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="font-medium text-slate-100 leading-snug">{entry.title}</div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      {entry.isLocked && (
+                        <span className="text-[9px] px-1.5 py-0.2 rounded bg-amber-500/20 border border-amber-500/35 text-amber-200">
+                          Locked
+                        </span>
+                      )}
                       {entry.qualityVariant && (
-                        <span className="text-[9px] px-1.5 py-0.2 rounded bg-violet-500/20 border border-violet-500/30 text-violet-200 shrink-0">
+                        <span className="text-[9px] px-1.5 py-0.2 rounded bg-violet-500/20 border border-violet-500/30 text-violet-200">
                           {entry.qualityVariant}
                         </span>
                       )}
                     </div>
-                    {entry.matchedTrackedModName && (
-                      <div className="text-[11px] text-emerald-300">
-                        Matched tracked mod: {entry.matchedTrackedModName}
-                      </div>
-                    )}
-                    {entry.status === 'installed_untracked' && entry.matchedRelPaths.length > 0 && (
-                      <div className="text-[11px] text-sky-300 truncate">
-                        Found on disk: {entry.matchedRelPaths[0]}
-                        {entry.matchedRelPaths.length > 1
-                          ? ` (+${entry.matchedRelPaths.length - 1} more)`
-                          : ''}
-                      </div>
-                    )}
-                    <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
-                      {entry.url && (
-                        <button
-                          type="button"
-                          onClick={() => navigateTo(entry.url)}
-                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-sky-500/20 hover:bg-sky-500/30 border border-sky-500/35 text-[11px] text-sky-200 cursor-pointer"
-                        >
-                          <ExternalLink className="w-3 h-3" />
-                          Open Post
-                        </button>
-                      )}
-                      {entry.status === 'installed_untracked' && onLinkUntrackedCompareItem && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onLinkUntrackedCompareItem(entry, compareResult.authorName)
-                          }
-                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-[11px] text-emerald-200 font-medium cursor-pointer"
-                        >
-                          <Link2 className="w-3 h-3" />
-                          1-Click Link
-                        </button>
-                      )}
-                      {entry.status === 'missing' && (
-                        <button
-                          type="button"
-                          onClick={() => void handleToggleIgnoreCompareEntry(entry, true)}
-                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-[11px] text-slate-300 cursor-pointer"
-                        >
-                          <EyeOff className="w-3 h-3" />
-                          Ignore
-                        </button>
-                      )}
-                      {entry.status === 'ignored' && (
-                        <button
-                          type="button"
-                          onClick={() => void handleToggleIgnoreCompareEntry(entry, false)}
-                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-[11px] text-slate-300 cursor-pointer"
-                        >
-                          Un-Ignore
-                        </button>
-                      )}
-                    </div>
                   </div>
-                ))}
-              {compareResult.entries.filter((e) => e.status === compareFilter).length === 0 && (
+                  {entry.matchedTrackedModName && (
+                    <div className="text-[11px] text-emerald-300">
+                      Matched tracked mod: {entry.matchedTrackedModName}
+                    </div>
+                  )}
+                  {entry.status === 'installed_untracked' && entry.matchedRelPaths.length > 0 && (
+                    <div className="text-[11px] text-sky-300 truncate">
+                      Found on disk: {entry.matchedRelPaths[0]}
+                      {entry.matchedRelPaths.length > 1
+                        ? ` (+${entry.matchedRelPaths.length - 1} more)`
+                        : ''}
+                    </div>
+                  )}
+                  <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
+                    {entry.url && (
+                      <button
+                        type="button"
+                        onClick={() => navigateTo(entry.url)}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-sky-500/20 hover:bg-sky-500/30 border border-sky-500/35 text-[11px] text-sky-200 cursor-pointer"
+                      >
+                        <ExternalLink className="w-3 h-3" />
+                        Open Post
+                      </button>
+                    )}
+                    {entry.status === 'installed_untracked' && onLinkUntrackedCompareItem && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onLinkUntrackedCompareItem(entry, compareResult.authorName)
+                        }
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-[11px] text-emerald-200 font-medium cursor-pointer"
+                      >
+                        <Link2 className="w-3 h-3" />
+                        1-Click Link
+                      </button>
+                    )}
+                    {entry.status === 'missing' && (
+                      <button
+                        type="button"
+                        onClick={() => void handleToggleIgnoreCompareEntry(entry, true)}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-[11px] text-slate-300 cursor-pointer"
+                      >
+                        <EyeOff className="w-3 h-3" />
+                        Ignore
+                      </button>
+                    )}
+                    {entry.status === 'ignored' && (
+                      <button
+                        type="button"
+                        onClick={() => void handleToggleIgnoreCompareEntry(entry, false)}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-[11px] text-slate-300 cursor-pointer"
+                      >
+                        Un-Ignore
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))}
+              {visibleEntries.length === 0 && (
                 <div className="text-center py-8 text-xs text-slate-500">
-                  No items in this category on the current page.
+                  {comparePatreonCollections.length > 0
+                    ? 'Pick a Patreon collection above (or open All Posts) to compare posts against your vault.'
+                    : 'No items in this category on the current page.'}
                 </div>
               )}
             </div>
           </aside>
-        )}
+          );
+        })()}
       </div>
     </div>
   );

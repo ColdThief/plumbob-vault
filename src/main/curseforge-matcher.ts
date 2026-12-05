@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type {
   CurseForgeApiTestResult,
+  CurseForgeAuthorSearchResult,
   CurseForgeDirectDownloadResult,
   CurseForgeMatchCandidate,
   CurseForgeScanResult,
@@ -65,7 +66,7 @@ interface CfModDetailsDto {
   allowModDistribution?: boolean | null;
   classId?: number;
   categories?: Array<{ id?: number; name?: string; slug?: string }>;
-  authors?: Array<{ name?: string }>;
+  authors?: Array<{ id?: number; name?: string }>;
   links?: { websiteUrl?: string };
   logo?: { thumbnailUrl?: string; url?: string };
   dateModified?: string;
@@ -1087,6 +1088,150 @@ export async function searchCurseForgeMods(
   }
   const json = (await resp.json()) as { data?: CfModDetailsDto[] };
   return (json.data ?? []).map(mapModDtoToSearchItem);
+}
+
+function normalizeCfHandle(raw: string): string {
+  return raw.trim().toLowerCase().replace(/[^a-z0-9]+/g, '');
+}
+
+/**
+ * Dedicated official-author CurseForge catalog lookup with full pagination (pageSize=50, up to 500 mods).
+ * 1. If any tracked mod under this creator has a CurseForge external mod ID, reads the creator's exact
+ *    numeric CurseForge `authorId` so even renamed display names ("Deaderpool" vs "deaderpool_mccc")
+ *    return 100% official uploads with zero third-party translations.
+ * 2. Otherwise searches with pageSize=50, strictly matches official author handles, resolves `authorId`,
+ *    and paginates all their official releases — NEVER falling back to unrelated third-party translators!
+ */
+export async function searchCurseForgeModsByAuthor(
+  input: {
+    authorName: string;
+    knownCfModIds?: string[];
+  },
+  apiKey: string,
+  fetchImpl: typeof fetch = globalThis.fetch
+): Promise<CurseForgeAuthorSearchResult> {
+  const cleanKey = apiKey.trim();
+  if (!cleanKey) {
+    throw new Error(
+      'Configure your CurseForge Core API key in Settings to check CurseForge creator catalogs.'
+    );
+  }
+
+  const headers = {
+    Accept: 'application/json',
+    'x-api-key': cleanKey,
+  };
+
+  let authorId: number | null = null;
+  let matchedAuthorName: string | null = null;
+
+  // Step 1: Resolve exact numeric authorId from any known CurseForge mod ID under this creator
+  const cfIds = (input.knownCfModIds ?? []).filter((id) => /^\d{4,10}$/.test(id.trim()));
+  for (const modId of cfIds.slice(0, 3)) {
+    try {
+      const r = await fetchImpl(`https://api.curseforge.com/v1/mods/${modId.trim()}`, { headers });
+      if (r.status === 401 || r.status === 403) {
+        throw new Error(`CurseForge API rejected your API key (HTTP ${r.status}).`);
+      }
+      if (!r.ok) continue;
+      const json = (await r.json()) as {
+        data?: CfModDetailsDto & { authors?: Array<{ id?: number; name?: string }> };
+      };
+      const firstAuthor = json.data?.authors?.[0];
+      if (firstAuthor?.id && Number.isSafeInteger(firstAuthor.id)) {
+        authorId = firstAuthor.id;
+        matchedAuthorName = firstAuthor.name?.trim() || null;
+        break;
+      }
+    } catch (err) {
+      if (err instanceof Error && /rejected your API key/i.test(err.message)) throw err;
+    }
+  }
+
+  // Step 2: If no known CF mod ID, search with pageSize=50 and find a STRICT official author match
+  const targetHandle = normalizeCfHandle(input.authorName);
+  const strictFallbackMatches: CfModDetailsDto[] = [];
+  if (authorId === null && targetHandle.length >= 2) {
+    const resp = await fetchImpl(
+      `https://api.curseforge.com/v1/mods/search?gameId=${SIMS4_CURSEFORGE_GAME_ID}&searchFilter=${encodeURIComponent(input.authorName.trim())}&sortField=2&sortOrder=desc&pageSize=50`,
+      { headers }
+    );
+    if (resp.status === 401 || resp.status === 403) {
+      throw new Error(`CurseForge API rejected your API key (HTTP ${resp.status}).`);
+    }
+    if (!resp.ok) {
+      throw new Error(`CurseForge search failed (HTTP ${resp.status} ${resp.statusText}).`);
+    }
+    const json = (await resp.json()) as {
+      data?: Array<CfModDetailsDto & { authors?: Array<{ id?: number; name?: string }> }>;
+    };
+    for (const m of json.data ?? []) {
+      const authors = m.authors ?? [];
+      const exactAuthor = authors.find((a) => {
+        const h = normalizeCfHandle(a.name || '');
+        if (!h) return false;
+        return (
+          h === targetHandle ||
+          (h.length >= 4 && targetHandle.length >= 4 && (h.startsWith(targetHandle) || targetHandle.startsWith(h)))
+        );
+      });
+      if (exactAuthor) {
+        strictFallbackMatches.push(m);
+        if (authorId === null && exactAuthor.id && Number.isSafeInteger(exactAuthor.id)) {
+          authorId = exactAuthor.id;
+          matchedAuthorName = exactAuthor.name?.trim() || null;
+        }
+      }
+    }
+  }
+
+  // Step 3: Paginate ALL official mods by this exact CurseForge authorId (50/page, up to 500)
+  if (authorId !== null) {
+    const allMods = new Map<number, CurseForgeSearchItem>();
+    let totalCount = 0;
+    const PAGE_SIZE = 50;
+    const MAX_PAGES = 10;
+
+    for (let page = 0; page < MAX_PAGES; page += 1) {
+      const index = page * PAGE_SIZE;
+      const resp = await fetchImpl(
+        `https://api.curseforge.com/v1/mods/search?gameId=${SIMS4_CURSEFORGE_GAME_ID}&authorId=${authorId}&sortField=2&sortOrder=desc&pageSize=${PAGE_SIZE}&index=${index}`,
+        { headers }
+      );
+      if (!resp.ok) break;
+      const json = (await resp.json()) as {
+        data?: CfModDetailsDto[];
+        pagination?: { totalCount?: number; resultCount?: number };
+      };
+      const batch = json.data ?? [];
+      if (typeof json.pagination?.totalCount === 'number') {
+        totalCount = json.pagination.totalCount;
+      }
+      for (const m of batch) {
+        allMods.set(m.id, mapModDtoToSearchItem(m));
+      }
+      if (batch.length < PAGE_SIZE || (totalCount > 0 && allMods.size >= totalCount)) {
+        break;
+      }
+    }
+
+    const items = [...allMods.values()];
+    return {
+      authorId,
+      matchedAuthorName,
+      totalCount: Math.max(totalCount, items.length),
+      items,
+    };
+  }
+
+  // Strictly return ONLY author-matched items (never dump unrelated third-party translators!)
+  const items = strictFallbackMatches.map(mapModDtoToSearchItem);
+  return {
+    authorId: null,
+    matchedAuthorName,
+    totalCount: items.length,
+    items,
+  };
 }
 
 /**

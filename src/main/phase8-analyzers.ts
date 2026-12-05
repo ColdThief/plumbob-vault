@@ -69,6 +69,14 @@ interface ParsedTrayMeta {
   description: string;
   creatorName: string;
   timestampMs: number | null;
+  usesModdedContent: boolean;
+  simNames: string[];
+  simCount: number | null;
+  householdFunds: number | null;
+  lotSize: string | null;
+  lotPrice: number | null;
+  bedrooms: number | null;
+  bathrooms: number | null;
 }
 
 function readVarint(buf: Buffer, start: number): { value: bigint; next: number } | null {
@@ -93,60 +101,36 @@ function trayTypeCodeToKind(code: number): TrayItemKind {
   return 'unknown';
 }
 
-/**
- * Pure-TypeScript parser for Sims 4 `.trayitem` files (8-byte header + Protobuf TrayMetadata).
- */
-export function parseTrayItemMetadata(buf: Buffer, fallbackKind: TrayItemKind): ParsedTrayMeta {
-  const result: ParsedTrayMeta = {
-    kind: fallbackKind,
-    name: '',
-    description: '',
-    creatorName: '',
-    timestampMs: null,
-  };
+interface ProtoField {
+  fieldNum: number;
+  wireType: number;
+  varint?: bigint;
+  bytes?: Buffer;
+}
 
-  if (buf.length < 10) return result;
-
-  // Standard Sims 4 .trayitem header: uint32 type + uint32 protobuf byte length
-  let pos = 0;
-  let end = buf.length;
-  const hdrType = buf.readUInt32LE(0);
-  const hdrLen = buf.readUInt32LE(4);
-  if (hdrType >= 1 && hdrType <= 5 && hdrLen > 0 && 8 + hdrLen <= buf.length) {
-    if (result.kind === 'unknown') {
-      result.kind = trayTypeCodeToKind(hdrType);
-    }
-    pos = 8;
-    end = 8 + hdrLen;
-  }
-
+function decodeProtoFields(buf: Buffer, start = 0, end = buf.length): ProtoField[] {
+  const fields: ProtoField[] = [];
+  let pos = start;
   let steps = 0;
-  while (pos < end && steps < 2000) {
+  while (pos < end && steps < 4000) {
     steps += 1;
     const tagRes = readVarint(buf, pos);
     if (!tagRes) break;
     pos = tagRes.next;
-
     const fieldNum = Number(tagRes.value >> 3n);
     const wireType = Number(tagRes.value & 7n);
+    if (fieldNum <= 0 || fieldNum > 50000) break;
 
     if (wireType === 0) {
       const val = readVarint(buf, pos);
       if (!val) break;
       pos = val.next;
-      if (fieldNum === 1 && result.kind === 'unknown') {
-        result.kind = trayTypeCodeToKind(Number(val.value));
-      } else if (fieldNum === 9) {
-        const num = Number(val.value);
-        if (num > 1_000_000_000 && num < 10_000_000_000) {
-          result.timestampMs = num * 1000;
-        } else if (num >= 1_000_000_000_000 && num < 10_000_000_000_000) {
-          result.timestampMs = num;
-        }
-      }
+      fields.push({ fieldNum, wireType, varint: val.value });
     } else if (wireType === 1) {
       if (pos + 8 > end) break;
+      const slice = buf.subarray(pos, pos + 8);
       pos += 8;
+      fields.push({ fieldNum, wireType, bytes: slice });
     } else if (wireType === 2) {
       const lenRes = readVarint(buf, pos);
       if (!lenRes) break;
@@ -155,26 +139,254 @@ export function parseTrayItemMetadata(buf: Buffer, fallbackKind: TrayItemKind): 
       if (len < 0 || pos + len > end) break;
       const slice = buf.subarray(pos, pos + len);
       pos += len;
-
-      if (fieldNum === 4 && !result.name) {
-        const s = slice.toString('utf8').replace(/\0/g, '').trim();
-        if (s) result.name = s;
-      } else if (fieldNum === 5 && !result.description) {
-        const s = slice.toString('utf8').replace(/\0/g, '').trim();
-        if (s) result.description = s;
-      } else if (fieldNum === 6 && !result.creatorName) {
-        const s = slice.toString('utf8').replace(/\0/g, '').trim();
-        if (s) result.creatorName = s;
-      }
+      fields.push({ fieldNum, wireType, bytes: slice });
     } else if (wireType === 5) {
       if (pos + 4 > end) break;
+      const slice = buf.subarray(pos, pos + 4);
       pos += 4;
+      fields.push({ fieldNum, wireType, bytes: slice });
     } else {
       break;
     }
   }
+  return fields;
+}
+
+function isReadableUtf8Text(buf: Buffer): string | null {
+  if (buf.length === 0 || buf.length > 2000) return null;
+  const text = buf.toString('utf8').replace(/\0/g, '').trim();
+  if (!text) return null;
+  // Reject binary blobs containing control characters or replacement chars
+  if (/[\x00-\x08\x0e-\x1f\ufffd]/.test(text)) return null;
+  return text;
+}
+
+function parseSpecificDataIntoMeta(specBuf: Buffer, result: ParsedTrayMeta): void {
+  const fields = decodeProtoFields(specBuf);
+  const VALID_LOT_DIMS = new Set([15, 20, 30, 40, 50, 64]);
+
+  for (const f of fields) {
+    if (f.wireType === 0 && f.varint !== undefined) {
+      const n = Number(f.varint);
+      // SpecificData.is_modded_content (bool flag in Sims 4 TrayMetadata)
+      if ((f.fieldNum === 4 || f.fieldNum === 5 || f.fieldNum === 6) && n === 1) {
+        result.usesModdedContent = true;
+      }
+      continue;
+    }
+    if (f.wireType !== 2 || !f.bytes || f.bytes.length < 2) continue;
+
+    // Nested submessages: bp_metadata / ro_metadata / hh_metadata
+    const sub = decodeProtoFields(f.bytes);
+    if (sub.length === 0) continue;
+
+    if (result.kind === 'household') {
+      const sims: string[] = [];
+      let funds: number | null = null;
+      let memberCount: number | null = null;
+
+      for (const sf of sub) {
+        if (sf.wireType === 0 && sf.varint !== undefined) {
+          const val = Number(sf.varint);
+          if (sf.fieldNum === 1 && val >= 1 && val <= 24) {
+            memberCount = val;
+          } else if (sf.fieldNum === 4 && val >= 0 && val <= 99_999_999) {
+            funds = val;
+          } else if (sf.fieldNum === 2 && funds === null && val >= 100 && val <= 99_999_999) {
+            funds = val;
+          }
+        } else if (sf.wireType === 2 && sf.bytes && sf.bytes.length >= 4) {
+          // TraySimMetadata: extract first_name & last_name strings
+          const simFields = decodeProtoFields(sf.bytes);
+          let first = '';
+          let last = '';
+          for (const simF of simFields) {
+            if (simF.wireType !== 2 || !simF.bytes) continue;
+            const txt = isReadableUtf8Text(simF.bytes);
+            if (!txt || txt.length > 40) continue;
+            if (simF.fieldNum === 4 || simF.fieldNum === 2) {
+              if (!first) first = txt;
+            } else if (simF.fieldNum === 5 || simF.fieldNum === 3) {
+              if (!last) last = txt;
+            }
+          }
+          const full = [first, last].filter(Boolean).join(' ').trim();
+          if (full && !sims.includes(full)) sims.push(full);
+        }
+      }
+
+      if (sims.length > 0 && result.simNames.length === 0) {
+        result.simNames = sims;
+      }
+      if (memberCount !== null && result.simCount === null) {
+        result.simCount = memberCount;
+      } else if (sims.length > 0 && result.simCount === null) {
+        result.simCount = sims.length;
+      }
+      if (funds !== null && result.householdFunds === null) {
+        result.householdFunds = funds;
+      }
+    } else if (result.kind === 'lot' || result.kind === 'room') {
+      const varints = new Map<number, number>();
+      for (const sf of sub) {
+        if (sf.wireType === 0 && sf.varint !== undefined) {
+          varints.set(sf.fieldNum, Number(sf.varint));
+        }
+      }
+      // Blueprint metadata: size_x (field 2), size_z (field 3), price (field 4), beds (5), baths (6)
+      // Room metadata: size_x (field 1/2), size_z (field 2/3), price (field 3/4)
+      const sx2 = varints.get(2);
+      const sz3 = varints.get(3);
+      const sx1 = varints.get(1);
+      if (
+        sx2 !== undefined &&
+        sz3 !== undefined &&
+        ((result.kind === 'lot' && VALID_LOT_DIMS.has(sx2) && VALID_LOT_DIMS.has(sz3)) ||
+          (result.kind === 'room' && sx2 >= 1 && sx2 <= 64 && sz3 >= 1 && sz3 <= 64))
+      ) {
+        if (!result.lotSize) result.lotSize = `${sx2}×${sz3}`;
+        const price = varints.get(4);
+        if (price !== undefined && price > 0 && price < 50_000_000 && result.lotPrice === null) {
+          result.lotPrice = price;
+        }
+        const beds = varints.get(5);
+        const baths = varints.get(6);
+        if (beds !== undefined && beds >= 0 && beds <= 30 && result.bedrooms === null) {
+          result.bedrooms = beds;
+        }
+        if (baths !== undefined && baths >= 0 && baths <= 30 && result.bathrooms === null) {
+          result.bathrooms = baths;
+        }
+      } else if (
+        result.kind === 'room' &&
+        sx1 !== undefined &&
+        sx2 !== undefined &&
+        sx1 >= 1 &&
+        sx1 <= 64 &&
+        sx2 >= 1 &&
+        sx2 <= 64
+      ) {
+        if (!result.lotSize) result.lotSize = `${sx1}×${sx2}`;
+        const price = varints.get(3);
+        if (price !== undefined && price > 0 && price < 50_000_000 && result.lotPrice === null) {
+          result.lotPrice = price;
+        }
+      }
+    }
+  }
+}
+
+/**
+ * Pure-TypeScript parser for real Sims 4 `.trayitem` files (8-byte version+length header + Protobuf TrayMetadata).
+ */
+export function parseTrayItemMetadata(buf: Buffer, fallbackKind: TrayItemKind): ParsedTrayMeta {
+  const result: ParsedTrayMeta = {
+    kind: fallbackKind,
+    name: '',
+    description: '',
+    creatorName: '',
+    timestampMs: null,
+    usesModdedContent: false,
+    simNames: [],
+    simCount: null,
+    householdFunds: null,
+    lotSize: null,
+    lotPrice: null,
+    bedrooms: null,
+    bathrooms: null,
+  };
+
+  if (buf.length < 10) return result;
+
+  // Real Sims 4 .trayitem header:
+  //   bytes 0..3 = format version (e.g. 13-16 in modern Sims 4, or 1-5 in older/test files)
+  //   bytes 4..7 = protobuf payload byte length
+  let pos = 0;
+  let end = buf.length;
+  const hdrLen = buf.readUInt32LE(4);
+  if (hdrLen > 0 && 8 + hdrLen <= buf.length) {
+    pos = 8;
+    end = 8 + hdrLen;
+  }
+
+  const fields = decodeProtoFields(buf, pos, end);
+  let specificDataBuf: Buffer | null = null;
+
+  for (const f of fields) {
+    if (f.wireType === 0 && f.varint !== undefined) {
+      const num = Number(f.varint);
+      if (f.fieldNum === 2 && num >= 1 && num <= 3) {
+        result.kind = trayTypeCodeToKind(num);
+      } else if (f.fieldNum === 1 && result.kind === 'unknown' && num >= 1 && num <= 3) {
+        result.kind = trayTypeCodeToKind(num);
+      } else if (f.fieldNum === 9 || f.fieldNum === 11 || f.fieldNum === 12) {
+        if (num > 1_000_000_000 && num < 10_000_000_000) {
+          result.timestampMs = num * 1000;
+        } else if (num >= 1_000_000_000_000 && num < 10_000_000_000_000) {
+          result.timestampMs = num;
+        }
+      }
+    } else if (f.wireType === 2 && f.bytes) {
+      if (f.fieldNum === 4 && !result.name) {
+        const s = isReadableUtf8Text(f.bytes);
+        if (s) result.name = s;
+      } else if (f.fieldNum === 5 && !result.description) {
+        const s = isReadableUtf8Text(f.bytes);
+        if (s) result.description = s;
+      } else if (f.fieldNum === 7 && !result.creatorName) {
+        // Real Sims 4 TrayMetadata: field 6 = creator_id (varint), field 7 = creator_name (string)
+        const s = isReadableUtf8Text(f.bytes);
+        if (s) result.creatorName = s;
+      } else if (f.fieldNum === 6 && !result.creatorName) {
+        // Backward-compatible fallback for synthetic fixtures storing creator string at field 6
+        const s = isReadableUtf8Text(f.bytes);
+        if (s) result.creatorName = s;
+      } else if (f.fieldNum === 10) {
+        specificDataBuf = f.bytes;
+      }
+    }
+  }
+
+  if (specificDataBuf) {
+    parseSpecificDataIntoMeta(specificDataBuf, result);
+  }
 
   return result;
+}
+
+/**
+ * Extract the embedded JFIF/JPEG preview image from a Sims 4 Tray thumbnail file
+ * (.hhi, .bpi, .rmi, or .sgi) and return it as a compact data URL.
+ */
+export function extractTrayThumbnailDataUrl(filePath: string): string | null {
+  try {
+    const stat = fs.statSync(filePath);
+    if (stat.size < 64 || stat.size > 2 * 1024 * 1024) return null;
+    const buf = fs.readFileSync(filePath);
+    // Find standard JPEG SOI marker (FF D8 FF) after Sims 4's short binary header
+    let soi = -1;
+    const searchLimit = Math.min(buf.length - 4, 256);
+    for (let i = 0; i <= searchLimit; i += 1) {
+      if (buf[i] === 0xff && buf[i + 1] === 0xd8 && buf[i + 2] === 0xff) {
+        soi = i;
+        break;
+      }
+    }
+    if (soi < 0) return null;
+    // Find matching JPEG EOI marker (FF D9) scanning forward (first JPEG segment is the RGB portrait)
+    let eoi = -1;
+    for (let i = soi + 3; i < buf.length - 1; i += 1) {
+      if (buf[i] === 0xff && buf[i + 1] === 0xd9) {
+        eoi = i + 2;
+        break;
+      }
+    }
+    const jpegSlice = eoi > soi + 32 ? buf.subarray(soi, eoi) : buf.subarray(soi);
+    if (jpegSlice.length < 32) return null;
+    return `data:image/jpeg;base64,${jpegSlice.toString('base64')}`;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -265,13 +477,21 @@ export function inspectTrayItems(
     };
   }
 
-  // Group Tray files by itemId
+  // Group ALL companion Tray files strictly by their 16-hex item ID so .trayitem,
+  // .householdbinary / .blueprint / .room, and .hhi / .bpi / .rmi thumbnails unify into ONE item!
   const groups = new Map<
     string,
     {
       trayId: string;
-      typeHex: string;
-      files: Array<{ name: string; ext: string; absPath: string; sizeBytes: number; mtimeMs: number }>;
+      trayItemTypeHex: string | null;
+      files: Array<{
+        name: string;
+        typeHex: string;
+        ext: string;
+        absPath: string;
+        sizeBytes: number;
+        mtimeMs: number;
+      }>;
     }
   >();
 
@@ -289,7 +509,6 @@ export function inspectTrayItems(
     const typeHex = match[1].toLowerCase();
     const idHex = match[2].toLowerCase();
     const ext = match[3].toLowerCase();
-    const key = `${typeHex}!${idHex}`;
     const absPath = path.join(trayDir, entry.name);
     let stat: fs.Stats;
     try {
@@ -297,15 +516,23 @@ export function inspectTrayItems(
     } catch {
       continue;
     }
-    const bucket = groups.get(key) ?? { trayId: `0x${idHex}`, typeHex, files: [] };
+    const bucket = groups.get(idHex) ?? {
+      trayId: `0x${idHex}`,
+      trayItemTypeHex: null,
+      files: [],
+    };
+    if (ext === 'trayitem') {
+      bucket.trayItemTypeHex = typeHex;
+    }
     bucket.files.push({
       name: entry.name,
+      typeHex,
       ext,
       absPath,
       sizeBytes: stat.size,
       mtimeMs: stat.mtimeMs,
     });
-    groups.set(key, bucket);
+    groups.set(idHex, bucket);
   }
 
   if (groups.size === 0) {
@@ -348,8 +575,24 @@ export function inspectTrayItems(
   const items: TrayEntryRecord[] = [];
 
   for (const bucket of groups.values()) {
-    const fallbackKind = trayTypeCodeToKind(parseInt(bucket.typeHex, 16));
     const trayItemFile = bucket.files.find((f) => f.ext === 'trayitem');
+    const hasPrimaryPayload = bucket.files.some((f) =>
+      ['trayitem', 'householdbinary', 'blueprint', 'room'].includes(f.ext)
+    );
+    // Skip standalone Sim thumbnail sub-files (.sgi / orphan .hhi / .bpi) that belong to another
+    // Household/Lot ID so they never show up as duplicate "Tray Item (unknown)" entries!
+    if (!hasPrimaryPayload) continue;
+
+    let fallbackKind: TrayItemKind = 'unknown';
+    if (bucket.trayItemTypeHex) {
+      fallbackKind = trayTypeCodeToKind(parseInt(bucket.trayItemTypeHex, 16));
+    } else if (bucket.files.some((f) => f.ext === 'householdbinary')) {
+      fallbackKind = 'household';
+    } else if (bucket.files.some((f) => f.ext === 'blueprint')) {
+      fallbackKind = 'lot';
+    } else if (bucket.files.some((f) => f.ext === 'room')) {
+      fallbackKind = 'room';
+    }
 
     let parsedMeta: ParsedTrayMeta = {
       kind: fallbackKind,
@@ -357,6 +600,14 @@ export function inspectTrayItems(
       description: '',
       creatorName: '',
       timestampMs: null,
+      usesModdedContent: false,
+      simNames: [],
+      simCount: null,
+      householdFunds: null,
+      lotSize: null,
+      lotPrice: null,
+      bedrooms: null,
+      bathrooms: null,
     };
 
     const hitCountsByFileId = new Map<number, number>();
@@ -378,10 +629,9 @@ export function inspectTrayItems(
       }
     }
 
-    // Scan binary payload files (.householdbinary, .blueprint, .room, .bpi, .hhi, .sgi, .rmi)
+    // Scan binary payload files (.householdbinary, .blueprint, .room) for CC resource IDs
     for (const tf of bucket.files) {
       if (tf.ext === 'trayitem') continue;
-      // Skip thumbnail image blobs (.sgi/.hhi/.bpi/.rmi are mostly thumbnails/metadata, scan <= 16 MB)
       if (tf.sizeBytes > 16 * 1024 * 1024) continue;
       if (!['householdbinary', 'blueprint', 'room', 'bpi', 'hhi', 'sgi', 'rmi'].includes(tf.ext)) {
         continue;
@@ -392,6 +642,21 @@ export function inspectTrayItems(
       } catch {
         // ignore unreadable payload
       }
+    }
+
+    // Extract the best Gallery JPEG preview thumbnail (.hhi / .bpi / .rmi / .sgi)
+    const thumbCandidates = bucket.files
+      .filter((f) => ['hhi', 'bpi', 'rmi', 'sgi'].includes(f.ext))
+      .sort((a, b) => {
+        // Prefer typeHex 0x00000002 (main portrait / front lot shot) over secondary angles
+        const scoreA = a.typeHex === '00000002' ? 0 : 1;
+        const scoreB = b.typeHex === '00000002' ? 0 : 1;
+        return scoreA - scoreB || a.name.localeCompare(b.name);
+      });
+    let thumbnailDataUrl: string | null = null;
+    for (const tc of thumbCandidates) {
+      thumbnailDataUrl = extractTrayThumbnailDataUrl(tc.absPath);
+      if (thumbnailDataUrl) break;
     }
 
     const matchedCc: TrayCcMatch[] = [];
@@ -439,6 +704,15 @@ export function inspectTrayItems(
       matchedCc,
       disabledCcCount,
       unmatchedCustomIdCount: 0,
+      thumbnailDataUrl,
+      usesModdedContent: parsedMeta.usesModdedContent || matchedCc.length > 0,
+      simNames: parsedMeta.simNames.length > 0 ? parsedMeta.simNames : undefined,
+      simCount: parsedMeta.simCount,
+      householdFunds: parsedMeta.householdFunds,
+      lotSize: parsedMeta.lotSize,
+      lotPrice: parsedMeta.lotPrice,
+      bedrooms: parsedMeta.bedrooms,
+      bathrooms: parsedMeta.bathrooms,
     });
   }
 
@@ -921,6 +1195,7 @@ export function buildVaultBackupBundle(db: AppDatabase): VaultBackupBundle {
     creatorCollections: collections.map((c) => ({
       authorName: c.authorName,
       catalogUrl: c.catalogUrl,
+      catalogUrls: c.catalogUrls,
       platform: c.platform,
       notes: c.notes,
       ignoredItems: c.ignoredItems,
@@ -1046,6 +1321,7 @@ export function restoreVaultBackupBundle(
     db.upsertCreatorCollection({
       authorName: c.authorName,
       catalogUrl: c.catalogUrl,
+      catalogUrls: c.catalogUrls,
       platform: c.platform,
       notes: c.notes,
       ignoredItems: c.ignoredItems,
@@ -1195,6 +1471,7 @@ export function compareCreatorCatalogItems(
         url: rawItem.url,
         dateText: rawItem.dateText ?? null,
         qualityVariant: effectiveVariant,
+        isLocked: Boolean(rawItem.isLocked),
         status: 'installed_tracked',
         matchedTrackedModId: matchedTracked.id,
         matchedTrackedModName: matchedTracked.name,
@@ -1231,6 +1508,7 @@ export function compareCreatorCatalogItems(
         url: rawItem.url,
         dateText: rawItem.dateText ?? null,
         qualityVariant: effectiveVariant,
+        isLocked: Boolean(rawItem.isLocked),
         status: 'installed_untracked',
         matchedTrackedModId: null,
         matchedTrackedModName: null,
@@ -1249,6 +1527,7 @@ export function compareCreatorCatalogItems(
         url: rawItem.url,
         dateText: rawItem.dateText ?? null,
         qualityVariant: effectiveVariant,
+        isLocked: Boolean(rawItem.isLocked),
         status: 'ignored',
         matchedTrackedModId: null,
         matchedTrackedModName: null,
@@ -1265,6 +1544,7 @@ export function compareCreatorCatalogItems(
       url: rawItem.url,
       dateText: rawItem.dateText ?? null,
       qualityVariant: effectiveVariant,
+      isLocked: Boolean(rawItem.isLocked),
       status: 'missing',
       matchedTrackedModId: null,
       matchedTrackedModName: null,

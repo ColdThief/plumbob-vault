@@ -3,10 +3,16 @@ import path from 'node:path';
 import initSqlJs, { type Database, type SqlJsStatic } from 'sql.js';
 import type {
   AppSettings,
+  CachedReportKind,
+  CachedReportsBundle,
+  CreatorCatalogLink,
   CreatorCollectionRecord,
+  DependencyCheckReport,
   DirectDownloadStatus,
   DiscoveredPackRecord,
   DismissedConflictRecord,
+  ExceptionScanResult,
+  HealthReport,
   ModCategory,
   ModFileRecord,
   ModProfileRecord,
@@ -15,6 +21,7 @@ import type {
   SourceSite,
   TrackedModRecord,
   TrackModInput,
+  TrayInspectReport,
   TroubleshootRoundRecord,
   TroubleshootSessionRecord,
   UpdateDiffSummary,
@@ -22,7 +29,12 @@ import type {
   UpdateStatus,
   WindowBoundsState,
 } from '../shared/types';
-import { normalizeAuthorKey } from '../shared/normalize';
+import {
+  detectSourceSite,
+  isValidModDependencyName,
+  normalizeAuthorKey,
+  sanitizeModDependencyName,
+} from '../shared/normalize';
 import { APP_VERSION } from '../shared/version';
 
 const MAX_PRE_UPGRADE_DB_BACKUPS = 5;
@@ -281,6 +293,7 @@ export class AppDatabase {
         author_key TEXT NOT NULL,
         author_name TEXT NOT NULL,
         catalog_url TEXT NOT NULL DEFAULT '',
+        catalog_urls_json TEXT NOT NULL DEFAULT '[]',
         platform TEXT NOT NULL DEFAULT 'generic',
         notes TEXT NOT NULL DEFAULT '',
         ignored_items_json TEXT NOT NULL DEFAULT '[]',
@@ -289,6 +302,14 @@ export class AppDatabase {
       );
 
       CREATE INDEX IF NOT EXISTS idx_creator_collections_vault ON creator_collections(vault_dir);
+
+      CREATE TABLE IF NOT EXISTS cached_reports (
+        vault_dir TEXT NOT NULL DEFAULT '',
+        report_kind TEXT NOT NULL,
+        payload_json TEXT NOT NULL,
+        scanned_at TEXT NOT NULL,
+        PRIMARY KEY (vault_dir, report_kind)
+      );
     `);
 
     // Idempotent schema migrations for existing databases
@@ -322,6 +343,50 @@ export class AppDatabase {
     }
     if (!trackedCols.has('dependencies_json')) {
       this.db.run("ALTER TABLE tracked_mods ADD COLUMN dependencies_json TEXT NOT NULL DEFAULT '[]'");
+    }
+    const creatorCols = new Set(
+      this.queryAll<{ name: string }>('PRAGMA table_info(creator_collections)').map((c) => c.name)
+    );
+    if (!creatorCols.has('catalog_urls_json')) {
+      this.db.run(
+        "ALTER TABLE creator_collections ADD COLUMN catalog_urls_json TEXT NOT NULL DEFAULT '[]'"
+      );
+    }
+    // Idempotent cleanup of any previously scraped prose/JSON-LD noise inside dependencies_json
+    try {
+      const depRows = this.queryAll<{ id: number; dependencies_json: string }>(
+        "SELECT id, dependencies_json FROM tracked_mods WHERE dependencies_json IS NOT NULL AND dependencies_json != '' AND dependencies_json != '[]'"
+      );
+      for (const row of depRows) {
+        try {
+          const parsed = JSON.parse(String(row.dependencies_json));
+          if (!Array.isArray(parsed)) continue;
+          const cleaned = parsed
+            .filter(
+              (d): d is { name: string; url?: string | null } =>
+                Boolean(d) &&
+                typeof d === 'object' &&
+                typeof (d as { name?: unknown }).name === 'string' &&
+                isValidModDependencyName((d as { name: string }).name, {
+                  hasExplicitLink: Boolean((d as { url?: unknown }).url),
+                })
+            )
+            .map((d) => ({
+              name: sanitizeModDependencyName(d.name),
+              url: d.url ? String(d.url).trim() : null,
+            }));
+          if (cleaned.length !== parsed.length) {
+            this.db.run('UPDATE tracked_mods SET dependencies_json = ? WHERE id = ?', [
+              JSON.stringify(cleaned),
+              Number(row.id),
+            ]);
+          }
+        } catch {
+          // ignore malformed JSON
+        }
+      }
+    } catch {
+      // non-fatal during initial schema creation
     }
     // Upgrade any previously saved generic Patreon / Mod The Sims / SimFileShare / MediaFire / TSR URLs
     this.db.run(
@@ -1975,14 +2040,25 @@ export class AppDatabase {
     if (!incoming || incoming.length === 0) return;
     const existing = this.getTrackedMod(trackedModId);
     if (!existing) return;
+    const discoveredPacks = this.getSettings().discoveredPacks ?? [];
     const map = new Map<string, ModRequirement>();
     for (const d of existing.dependencies ?? []) {
-      const key = d.name.trim().toLowerCase();
-      if (key) map.set(key, { name: d.name.trim(), url: d.url ?? null });
+      const cleanName = sanitizeModDependencyName(d.name);
+      const key = cleanName.toLowerCase();
+      if (key) map.set(key, { name: cleanName, url: d.url ?? null });
     }
     let changed = false;
     for (const d of incoming) {
-      const name = d.name?.trim();
+      if (!d.name) continue;
+      if (
+        !isValidModDependencyName(d.name, {
+          hasExplicitLink: Boolean(d.url),
+          discoveredPacks,
+        })
+      ) {
+        continue;
+      }
+      const name = sanitizeModDependencyName(d.name);
       if (!name) continue;
       const key = name.toLowerCase();
       const prev = map.get(key);
@@ -1997,6 +2073,131 @@ export class AppDatabase {
     if (changed) {
       this.updateTrackedMod(trackedModId, { dependencies: [...map.values()] });
     }
+  }
+
+  /**
+   * Remove a single dependency entry by name from a tracked mod (1-click Dismiss in Health & Tools).
+   */
+  removeTrackedModDependency(trackedModId: number, dependencyName: string): void {
+    const existing = this.getTrackedMod(trackedModId);
+    if (!existing) return;
+    const target = dependencyName.trim().toLowerCase();
+    const filtered = (existing.dependencies ?? []).filter(
+      (d) => d.name.trim().toLowerCase() !== target
+    );
+    this.updateTrackedMod(trackedModId, { dependencies: filtered });
+  }
+
+  /**
+   * Rename or merge one creator handle into another across all tracked mods and creator collections
+   * (e.g. merging "deaderpool_mccc" into "Deaderpool"), preserving all catalog URLs & ignored items.
+   */
+  renameOrMergeAuthor(
+    fromAuthorName: string,
+    toAuthorName: string
+  ): { updatedMods: number; targetAuthorName: string } {
+    const vault = this.getActiveVaultKey();
+    const fromKey = normalizeAuthorKey(fromAuthorName);
+    const cleanTarget = toAuthorName.trim();
+    const toKey = normalizeAuthorKey(cleanTarget);
+    if (!fromKey || !toKey) {
+      throw new Error('Author name cannot be empty.');
+    }
+
+    const mods = this.listTrackedMods().filter((m) => normalizeAuthorKey(m.author) === fromKey);
+    for (const m of mods) {
+      this.execute('UPDATE tracked_mods SET author = ? WHERE id = ?', [cleanTarget, m.id]);
+    }
+
+    const fromCol = this.getCreatorCollection(fromKey);
+    const toCol = this.getCreatorCollection(toKey);
+    if (fromCol && fromKey !== toKey) {
+      const mergedLinksMap = new Map<string, CreatorCatalogLink>();
+      for (const link of [...(toCol?.catalogUrls ?? []), ...(fromCol.catalogUrls ?? [])]) {
+        const u = link.url.trim();
+        if (!u) continue;
+        const k = u.toLowerCase();
+        if (!mergedLinksMap.has(k)) {
+          mergedLinksMap.set(k, {
+            url: u,
+            label: link.label?.trim() || undefined,
+            platform: link.platform || detectSourceSite(u),
+          });
+        }
+      }
+      const mergedIgnored = Array.from(
+        new Set([...(toCol?.ignoredItems ?? []), ...(fromCol.ignoredItems ?? [])])
+      );
+      const mergedNotes = [toCol?.notes, fromCol.notes]
+        .map((n) => (n || '').trim())
+        .filter(Boolean)
+        .join(' | ');
+
+      this.upsertCreatorCollection({
+        authorName: cleanTarget,
+        catalogUrls: [...mergedLinksMap.values()],
+        notes: mergedNotes,
+        ignoredItems: mergedIgnored,
+      });
+      this.execute('DELETE FROM creator_collections WHERE vault_dir = ? AND author_key = ?', [
+        vault,
+        fromKey,
+      ]);
+    } else if (fromCol && fromKey === toKey && fromCol.authorName !== cleanTarget) {
+      this.upsertCreatorCollection({
+        authorName: cleanTarget,
+        catalogUrls: fromCol.catalogUrls,
+        notes: fromCol.notes,
+        ignoredItems: fromCol.ignoredItems,
+      });
+    }
+
+    this.save();
+    return { updatedMods: mods.length, targetAuthorName: cleanTarget };
+  }
+
+  // -------------------- v0.8.1: Cached Diagnostic Reports (Per-Vault) --------------------
+
+  saveCachedReport(
+    kind: CachedReportKind,
+    payload: HealthReport | DependencyCheckReport | TrayInspectReport | ExceptionScanResult
+  ): void {
+    const vault = this.getActiveVaultKey();
+    const scannedAt = payload.scannedAt || new Date().toISOString();
+    this.execute(
+      `
+      INSERT INTO cached_reports (vault_dir, report_kind, payload_json, scanned_at)
+      VALUES (?, ?, ?, ?)
+      ON CONFLICT(vault_dir, report_kind) DO UPDATE SET
+        payload_json = excluded.payload_json,
+        scanned_at = excluded.scanned_at
+    `,
+      [vault, kind, JSON.stringify(payload), scannedAt]
+    );
+    this.save();
+  }
+
+  getCachedReport<T>(kind: CachedReportKind): T | null {
+    const vault = this.getActiveVaultKey();
+    const row = this.queryOne<{ payload_json: string }>(
+      'SELECT payload_json FROM cached_reports WHERE vault_dir = ? AND report_kind = ?',
+      [vault, kind]
+    );
+    if (!row?.payload_json) return null;
+    try {
+      return JSON.parse(String(row.payload_json)) as T;
+    } catch {
+      return null;
+    }
+  }
+
+  getAllCachedReports(): CachedReportsBundle {
+    return {
+      health: this.getCachedReport<HealthReport>('health'),
+      dependencies: this.getCachedReport<DependencyCheckReport>('dependencies'),
+      tray: this.getCachedReport<TrayInspectReport>('tray'),
+      exceptions: this.getCachedReport<ExceptionScanResult>('exceptions'),
+    };
   }
 
   /**
@@ -2040,6 +2241,7 @@ export class AppDatabase {
   upsertCreatorCollection(input: {
     authorName: string;
     catalogUrl?: string;
+    catalogUrls?: CreatorCatalogLink[];
     platform?: SourceSite;
     notes?: string;
     ignoredItems?: string[];
@@ -2050,8 +2252,42 @@ export class AppDatabase {
     if (!authorKey) throw new Error('Author name cannot be empty.');
     const existing = this.getCreatorCollection(authorKey);
     const now = new Date().toISOString();
-    const catalogUrl = input.catalogUrl !== undefined ? input.catalogUrl.trim() : existing?.catalogUrl ?? '';
-    const platform: SourceSite = input.platform ?? existing?.platform ?? 'generic';
+
+    let catalogUrls: CreatorCatalogLink[];
+    if (input.catalogUrls !== undefined) {
+      const dedup = new Map<string, CreatorCatalogLink>();
+      for (const link of input.catalogUrls) {
+        const cleanUrl = link.url?.trim();
+        if (!cleanUrl) continue;
+        const key = cleanUrl.toLowerCase();
+        if (!dedup.has(key)) {
+          dedup.set(key, {
+            url: cleanUrl,
+            label: link.label?.trim() || undefined,
+            platform: link.platform || detectSourceSite(cleanUrl),
+          });
+        }
+      }
+      catalogUrls = [...dedup.values()];
+    } else if (input.catalogUrl !== undefined) {
+      const cleanUrl = input.catalogUrl.trim();
+      const rest = (existing?.catalogUrls ?? []).slice(1);
+      catalogUrls = cleanUrl
+        ? [
+            {
+              url: cleanUrl,
+              platform: input.platform ?? detectSourceSite(cleanUrl),
+            },
+            ...rest.filter((r) => r.url.toLowerCase() !== cleanUrl.toLowerCase()),
+          ]
+        : rest;
+    } else {
+      catalogUrls = existing?.catalogUrls ?? [];
+    }
+
+    const primaryUrl = catalogUrls[0]?.url ?? '';
+    const platform: SourceSite =
+      catalogUrls[0]?.platform ?? input.platform ?? existing?.platform ?? 'generic';
     const notes = input.notes !== undefined ? input.notes : existing?.notes ?? '';
     const ignoredItems = Array.from(
       new Set((input.ignoredItems ?? existing?.ignoredItems ?? []).map((x) => x.trim()).filter(Boolean))
@@ -2060,17 +2296,28 @@ export class AppDatabase {
     this.execute(
       `
       INSERT INTO creator_collections (
-        vault_dir, author_key, author_name, catalog_url, platform, notes, ignored_items_json, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        vault_dir, author_key, author_name, catalog_url, catalog_urls_json, platform, notes, ignored_items_json, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(vault_dir, author_key) DO UPDATE SET
         author_name = excluded.author_name,
         catalog_url = excluded.catalog_url,
+        catalog_urls_json = excluded.catalog_urls_json,
         platform = excluded.platform,
         notes = excluded.notes,
         ignored_items_json = excluded.ignored_items_json,
         updated_at = excluded.updated_at
     `,
-      [vault, authorKey, authorName, catalogUrl, platform, notes, JSON.stringify(ignoredItems), now]
+      [
+        vault,
+        authorKey,
+        authorName,
+        primaryUrl,
+        JSON.stringify(catalogUrls),
+        platform,
+        notes,
+        JSON.stringify(ignoredItems),
+        now,
+      ]
     );
     this.save();
     return this.getCreatorCollection(authorKey)!;
@@ -2109,12 +2356,40 @@ export class AppDatabase {
     } catch {
       ignoredItems = [];
     }
+    const legacyUrl = String(row.catalog_url ?? '').trim();
+    let catalogUrls: CreatorCatalogLink[] = [];
+    try {
+      const parsedLinks = JSON.parse(String(row.catalog_urls_json ?? '[]'));
+      if (Array.isArray(parsedLinks)) {
+        catalogUrls = parsedLinks
+          .filter(
+            (x): x is { url: string; label?: string; platform?: SourceSite } =>
+              Boolean(x) && typeof x === 'object' && typeof (x as { url?: unknown }).url === 'string' && (x as { url: string }).url.trim().length > 0
+          )
+          .map((x) => ({
+            url: x.url.trim(),
+            label: x.label?.trim() || undefined,
+            platform: (x.platform as SourceSite) || detectSourceSite(x.url.trim()),
+          }));
+      }
+    } catch {
+      catalogUrls = [];
+    }
+    if (catalogUrls.length === 0 && legacyUrl) {
+      catalogUrls = [
+        {
+          url: legacyUrl,
+          platform: ((row.platform as SourceSite) || detectSourceSite(legacyUrl)) as SourceSite,
+        },
+      ];
+    }
     return {
       id: Number(row.id),
       authorKey: String(row.author_key),
       authorName: String(row.author_name),
-      catalogUrl: String(row.catalog_url ?? ''),
-      platform: ((row.platform as SourceSite) || 'generic') as SourceSite,
+      catalogUrl: catalogUrls[0]?.url ?? legacyUrl,
+      catalogUrls,
+      platform: (catalogUrls[0]?.platform ?? (row.platform as SourceSite) ?? 'generic') as SourceSite,
       notes: String(row.notes ?? ''),
       ignoredItems,
       updatedAt: String(row.updated_at ?? ''),

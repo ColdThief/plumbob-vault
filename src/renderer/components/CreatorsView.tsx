@@ -12,16 +12,19 @@ import {
   ChevronDown,
   ChevronRight,
   Sparkles,
-  BookOpen,
+  Plus,
+  Trash2,
+  GitMerge,
 } from 'lucide-react';
 import type {
+  CreatorCatalogLink,
   CreatorCollectionRecord,
-  CurseForgeSearchItem,
+  CurseForgeAuthorSearchResult,
   ModFileRecord,
   SourceSite,
   TrackedModRecord,
 } from '../../shared/types';
-import { normalizeAuthorKey } from '../../shared/normalize';
+import { detectSourceSite, normalizeAuthorKey } from '../../shared/normalize';
 
 interface CreatorsViewProps {
   trackedMods: TrackedModRecord[];
@@ -33,9 +36,10 @@ interface CreatorsViewProps {
   onOpenModInBrowser: (mod: TrackedModRecord) => void;
   onSaveCollection: (input: {
     authorName: string;
-    catalogUrl: string;
+    catalogUrls: CreatorCatalogLink[];
     notes?: string;
   }) => Promise<void>;
+  onRenameOrMergeAuthor: (fromAuthorName: string, toAuthorName: string) => Promise<void>;
   onCheckMod: (modId: number) => void;
 }
 
@@ -48,7 +52,7 @@ const PLATFORM_LABELS: Record<SourceSite, { label: string; cls: string }> = {
   simfileshare: { label: 'SFS', cls: 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30' },
   mediafire: { label: 'MediaFire', cls: 'bg-blue-500/15 text-blue-300 border-blue-500/30' },
   tsr: { label: 'TSR', cls: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30' },
-  generic: { label: 'Custom', cls: 'bg-slate-700/40 text-slate-300 border-slate-600/40' },
+  generic: { label: 'Site', cls: 'bg-slate-700/40 text-slate-300 border-slate-600/40' },
 };
 
 interface CreatorBucket {
@@ -70,19 +74,33 @@ export const CreatorsView: React.FC<CreatorsViewProps> = ({
   onOpenUrlInBrowser,
   onOpenModInBrowser,
   onSaveCollection,
+  onRenameOrMergeAuthor,
   onCheckMod,
 }) => {
   const [search, setSearch] = useState('');
   const [platformFilter, setPlatformFilter] = useState<'all' | SourceSite>('all');
   const [expandedKey, setExpandedKey] = useState<string | null>(null);
+
+  // Multi-link Catalog Editor state
   const [editingKey, setEditingKey] = useState<string | null>(null);
-  const [editUrl, setEditUrl] = useState('');
+  const [editLinks, setEditLinks] = useState<Array<{ url: string; label: string }>>([]);
   const [editNotes, setEditNotes] = useState('');
   const [saving, setSaving] = useState(false);
 
-  // Optional CurseForge creator search when API key is configured
+  // Rename / Merge Author state
+  const [mergingKey, setMergingKey] = useState<string | null>(null);
+  const [mergeTargetName, setMergeTargetName] = useState('');
+  const [mergingBusy, setMergingBusy] = useState(false);
+
+  // Full paginated official-author CurseForge Check state
   const [cfLoadingKey, setCfLoadingKey] = useState<string | null>(null);
-  const [cfResultsByKey, setCfResultsByKey] = useState<Record<string, CurseForgeSearchItem[]>>({});
+  const [cfResultsByKey, setCfResultsByKey] = useState<
+    Record<string, CurseForgeAuthorSearchResult>
+  >({});
+  const [cfFilterByKey, setCfFilterByKey] = useState<
+    Record<string, 'all' | 'missing' | 'in_vault'>
+  >({});
+  const [cfSearchByKey, setCfSearchByKey] = useState<Record<string, string>>({});
 
   const creators = useMemo<CreatorBucket[]>(() => {
     const colByKey = new Map(collections.map((c) => [c.authorKey, c]));
@@ -118,7 +136,6 @@ export const CreatorsView: React.FC<CreatorsViewProps> = ({
       buckets.set(key, b);
     }
 
-    // Also include saved creator collections even if the user hasn't tracked mods from them yet
     for (const col of collections) {
       if (!buckets.has(col.authorKey)) {
         buckets.set(col.authorKey, {
@@ -127,7 +144,10 @@ export const CreatorsView: React.FC<CreatorsViewProps> = ({
           mods: [],
           fileCount: 0,
           disabledCount: 0,
-          platforms: [col.platform],
+          platforms:
+            col.catalogUrls.length > 0
+              ? Array.from(new Set(col.catalogUrls.map((l) => l.platform)))
+              : [col.platform],
           collection: col,
         });
       }
@@ -145,7 +165,9 @@ export const CreatorsView: React.FC<CreatorsViewProps> = ({
       if (q) {
         const hitAuthor = c.authorName.toLowerCase().includes(q);
         const hitMod = c.mods.some((m) => m.name.toLowerCase().includes(q));
-        const hitUrl = (c.collection?.catalogUrl ?? '').toLowerCase().includes(q);
+        const hitUrl = (c.collection?.catalogUrls ?? []).some(
+          (l) => l.url.toLowerCase().includes(q) || (l.label ?? '').toLowerCase().includes(q)
+        );
         if (!hitAuthor && !hitMod && !hitUrl) return false;
       }
       return true;
@@ -153,17 +175,33 @@ export const CreatorsView: React.FC<CreatorsViewProps> = ({
   }, [creators, search, platformFilter]);
 
   const startEdit = (c: CreatorBucket) => {
+    setMergingKey(null);
     setEditingKey(c.authorKey);
-    setEditUrl(c.collection?.catalogUrl ?? '');
+    const existing = c.collection?.catalogUrls ?? [];
+    setEditLinks(
+      existing.length > 0
+        ? existing.map((l) => ({ url: l.url, label: l.label ?? '' }))
+        : [{ url: '', label: '' }]
+    );
     setEditNotes(c.collection?.notes ?? '');
   };
 
   const handleSave = async (authorName: string) => {
     setSaving(true);
     try {
+      const cleanedLinks: CreatorCatalogLink[] = editLinks
+        .filter((l) => l.url.trim().length > 0)
+        .map((l) => {
+          const url = l.url.trim();
+          return {
+            url,
+            label: l.label.trim() || undefined,
+            platform: detectSourceSite(url),
+          };
+        });
       await onSaveCollection({
         authorName,
-        catalogUrl: editUrl.trim(),
+        catalogUrls: cleanedLinks,
         notes: editNotes.trim(),
       });
       setEditingKey(null);
@@ -172,19 +210,34 @@ export const CreatorsView: React.FC<CreatorsViewProps> = ({
     }
   };
 
+  const handleConfirmMerge = async (fromAuthorName: string) => {
+    const target = mergeTargetName.trim();
+    if (!target || target === fromAuthorName) {
+      setMergingKey(null);
+      return;
+    }
+    setMergingBusy(true);
+    try {
+      await onRenameOrMergeAuthor(fromAuthorName, target);
+      setMergingKey(null);
+    } finally {
+      setMergingBusy(false);
+    }
+  };
+
   const handleCurseForgeCreatorCheck = async (c: CreatorBucket) => {
     setCfLoadingKey(c.authorKey);
     try {
-      const items = await window.api.searchCurseForgeMods(c.authorName);
-      const authorNorm = normalizeAuthorKey(c.authorName);
-      const matching = items.filter(
-        (i) =>
-          normalizeAuthorKey(i.author).includes(authorNorm) ||
-          authorNorm.includes(normalizeAuthorKey(i.author))
-      );
+      const knownCfModIds = c.mods
+        .filter((m) => m.sourceSite === 'curseforge' && m.sourceExternalId)
+        .map((m) => m.sourceExternalId!);
+      const res = await window.api.searchCurseForgeModsByAuthor({
+        authorName: c.authorName,
+        knownCfModIds,
+      });
       setCfResultsByKey((prev) => ({
         ...prev,
-        [c.authorKey]: matching.length > 0 ? matching : items.slice(0, 8),
+        [c.authorKey]: res,
       }));
       setExpandedKey(c.authorKey);
     } catch {
@@ -212,9 +265,8 @@ export const CreatorsView: React.FC<CreatorsViewProps> = ({
               Creators Directory
             </h1>
             <p className="text-xs text-slate-400">
-              Browse every mod creator across all platforms, save catalog/collection URLs, and use{' '}
-              <strong className="text-slate-200">Compare Page</strong> in the In-App Browser to
-              spot missing releases.
+              Browse every mod creator across platforms, save multiple catalog/collection URLs per
+              creator, merge duplicate handles, and compare catalogs against your vault.
             </p>
           </div>
           <div className="text-xs text-slate-400 tabular-nums">
@@ -276,7 +328,23 @@ export const CreatorsView: React.FC<CreatorsViewProps> = ({
           filtered.map((c) => {
             const isExpanded = expandedKey === c.authorKey;
             const isEditing = editingKey === c.authorKey;
-            const cfHits = cfResultsByKey[c.authorKey];
+            const isMerging = mergingKey === c.authorKey;
+            const savedLinks = c.collection?.catalogUrls ?? [];
+            const cfResult = cfResultsByKey[c.authorKey];
+            const cfFilter = cfFilterByKey[c.authorKey] ?? 'all';
+            const cfQuery = (cfSearchByKey[c.authorKey] ?? '').trim().toLowerCase();
+
+            const filteredCfItems = (cfResult?.items ?? []).filter((item) => {
+              const inVault = c.mods.some(
+                (m) =>
+                  m.sourceExternalId === String(item.cfModId) ||
+                  m.name.toLowerCase() === item.name.toLowerCase()
+              );
+              if (cfFilter === 'missing' && inVault) return false;
+              if (cfFilter === 'in_vault' && !inVault) return false;
+              if (cfQuery && !item.name.toLowerCase().includes(cfQuery)) return false;
+              return true;
+            });
 
             return (
               <div
@@ -310,20 +378,26 @@ export const CreatorsView: React.FC<CreatorsViewProps> = ({
                           </span>
                         ))}
                       </div>
-                      <div className="text-[11px] text-slate-400 flex items-center gap-3 mt-0.5 flex-wrap">
+                      <div className="text-[11px] text-slate-400 flex items-center gap-2 mt-1 flex-wrap">
                         <span>
                           {c.mods.length} tracked mod{c.mods.length === 1 ? '' : 's'}
                         </span>
                         <span>
-                          {c.fileCount} file{c.fileCount === 1 ? '' : 's'}
+                          • {c.fileCount} file{c.fileCount === 1 ? '' : 's'}
                           {c.disabledCount > 0 ? ` (${c.disabledCount} off)` : ''}
                         </span>
-                        {c.collection?.catalogUrl && (
-                          <span className="inline-flex items-center gap-1 text-sky-300 truncate max-w-[320px]">
-                            <BookOpen className="w-3 h-3 shrink-0" />
-                            <span className="truncate">{c.collection.catalogUrl}</span>
-                          </span>
-                        )}
+                        {savedLinks.map((link) => (
+                          <button
+                            key={link.url}
+                            type="button"
+                            onClick={() => onOpenUrlInBrowser(link.url)}
+                            title={`Open ${link.url} in In-App Browser`}
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[10px] font-medium hover:brightness-125 cursor-pointer ${PLATFORM_LABELS[link.platform].cls}`}
+                          >
+                            <Globe className="w-2.5 h-2.5" />
+                            {link.label || PLATFORM_LABELS[link.platform].label} ↗
+                          </button>
+                        ))}
                       </div>
                     </div>
                   </div>
@@ -337,31 +411,39 @@ export const CreatorsView: React.FC<CreatorsViewProps> = ({
                       <FolderOpen className="w-3 h-3 text-violet-400" />
                       View Files
                     </button>
-                    {c.collection?.catalogUrl ? (
-                      <button
-                        type="button"
-                        onClick={() => onOpenUrlInBrowser(c.collection!.catalogUrl)}
-                        title="Open this creator's saved collection in the In-App Browser (then click Compare Page)"
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-sky-500/20 hover:bg-sky-500/30 border border-sky-500/40 text-xs text-sky-200 font-medium cursor-pointer"
-                      >
-                        <Globe className="w-3 h-3" />
-                        Open Catalog
-                      </button>
-                    ) : null}
                     <button
                       type="button"
                       onClick={() => (isEditing ? setEditingKey(null) : startEdit(c))}
                       className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs text-slate-300 cursor-pointer"
                     >
                       <Link2 className="w-3 h-3" />
-                      {c.collection?.catalogUrl ? 'Edit Catalog' : 'Add Catalog URL'}
+                      {savedLinks.length > 0
+                        ? `Catalogs (${savedLinks.length})`
+                        : 'Add Catalog URLs'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingKey(null);
+                        if (isMerging) {
+                          setMergingKey(null);
+                        } else {
+                          setMergingKey(c.authorKey);
+                          setMergeTargetName(c.authorName);
+                        }
+                      }}
+                      title="Rename this author or merge with another handle (e.g. deaderpool_mccc → Deaderpool)"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs text-slate-300 cursor-pointer"
+                    >
+                      <GitMerge className="w-3 h-3" />
+                      Rename / Merge
                     </button>
                     {hasCurseForgeApiKey && (
                       <button
                         type="button"
                         disabled={cfLoadingKey === c.authorKey}
                         onClick={() => void handleCurseForgeCreatorCheck(c)}
-                        title="Check CurseForge catalog for releases by this creator"
+                        title="Fetch all official CurseForge projects by this creator"
                         className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-xs text-amber-200 cursor-pointer"
                       >
                         <Sparkles className="w-3 h-3" />
@@ -371,26 +453,74 @@ export const CreatorsView: React.FC<CreatorsViewProps> = ({
                   </div>
                 </div>
 
+                {/* Multi-Link Catalog Editor */}
                 {isEditing && (
-                  <div className="px-4 py-3 border-t border-slate-800 bg-slate-950/60 space-y-2">
-                    <div className="text-[11px] font-medium text-slate-300">
-                      Creator Collection / Catalog URL (Patreon Collections, LoversLab member files,
-                      CurseForge author profile, TSR artist page, etc.)
+                  <div className="px-4 py-3 border-t border-slate-800 bg-slate-950/60 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="text-[11px] font-medium text-slate-300">
+                        Creator Catalog / Collection URLs (add as many hubs as this creator uses:
+                        Patreon, LoversLab, wicked.cc, personal site, TSR, CurseForge…)
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setEditLinks((prev) => [...prev, { url: '', label: '' }])}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded bg-sky-500/20 hover:bg-sky-500/30 border border-sky-500/35 text-[11px] text-sky-200 font-medium cursor-pointer shrink-0"
+                      >
+                        <Plus className="w-3 h-3" />
+                        Add Link
+                      </button>
                     </div>
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <input
-                        type="url"
-                        value={editUrl}
-                        onChange={(e) => setEditUrl(e.target.value)}
-                        placeholder="https://www.patreon.com/creator/collections or https://www.curseforge.com/members/..."
-                        className="flex-1 min-w-[260px] px-2.5 py-1.5 rounded-md bg-slate-900 border border-slate-700 text-xs text-slate-100 focus:border-sky-500 focus:outline-none"
-                      />
+                    <div className="space-y-1.5">
+                      {editLinks.map((row, idx) => (
+                        <div key={idx} className="flex items-center gap-2 flex-wrap">
+                          <input
+                            type="url"
+                            value={row.url}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setEditLinks((prev) =>
+                                prev.map((r, i) => (i === idx ? { ...r, url: val } : r))
+                              );
+                            }}
+                            placeholder="https://wicked.cc/author/... or https://www.patreon.com/.../posts"
+                            className="flex-1 min-w-[260px] px-2.5 py-1.5 rounded-md bg-slate-900 border border-slate-700 text-xs text-slate-100 focus:border-sky-500 focus:outline-none"
+                          />
+                          <input
+                            type="text"
+                            value={row.label}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setEditLinks((prev) =>
+                                prev.map((r, i) => (i === idx ? { ...r, label: val } : r))
+                              );
+                            }}
+                            placeholder="Optional label (e.g. Main Site)"
+                            className="w-48 px-2.5 py-1.5 rounded-md bg-slate-900 border border-slate-700 text-xs text-slate-100 focus:border-sky-500 focus:outline-none"
+                          />
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setEditLinks((prev) =>
+                                prev.length <= 1
+                                  ? [{ url: '', label: '' }]
+                                  : prev.filter((_, i) => i !== idx)
+                              )
+                            }
+                            className="p-1.5 rounded-md bg-slate-800 hover:bg-rose-950 text-slate-400 hover:text-rose-300 cursor-pointer"
+                            title="Remove link"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                    <div className="flex items-center gap-2 flex-wrap pt-1">
                       <input
                         type="text"
                         value={editNotes}
                         onChange={(e) => setEditNotes(e.target.value)}
-                        placeholder="Optional note (e.g. prefer HD versions)"
-                        className="w-60 px-2.5 py-1.5 rounded-md bg-slate-900 border border-slate-700 text-xs text-slate-100 focus:border-sky-500 focus:outline-none"
+                        placeholder="Optional creator note (e.g. prefer HD versions)"
+                        className="flex-1 min-w-[220px] px-2.5 py-1.5 rounded-md bg-slate-900 border border-slate-700 text-xs text-slate-100 focus:border-sky-500 focus:outline-none"
                       />
                       <button
                         type="button"
@@ -399,11 +529,63 @@ export const CreatorsView: React.FC<CreatorsViewProps> = ({
                         className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-semibold cursor-pointer"
                       >
                         <Check className="w-3.5 h-3.5" />
-                        Save
+                        Save Links
                       </button>
                       <button
                         type="button"
                         onClick={() => setEditingKey(null)}
+                        className="p-1.5 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* Rename / Merge Author Bar */}
+                {isMerging && (
+                  <div className="px-4 py-3 border-t border-slate-800 bg-violet-950/30 space-y-2">
+                    <div className="text-[11px] text-violet-200">
+                      Rename <strong>{c.authorName}</strong> or pick an existing creator to merge
+                      all mods, saved catalogs, and CurseForge IDs into one unified card:
+                    </div>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <input
+                        type="text"
+                        value={mergeTargetName}
+                        onChange={(e) => setMergeTargetName(e.target.value)}
+                        placeholder="Target author display name..."
+                        className="flex-1 min-w-[200px] px-2.5 py-1.5 rounded-md bg-slate-900 border border-slate-700 text-xs text-slate-100 focus:border-violet-500 focus:outline-none"
+                      />
+                      <select
+                        value=""
+                        onChange={(e) => {
+                          if (e.target.value) setMergeTargetName(e.target.value);
+                        }}
+                        className="px-2.5 py-1.5 rounded-md bg-slate-900 border border-slate-700 text-xs text-slate-300 max-w-[220px]"
+                      >
+                        <option value="">Merge into existing creator...</option>
+                        {creators
+                          .filter((other) => other.authorKey !== c.authorKey)
+                          .map((other) => (
+                            <option key={other.authorKey} value={other.authorName}>
+                              {other.authorName} ({other.mods.length} mod
+                              {other.mods.length === 1 ? '' : 's'})
+                            </option>
+                          ))}
+                      </select>
+                      <button
+                        type="button"
+                        disabled={mergingBusy || !mergeTargetName.trim()}
+                        onClick={() => void handleConfirmMerge(c.authorName)}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md bg-violet-500 hover:bg-violet-400 disabled:opacity-40 text-slate-950 text-xs font-semibold cursor-pointer"
+                      >
+                        <Check className="w-3.5 h-3.5" />
+                        {mergingBusy ? 'Merging...' : 'Apply'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setMergingKey(null)}
                         className="p-1.5 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
                       >
                         <X className="w-3.5 h-3.5" />
@@ -419,7 +601,7 @@ export const CreatorsView: React.FC<CreatorsViewProps> = ({
                         <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
                           Tracked Mods in Your Vault ({c.mods.length})
                         </div>
-                        <div className="divide-y divide-slate-800/70 rounded-lg border border-slate-800 bg-slate-900/50">
+                        <div className="divide-y divide-slate-800/70 rounded-lg border border-slate-800 bg-slate-900/50 max-h-64 overflow-y-auto">
                           {c.mods.map((m) => (
                             <div
                               key={m.id}
@@ -458,51 +640,107 @@ export const CreatorsView: React.FC<CreatorsViewProps> = ({
                       </div>
                     )}
 
-                    {cfHits && cfHits.length > 0 && (
-                      <div className="space-y-1.5">
-                        <div className="text-[11px] font-semibold uppercase tracking-wider text-amber-300">
-                          CurseForge Releases Found ({cfHits.length})
+                    {cfResult && (
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                          <div className="text-[11px] font-semibold uppercase tracking-wider text-amber-300">
+                            CurseForge Official Releases ({cfResult.items.length}
+                            {cfResult.totalCount > cfResult.items.length
+                              ? ` of ${cfResult.totalCount}`
+                              : ''}
+                            {cfResult.matchedAuthorName ? ` • @${cfResult.matchedAuthorName}` : ''})
+                          </div>
+                          {cfResult.items.length > 0 && (
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <input
+                                type="text"
+                                value={cfSearchByKey[c.authorKey] ?? ''}
+                                onChange={(e) =>
+                                  setCfSearchByKey((prev) => ({
+                                    ...prev,
+                                    [c.authorKey]: e.target.value,
+                                  }))
+                                }
+                                placeholder="Filter CF releases..."
+                                className="px-2 py-0.5 rounded bg-slate-950 border border-slate-700 text-[11px] text-slate-200 w-40"
+                              />
+                              {(['all', 'missing', 'in_vault'] as const).map((mode) => (
+                                <button
+                                  key={mode}
+                                  type="button"
+                                  onClick={() =>
+                                    setCfFilterByKey((prev) => ({
+                                      ...prev,
+                                      [c.authorKey]: mode,
+                                    }))
+                                  }
+                                  className={`px-2 py-0.5 rounded-full text-[10px] border cursor-pointer ${
+                                    cfFilter === mode
+                                      ? 'bg-amber-500/25 border-amber-400/50 text-amber-100 font-semibold'
+                                      : 'bg-slate-900 border-slate-700 text-slate-400'
+                                  }`}
+                                >
+                                  {mode === 'all'
+                                    ? 'All'
+                                    : mode === 'missing'
+                                      ? 'Missing Only'
+                                      : 'In Vault'}
+                                </button>
+                              ))}
+                            </div>
+                          )}
                         </div>
-                        <div className="divide-y divide-slate-800/70 rounded-lg border border-amber-500/25 bg-slate-900/60">
-                          {cfHits.map((item) => {
-                            const already = c.mods.some(
-                              (m) =>
-                                m.sourceExternalId === String(item.cfModId) ||
-                                m.name.toLowerCase() === item.name.toLowerCase()
-                            );
-                            return (
-                              <div
-                                key={item.cfModId}
-                                className="px-3 py-2 flex items-center justify-between gap-2 text-xs"
-                              >
-                                <div className="min-w-0">
-                                  <div className="font-medium text-slate-200 truncate">
-                                    {item.name}
+
+                        {cfResult.items.length === 0 ? (
+                          <div className="rounded-lg border border-slate-800 bg-slate-900/60 p-3 text-xs text-slate-400">
+                            No official CurseForge projects found under author{' '}
+                            <strong className="text-slate-200">{c.authorName}</strong>. If this
+                            creator uses a different CurseForge username (e.g.{' '}
+                            <code>deaderpool_mccc</code>), use <strong>Rename / Merge</strong> to
+                            link them together.
+                          </div>
+                        ) : (
+                          <div className="divide-y divide-slate-800/70 rounded-lg border border-amber-500/25 bg-slate-900/60 max-h-80 overflow-y-auto">
+                            {filteredCfItems.map((item) => {
+                              const already = c.mods.some(
+                                (m) =>
+                                  m.sourceExternalId === String(item.cfModId) ||
+                                  m.name.toLowerCase() === item.name.toLowerCase()
+                              );
+                              return (
+                                <div
+                                  key={item.cfModId}
+                                  className="px-3 py-2 flex items-center justify-between gap-2 text-xs"
+                                >
+                                  <div className="min-w-0">
+                                    <div className="font-medium text-slate-200 truncate">
+                                      {item.name}
+                                    </div>
+                                    <div className="text-[11px] text-slate-400">
+                                      by {item.author}
+                                      {item.latestVersion ? ` • ${item.latestVersion}` : ''}
+                                    </div>
                                   </div>
-                                  <div className="text-[11px] text-slate-400">
-                                    by {item.author}
-                                    {item.latestVersion ? ` • ${item.latestVersion}` : ''}
+                                  <div className="flex items-center gap-2 shrink-0">
+                                    {already ? (
+                                      <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-[10px] text-emerald-300 font-medium">
+                                        In Vault
+                                      </span>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        onClick={() => onOpenUrlInBrowser(item.websiteUrl)}
+                                        className="px-2 py-1 rounded bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-[11px] text-amber-200 font-medium cursor-pointer"
+                                      >
+                                        Open in Browser
+                                      </button>
+                                    )}
                                   </div>
                                 </div>
-                                <div className="flex items-center gap-2 shrink-0">
-                                  {already ? (
-                                    <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-[10px] text-emerald-300 font-medium">
-                                      In Vault
-                                    </span>
-                                  ) : (
-                                    <button
-                                      type="button"
-                                      onClick={() => onOpenUrlInBrowser(item.websiteUrl)}
-                                      className="px-2 py-1 rounded bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-[11px] text-amber-200 font-medium cursor-pointer"
-                                    >
-                                      Open in Browser
-                                    </button>
-                                  )}
-                                </div>
-                              </div>
-                            );
-                          })}
-                        </div>
+                              );
+                            })}
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>

@@ -7,9 +7,11 @@ import type {
   BrowserPageMetadata,
   CreatorCollectionRecord,
   CreatorCompareEntry,
+  DependencyCheckReport,
   DismissedConflictRecord,
   DownloadCacheReport,
   DownloadEvent,
+  ExceptionScanResult,
   FolderNode,
   GameCacheReport,
   GamePatchStatus,
@@ -22,6 +24,7 @@ import type {
   ScanResult,
   TrackedModRecord,
   TrackModInput,
+  TrayInspectReport,
   TroubleshootScope,
   TroubleshootSessionRecord,
   UpdateHistoryRecord,
@@ -71,6 +74,9 @@ export default function App() {
   const [scan, setScan] = useState<ScanResult | null>(null);
   const [history, setHistory] = useState<UpdateHistoryRecord[]>([]);
   const [healthReport, setHealthReport] = useState<HealthReport | null>(null);
+  const [dependenciesReport, setDependenciesReport] = useState<DependencyCheckReport | null>(null);
+  const [trayReport, setTrayReport] = useState<TrayInspectReport | null>(null);
+  const [exceptionScanResult, setExceptionScanResult] = useState<ExceptionScanResult | null>(null);
   const [cacheReport, setCacheReport] = useState<GameCacheReport | null>(null);
   const [downloadCacheReport, setDownloadCacheReport] = useState<DownloadCacheReport | null>(null);
   const [dismissedConflicts, setDismissedConflicts] = useState<DismissedConflictRecord[]>([]);
@@ -190,16 +196,25 @@ export default function App() {
   const refreshAll = useCallback(async () => {
     setScanning(true);
     try {
-      const [scanRes, hist, profList, activeSession, dismissed, collections, patchStat] =
-        await Promise.all([
-          window.api.scanMods(),
-          window.api.listUpdateHistory(),
-          window.api.listProfiles(),
-          window.api.getActiveTroubleshootSession(),
-          window.api.listDismissedConflicts(),
-          window.api.listCreatorCollections(),
-          window.api.inspectGamePatchStatus().catch(() => null),
-        ]);
+      const [
+        scanRes,
+        hist,
+        profList,
+        activeSession,
+        dismissed,
+        collections,
+        patchStat,
+        cachedReports,
+      ] = await Promise.all([
+        window.api.scanMods(),
+        window.api.listUpdateHistory(),
+        window.api.listProfiles(),
+        window.api.getActiveTroubleshootSession(),
+        window.api.listDismissedConflicts(),
+        window.api.listCreatorCollections(),
+        window.api.inspectGamePatchStatus().catch(() => null),
+        window.api.getCachedReports().catch(() => null),
+      ]);
       setScan(scanRes);
       setHistory(hist);
       setProfiles(profList);
@@ -207,6 +222,12 @@ export default function App() {
       setDismissedConflicts(dismissed);
       setCreatorCollections(collections);
       if (patchStat) setGamePatchStatus(patchStat);
+      if (cachedReports) {
+        if (cachedReports.health) setHealthReport(cachedReports.health);
+        if (cachedReports.dependencies) setDependenciesReport(cachedReports.dependencies);
+        if (cachedReports.tray) setTrayReport(cachedReports.tray);
+        if (cachedReports.exceptions) setExceptionScanResult(cachedReports.exceptions);
+      }
     } catch (err) {
       pushToast(err instanceof Error ? err.message : String(err), 'error');
     } finally {
@@ -1286,10 +1307,25 @@ export default function App() {
           !patchBannerDismissed && (
             <div className="px-5 py-2.5 bg-amber-500/15 border-b border-amber-500/40 text-xs text-amber-100 flex items-center justify-between gap-3 flex-wrap">
               <div className="min-w-0">
-                <strong className="text-amber-300">Sims 4 Patch Detected!</strong> Game updated
-                from <code className="text-amber-200">v{gamePatchStatus.lastSeenGameVersion}</code>{' '}
-                → <code className="text-amber-200">v{gamePatchStatus.currentGameVersion}</code>.
-                Prep your mods safely:
+                <strong className="text-amber-300">Sims 4 Patch Detected!</strong>{' '}
+                {gamePatchStatus.installedGameVersion &&
+                gamePatchStatus.launchedGameVersion &&
+                gamePatchStatus.installedGameVersion !== gamePatchStatus.launchedGameVersion ? (
+                  <>
+                    Installed game updated to{' '}
+                    <code className="text-amber-200">v{gamePatchStatus.installedGameVersion}</code>{' '}
+                    (last launched{' '}
+                    <code className="text-amber-200">v{gamePatchStatus.launchedGameVersion}</code>)
+                    — detected before launch! Prep your mods safely:
+                  </>
+                ) : (
+                  <>
+                    Game updated from{' '}
+                    <code className="text-amber-200">v{gamePatchStatus.lastSeenGameVersion}</code> →{' '}
+                    <code className="text-amber-200">v{gamePatchStatus.currentGameVersion}</code>.
+                    Prep your mods safely:
+                  </>
+                )}
               </div>
               <div className="flex items-center gap-1.5 flex-wrap shrink-0">
                 {gamePatchStatus.enabledScriptCount > 0 && (
@@ -1412,7 +1448,15 @@ export default function App() {
               await window.api.saveCreatorCollection(input);
               const next = await window.api.listCreatorCollections();
               setCreatorCollections(next);
-              pushToast(`Saved catalog info for ${input.authorName}`, 'success');
+              pushToast(`Saved catalog links for ${input.authorName}`, 'success');
+            }}
+            onRenameOrMergeAuthor={async (fromAuthorName, toAuthorName) => {
+              const res = await window.api.renameOrMergeAuthor(fromAuthorName, toAuthorName);
+              pushToast(
+                `Merged "${fromAuthorName}" → "${res.targetAuthorName}" (${res.updatedMods} mod${res.updatedMods === 1 ? '' : 's'} updated)`,
+                'success'
+              );
+              await refreshAll();
             }}
             onCheckMod={(id) => void handleCheckOne(id)}
           />
@@ -1716,6 +1760,12 @@ export default function App() {
             onCleanDownloadCache={() => void handleCleanDownloadCache()}
             initialSubTab={healthSubTab}
             gamePatchStatus={gamePatchStatus}
+            dependenciesReport={dependenciesReport}
+            trayReport={trayReport}
+            exceptionScanResult={exceptionScanResult}
+            onDependenciesReportChange={setDependenciesReport}
+            onTrayReportChange={setTrayReport}
+            onExceptionScanResultChange={setExceptionScanResult}
             onEnableFile={async (fileId) => {
               try {
                 await window.api.toggleFileDisabled(fileId, false);
@@ -1898,6 +1948,9 @@ export default function App() {
             setSettings(updated);
             if (dirChanged) {
               setHealthReport(null);
+              setDependenciesReport(null);
+              setTrayReport(null);
+              setExceptionScanResult(null);
               setFilter({ kind: 'all' });
               setBrowserQueueIds([]);
               setBrowserQueueIndex(0);
@@ -1913,6 +1966,10 @@ export default function App() {
             const res = await window.api.createSandboxMods();
             const updated = await window.api.getSettings();
             setSettings(updated);
+            setHealthReport(null);
+            setDependenciesReport(null);
+            setTrayReport(null);
+            setExceptionScanResult(null);
             setSandboxArchivesDir(res.sampleArchivesDir);
             pushToast(`Fresh sandbox ready! Sample zips in ${res.sampleArchivesDir}`, 'success');
             await refreshAll();

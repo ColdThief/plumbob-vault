@@ -8,6 +8,39 @@ Versioning convention:
 
 ---
 
+## [0.8.1] - 2026-12-05
+
+### Added
+- **Pre-Launch Sims 4 Patch Detection:**
+  - **Patch Day Assistant** now checks your installed Sims 4 game directory in addition to `GameVersion.txt`, detecting newly downloaded EA App / Steam patches **before** you launch the game and showing both the installed and last-launched versions so you can safely disable `.ts4script` mods first.
+- **CurseForge Relations Required Dependencies:**
+  - Automatically reads required mod libraries declared on a mod's CurseForge **Relations** tab (even when not mentioned in the description text), surfacing missing libraries during **Install Mod from Archive** and persisting them automatically for **Dependencies & Meshes**.
+- **Persistent Diagnostic Reports Across Tabs & Restarts:**
+  - **Full Health Scan**, **Dependencies & Meshes**, **Tray CC Inspector**, and **Crash Analyzer** now automatically save their latest results per vault and restore them across tab switches and app restarts, with a **Last scanned** timestamp next to each manual scan button.
+- **Multi-Link Creator Collections & 1-Click Author Merge:**
+  - Save multiple labeled Catalog / Collection links per creator in **Creators Directory** (e.g., Patreon, LoversLab, wicked.cc, CurseForge, or personal sites) with 1-click platform pills right on each creator card and full Vault Backup/Restore support.
+  - Added 1-click **Rename / Merge Author** in **Creators Directory** to consolidate duplicate creator spellings into one card (carrying over tracked mods, saved catalog links, and ignored items automatically).
+- **Patreon-Smart & Multi-Page `Compare Page`:**
+  - Added multi-page catalog merging (**`Next Page & Merge →`**, **`+ Merge Page`**, and **`Re-Compare`**) inside the In-App Browser's **Compare Page** drawer for paginated creator catalogs.
+  - Added Patreon `/collections` hub detection with a 1-click **`Open All Posts (/posts)`** shortcut, clickable collection cards to open & merge only the collections you want, and a **`Hide Locked`** filter for patron-only posts.
+- **In-App Browser Link Hover Bar & External Browser Shortcut:**
+  - Added a Chrome-style bottom-left hover URL preview pill whenever hovering over links, a 1-click **Open in System Browser** toolbar button, a cleaner desktop browser identity for sign-in compatibility, and a helpful passkey sign-in tip on passkey prompt screens.
+
+### Fixed
+- **Tray CC Inspector Real Names, Metadata, Thumbnails & Unified Grouping:**
+  - Unified companion Tray files across Sims 4 filename prefixes so each Household, Lot, and Room appears as a single complete card instead of split `"Tray Item (unknown)"` entries, skipping standalone orphan thumbnail files.
+  - Upgraded `.trayitem` decoding for modern Sims 4 versions to show real item names, creators, **Uses Custom Content** badges, Household Sim names/counts/funds, Lot dimensions/price/beds/baths, and real embedded Gallery preview thumbnails.
+- **Cleaner Mod Dependency Detection & 1-Click Removal:**
+  - Hardened HTML requirement scraping to strip hidden scripts/metadata, require structured headings for plain-text lists, and reject sentence fragments or EA pack prose; existing saved dependencies are automatically cleaned on startup, and every row in **Dependencies & Meshes** now has a 1-click **Remove** button.
+- **Complete Official-Author CurseForge Lookup (Zero Unrelated Translators):**
+  - **Check CF** in **Creators Directory** now resolves the creator's official CurseForge author ID and paginates through all their releases (with inline **All / Missing / In Vault** pills and quick filter search) instead of capping at 12 results or showing unrelated third-party translation uploads.
+- **CurseForge Download Page Hydration & Script Depth Safety:**
+  - Downloading a new mod via CurseForge's `/download/` countdown page (including from the floating bottom banner) now strips `"Download "` from the title, hydrates the real mod title, version label, CurseForge project ID, and required libraries automatically, and keeps multi-file `.ts4script` installs at safe depth 1 when targeting an existing author folder.
+- **Stale `Compare Page` Drawer & `wicked.cc` Author Extraction:**
+  - Automatically clears the previous creator's **Compare Page** drawer when opening a new creator or mod from outside the browser, fixed `wicked.cc` author-page mod card extraction while excluding pagination links, and added a universal `<main>` card fallback for custom creator sites.
+
+---
+
 ## [0.8.0] - 2026-12-05
 
 ### Added

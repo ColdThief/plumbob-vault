@@ -9,6 +9,7 @@ import type {
   BrowserCatalogItem,
   BrowserNoticeEvent,
   BrowserPageMetadata,
+  CreatorCatalogLink,
   CurseForgeMatchCandidate,
   DownloadEvent,
   ElectronAPI,
@@ -232,13 +233,18 @@ const api: ElectronAPI = {
   listCreatorCollections: () => ipcRenderer.invoke('creators:list-collections'),
   saveCreatorCollection: (input: {
     authorName: string;
-    catalogUrl: string;
+    catalogUrl?: string;
+    catalogUrls?: CreatorCatalogLink[];
     platform?: SourceSite;
     notes?: string;
     ignoredItems?: string[];
   }) => ipcRenderer.invoke('creators:save-collection', input),
   deleteCreatorCollection: (authorKey: string) =>
     ipcRenderer.invoke('creators:delete-collection', authorKey),
+  renameOrMergeAuthor: (fromAuthorName: string, toAuthorName: string) =>
+    ipcRenderer.invoke('creators:rename-author', fromAuthorName, toAuthorName),
+  searchCurseForgeModsByAuthor: (input: { authorName: string; knownCfModIds?: string[] }) =>
+    ipcRenderer.invoke('creators:search-cf-author', input),
   inspectBrowserCatalog: (webContentsId: number) =>
     ipcRenderer.invoke('browser:inspect-catalog', webContentsId),
   compareCreatorCatalog: (input: {
@@ -261,9 +267,12 @@ const api: ElectronAPI = {
 
   // Phase 8: Dependency & Missing Mesh Checker
   runDependencyAndMeshCheck: () => ipcRenderer.invoke('health:check-dependencies'),
+  removeTrackedModDependency: (trackedModId: number, dependencyName: string) =>
+    ipcRenderer.invoke('health:remove-dependency', trackedModId, dependencyName),
 
   // Phase 8: Tray / Household & Lot CC Inspector
   inspectTrayItems: () => ipcRenderer.invoke('tray:inspect'),
+  getCachedReports: () => ipcRenderer.invoke('reports:get-cached'),
 
   // Phase 8: Auto-Organize Loose Files by Author
   planAutoOrganizeByAuthor: (scopeFolderRelPath?: string) =>
