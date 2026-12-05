@@ -5,14 +5,18 @@ import type {
   AppReleaseAsset,
   AppSettings,
   AppUpdateDownloadProgress,
+  AutoOrganizeApplyInput,
+  BrowserCatalogItem,
   BrowserNoticeEvent,
   BrowserPageMetadata,
   CurseForgeMatchCandidate,
   DownloadEvent,
   ElectronAPI,
+  FreshStartRunOptions,
   ModCategory,
   MoveFilesOptions,
   ScanProgressEvent,
+  SourceSite,
   TrackModInput,
   TrackedModRecord,
   TroubleshootScope,
@@ -223,6 +227,66 @@ const api: ElectronAPI = {
       ipcRenderer.removeListener('appUpdate:progress', listener);
     };
   },
+
+  // Phase 8: Creators Directory & Collection Comparator
+  listCreatorCollections: () => ipcRenderer.invoke('creators:list-collections'),
+  saveCreatorCollection: (input: {
+    authorName: string;
+    catalogUrl: string;
+    platform?: SourceSite;
+    notes?: string;
+    ignoredItems?: string[];
+  }) => ipcRenderer.invoke('creators:save-collection', input),
+  deleteCreatorCollection: (authorKey: string) =>
+    ipcRenderer.invoke('creators:delete-collection', authorKey),
+  inspectBrowserCatalog: (webContentsId: number) =>
+    ipcRenderer.invoke('browser:inspect-catalog', webContentsId),
+  compareCreatorCatalog: (input: {
+    authorName: string;
+    pageUrl: string;
+    items: BrowserCatalogItem[];
+  }) => ipcRenderer.invoke('creators:compare-catalog', input),
+  toggleCreatorIgnoredItem: (authorName: string, itemKey: string, ignored: boolean) =>
+    ipcRenderer.invoke('creators:toggle-ignored', authorName, itemKey, ignored),
+
+  // Phase 8: Sims 4 Patch Day Assistant
+  inspectGamePatchStatus: () => ipcRenderer.invoke('patch:inspect'),
+  acknowledgeGamePatch: (version: string) => ipcRenderer.invoke('patch:acknowledge', version),
+  runPatchDayDisableScripts: (gameVersion?: string | null) =>
+    ipcRenderer.invoke('patch:disable-scripts', gameVersion),
+
+  // Phase 8: LastException / LastUIException Crash Analyzer
+  scanExceptionLogs: () => ipcRenderer.invoke('exceptions:scan'),
+  trashExceptionLog: (absPath: string) => ipcRenderer.invoke('exceptions:trash', absPath),
+
+  // Phase 8: Dependency & Missing Mesh Checker
+  runDependencyAndMeshCheck: () => ipcRenderer.invoke('health:check-dependencies'),
+
+  // Phase 8: Tray / Household & Lot CC Inspector
+  inspectTrayItems: () => ipcRenderer.invoke('tray:inspect'),
+
+  // Phase 8: Auto-Organize Loose Files by Author
+  planAutoOrganizeByAuthor: (scopeFolderRelPath?: string) =>
+    ipcRenderer.invoke('organize:plan', scopeFolderRelPath),
+  applyAutoOrganizeByAuthor: (input: AutoOrganizeApplyInput) =>
+    ipcRenderer.invoke('organize:apply', input),
+
+  // Phase 8: Mod List Sharing & Vault Backup / Restore
+  exportPortableModList: (format: 'json' | 'markdown' | 'html') =>
+    ipcRenderer.invoke('vault:export-modlist', format),
+  pickAndCompareModList: () => ipcRenderer.invoke('vault:import-compare-modlist'),
+  exportVaultBackup: () => ipcRenderer.invoke('vault:export-backup'),
+  pickAndRestoreVaultBackup: () => ipcRenderer.invoke('vault:restore-backup'),
+
+  // Phase 8: Fresh Start Wizard & Snapshot Restore
+  inspectFreshStart: (customBackupsDir?: string | null) =>
+    ipcRenderer.invoke('freshStart:inspect', customBackupsDir),
+  listFreshStartSnapshots: (customBackupsDir?: string | null) =>
+    ipcRenderer.invoke('freshStart:list-snapshots', customBackupsDir),
+  runFreshStartWizard: (options: FreshStartRunOptions) =>
+    ipcRenderer.invoke('freshStart:run', options),
+  restoreFreshStartSnapshot: (snapshotDir: string) =>
+    ipcRenderer.invoke('freshStart:restore', snapshotDir),
 };
 
 contextBridge.exposeInMainWorld('api', api);

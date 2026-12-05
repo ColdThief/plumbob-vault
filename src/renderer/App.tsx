@@ -5,11 +5,14 @@ import type {
   AppSettings,
   AppUpdateCheckResult,
   BrowserPageMetadata,
+  CreatorCollectionRecord,
+  CreatorCompareEntry,
   DismissedConflictRecord,
   DownloadCacheReport,
   DownloadEvent,
   FolderNode,
   GameCacheReport,
+  GamePatchStatus,
   HealthReport,
   ModCategory,
   ModFileRecord,
@@ -24,20 +27,23 @@ import type {
   UpdateHistoryRecord,
   UpdatePreview,
 } from '../shared/types';
+import { countActionableUpdates, detectSourceSite, isIgnoredPaywalledMod } from '../shared/normalize';
 import { SetupWizard } from './components/SetupWizard';
 import { Sidebar, type ActiveTab, type LibraryFilter } from './components/Sidebar';
 import { ModLibrary } from './components/ModLibrary';
 import { UpdatesView } from './components/UpdatesView';
+import { CreatorsView } from './components/CreatorsView';
 import {
   BrowserPane,
   type BrowserNavRequest,
   type BrowserPaneHandle,
 } from './components/BrowserPane';
 import { ProfilesTroubleshootView } from './components/ProfilesTroubleshootView';
-import { HealthToolsView } from './components/HealthToolsView';
+import { HealthToolsView, type HealthSubTab } from './components/HealthToolsView';
 import { UpdatePreviewModal } from './components/UpdatePreviewModal';
 import { TrackModModal, type SaveTrackedModOptions } from './components/TrackModModal';
 import { MoveFilesModal } from './components/MoveFilesModal';
+import { AutoOrganizeModal } from './components/AutoOrganizeModal';
 import { SettingsModal } from './components/SettingsModal';
 import { CurseForgeMatchModal } from './components/CurseForgeMatchModal';
 import { AppUpdateModal } from './components/AppUpdateModal';
@@ -69,6 +75,11 @@ export default function App() {
   const [downloadCacheReport, setDownloadCacheReport] = useState<DownloadCacheReport | null>(null);
   const [dismissedConflicts, setDismissedConflicts] = useState<DismissedConflictRecord[]>([]);
   const [profiles, setProfiles] = useState<ModProfileRecord[]>([]);
+  const [creatorCollections, setCreatorCollections] = useState<CreatorCollectionRecord[]>([]);
+  const [gamePatchStatus, setGamePatchStatus] = useState<GamePatchStatus | null>(null);
+  const [patchBannerDismissed, setPatchBannerDismissed] = useState(false);
+  const [healthSubTab, setHealthSubTab] = useState<HealthSubTab>('overview');
+  const [autoOrganizeScope, setAutoOrganizeScope] = useState<string | null>(null);
   const [troubleshootSession, setTroubleshootSession] =
     useState<TroubleshootSessionRecord | null>(null);
   const [phase6Busy, setPhase6Busy] = useState(false);
@@ -179,18 +190,23 @@ export default function App() {
   const refreshAll = useCallback(async () => {
     setScanning(true);
     try {
-      const [scanRes, hist, profList, activeSession, dismissed] = await Promise.all([
-        window.api.scanMods(),
-        window.api.listUpdateHistory(),
-        window.api.listProfiles(),
-        window.api.getActiveTroubleshootSession(),
-        window.api.listDismissedConflicts(),
-      ]);
+      const [scanRes, hist, profList, activeSession, dismissed, collections, patchStat] =
+        await Promise.all([
+          window.api.scanMods(),
+          window.api.listUpdateHistory(),
+          window.api.listProfiles(),
+          window.api.getActiveTroubleshootSession(),
+          window.api.listDismissedConflicts(),
+          window.api.listCreatorCollections(),
+          window.api.inspectGamePatchStatus().catch(() => null),
+        ]);
       setScan(scanRes);
       setHistory(hist);
       setProfiles(profList);
       setTroubleshootSession(activeSession);
       setDismissedConflicts(dismissed);
+      setCreatorCollections(collections);
+      if (patchStat) setGamePatchStatus(patchStat);
     } catch (err) {
       pushToast(err instanceof Error ? err.message : String(err), 'error');
     } finally {
@@ -422,7 +438,8 @@ export default function App() {
           if (cancelled) return;
           const updatedTracked = await window.api.listTrackedMods();
           if (cancelled) return;
-          const updatesNow = updatedTracked.filter((m) => m.updateStatus === 'update_available').length;
+          const updatesNow = countActionableUpdates(updatedTracked);
+          const trackedById = new Map(updatedTracked.map((m) => [m.id, m]));
           setScan((prev) =>
             prev
               ? {
@@ -436,7 +453,11 @@ export default function App() {
                 }
               : prev
           );
-          const foundUpdates = results.filter((r) => r.status === 'update_available').length;
+          const foundUpdates = results.filter((r) => {
+            if (r.status !== 'update_available') return false;
+            const mod = trackedById.get(r.trackedModId);
+            return !mod || !isIgnoredPaywalledMod(mod);
+          }).length;
           if (foundUpdates > 0) {
             pushToast(
               `Startup check found ${foundUpdates} tracked mod update${foundUpdates === 1 ? '' : 's'} available!`,
@@ -611,7 +632,13 @@ export default function App() {
     setCheckingAll(true);
     try {
       const results = await window.api.checkAllModUpdates();
-      const updates = results.filter((r) => r.status === 'update_available').length;
+      const updatedTracked = await window.api.listTrackedMods();
+      const trackedById = new Map(updatedTracked.map((m) => [m.id, m]));
+      const updates = results.filter((r) => {
+        if (r.status !== 'update_available') return false;
+        const mod = trackedById.get(r.trackedModId);
+        return !mod || !isIgnoredPaywalledMod(mod);
+      }).length;
       const browserChecks = results.filter((r) => r.status === 'needs_browser_check').length;
       pushToast(
         `Checked ${results.length} mods: ${updates} update(s) found${
@@ -934,12 +961,30 @@ export default function App() {
         const results = await window.api.syncBrowserPageMetadata(meta);
         if (results.length === 0) return;
         const updatedTracked = await window.api.listTrackedMods();
-        setScan((prev) => (prev ? { ...prev, trackedMods: updatedTracked } : prev));
+        const updatesNow = countActionableUpdates(updatedTracked);
+        const trackedById = new Map(updatedTracked.map((m) => [m.id, m]));
+        setScan((prev) =>
+          prev
+            ? {
+                ...prev,
+                trackedMods: updatedTracked,
+                stats: {
+                  ...prev.stats,
+                  trackedCount: updatedTracked.length,
+                  updatesAvailable: updatesNow,
+                },
+              }
+            : prev
+        );
         const resolved = results.filter(
           (r) => r.status === 'up_to_date' || r.status === 'update_available'
         );
         if (resolved.length > 0) {
-          const updateCount = resolved.filter((r) => r.status === 'update_available').length;
+          const updateCount = resolved.filter((r) => {
+            if (r.status !== 'update_available') return false;
+            const mod = trackedById.get(r.trackedModId);
+            return !mod || !isIgnoredPaywalledMod(mod);
+          }).length;
           pushToast(
             resolved.length === 1
               ? `Synced from In-App Browser: ${resolved[0].message}`
@@ -1058,6 +1103,7 @@ export default function App() {
         installedVersion: input.installedVersion ?? null,
         directDownloadStatus: input.directDownloadStatus ?? 'unknown',
         notes: input.notes ?? '',
+        dependencies: input.dependencies,
       };
       if (options?.sourceChanged) {
         patch.remoteVersion = input.remoteVersion ?? null;
@@ -1080,6 +1126,28 @@ export default function App() {
       const created = await window.api.createTrackedMod(input);
       savedId = created.id;
       pushToast(`Assigned match "${input.name}"`, 'success');
+    }
+
+    if (
+      options?.moveRootFilesToFolder &&
+      options.moveRootFilesToFolder.fileIds.length > 0 &&
+      options.moveRootFilesToFolder.targetFolder.trim()
+    ) {
+      try {
+        const moveRes = await window.api.moveFilesToFolder(
+          options.moveRootFilesToFolder.fileIds,
+          options.moveRootFilesToFolder.targetFolder.trim(),
+          { cleanEmptySourceFolders: true, trackedModId: savedId }
+        );
+        if (moveRes.movedCount > 0) {
+          pushToast(
+            `Moved ${moveRes.movedCount} loose root file(s) into Mods/${moveRes.destinationFolder}/`,
+            'success'
+          );
+        }
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : String(err), 'error');
+      }
     }
 
     if (options?.checkImmediately && input.sourceUrl.trim()) {
@@ -1212,6 +1280,78 @@ export default function App() {
       />
 
       <main className="flex-1 flex flex-col min-w-0 overflow-hidden relative">
+        {/* Sims 4 Game Patch Detector Banner */}
+        {gamePatchStatus?.patchDetected &&
+          gamePatchStatus.currentGameVersion &&
+          !patchBannerDismissed && (
+            <div className="px-5 py-2.5 bg-amber-500/15 border-b border-amber-500/40 text-xs text-amber-100 flex items-center justify-between gap-3 flex-wrap">
+              <div className="min-w-0">
+                <strong className="text-amber-300">Sims 4 Patch Detected!</strong> Game updated
+                from <code className="text-amber-200">v{gamePatchStatus.lastSeenGameVersion}</code>{' '}
+                → <code className="text-amber-200">v{gamePatchStatus.currentGameVersion}</code>.
+                Prep your mods safely:
+              </div>
+              <div className="flex items-center gap-1.5 flex-wrap shrink-0">
+                {gamePatchStatus.enabledScriptCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        const res = await window.api.runPatchDayDisableScripts(
+                          gamePatchStatus.currentGameVersion
+                        );
+                        pushToast(
+                          `Saved "${res.snapshotProfileName}" and disabled ${res.disabledNow} script mod(s) to *OFF.`,
+                          'success'
+                        );
+                        await refreshAll();
+                      } catch (err) {
+                        pushToast(err instanceof Error ? err.message : String(err), 'error');
+                      }
+                    }}
+                    className="px-2.5 py-1 rounded bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-[11px] cursor-pointer"
+                  >
+                    1. Disable Scripts ({gamePatchStatus.enabledScriptCount})
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigateToTab('updates');
+                    void handleCheckAll();
+                  }}
+                  className="px-2.5 py-1 rounded bg-slate-900/80 hover:bg-slate-800 border border-amber-400/40 text-amber-100 font-medium text-[11px] cursor-pointer"
+                >
+                  2. Check All Updates
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleCleanCache(false)}
+                  className="px-2.5 py-1 rounded bg-slate-900/80 hover:bg-slate-800 border border-amber-400/40 text-amber-100 font-medium text-[11px] cursor-pointer"
+                >
+                  3. Clear Cache
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const updated = await window.api.acknowledgeGamePatch(
+                      gamePatchStatus.currentGameVersion!
+                    );
+                    setGamePatchStatus(updated);
+                    setPatchBannerDismissed(true);
+                    pushToast(
+                      `Acknowledged Sims 4 v${gamePatchStatus.currentGameVersion}`,
+                      'info'
+                    );
+                  }}
+                  className="px-2 py-1 rounded text-amber-300 hover:text-white text-[11px] cursor-pointer"
+                >
+                  Done / Dismiss
+                </button>
+              </div>
+            </div>
+          )}
+
         {sandboxArchivesDir && activeTab === 'updates' && (
           <div className="px-5 py-2 bg-amber-500/10 border-b border-amber-500/30 text-[11px] text-amber-200 flex items-center justify-between gap-2">
             <span className="truncate">
@@ -1249,6 +1389,32 @@ export default function App() {
             onInstallArchive={(id) => void handleInstallFromArchive(id)}
             onOpenInExplorer={(relPath) => void window.api.openInExplorer(relPath)}
             onJumpToModUpdate={() => navigateToTab('updates')}
+            onOpenAutoOrganize={(scope) => setAutoOrganizeScope(scope ?? '')}
+          />
+        )}
+
+        {activeTab === 'creators' && (
+          <CreatorsView
+            trackedMods={scan?.trackedMods ?? []}
+            files={scan?.files ?? []}
+            collections={creatorCollections}
+            hasCurseForgeApiKey={Boolean(settings.curseforgeApiKey.trim())}
+            onFilterLibraryByAuthor={(authorKey, authorLabel) => {
+              setFilter({ kind: 'author', authorKey, authorLabel });
+              navigateToTab('library');
+            }}
+            onOpenUrlInBrowser={(url) => {
+              setBrowserNavRequest((prev) => ({ url, nonce: prev.nonce + 1 }));
+              navigateToTab('browser', { expectNewBrowserUrl: true });
+            }}
+            onOpenModInBrowser={(mod) => void handleOpenModInBrowser(mod)}
+            onSaveCollection={async (input) => {
+              await window.api.saveCreatorCollection(input);
+              const next = await window.api.listCreatorCollections();
+              setCreatorCollections(next);
+              pushToast(`Saved catalog info for ${input.authorName}`, 'success');
+            }}
+            onCheckMod={(id) => void handleCheckOne(id)}
           />
         )}
 
@@ -1364,6 +1530,10 @@ export default function App() {
             onTrackNew={() => setTrackModalState({ open: true })}
             onMatchCurseForge={() => setCfMatchOpen(true)}
             onRollback={(historyId) => void handleRollback(historyId)}
+            onOpenShareExport={() => {
+              setHealthSubTab('fresh_start');
+              navigateToTab('health');
+            }}
           />
         )}
 
@@ -1447,6 +1617,24 @@ export default function App() {
           onToggleAdBlocker={handleToggleAdBlocker}
           onAllowPopupOnce={(url) => window.api.allowPopupHostOnce(url)}
           onDismissBlockedPopup={() => window.api.dismissBlockedPopup()}
+          onLinkUntrackedCompareItem={(entry: CreatorCompareEntry, authorName: string) => {
+            const matchedFiles = (scan?.files ?? []).filter((f) =>
+              entry.matchedFileIds.includes(f.id)
+            );
+            setTrackModalState({
+              open: true,
+              prefillFiles: matchedFiles,
+              prefillFromBrowser: {
+                url: entry.url,
+                site: detectSourceSite(entry.url),
+                title: entry.title,
+                author: authorName,
+                version: null,
+                updatedAt: entry.dateText,
+                isAuthOrChallengePage: false,
+              },
+            });
+          }}
         />
 
         {activeTab === 'profiles' && (
@@ -1526,6 +1714,42 @@ export default function App() {
             onCleanCache={(includeLogs) => void handleCleanCache(includeLogs)}
             onRefreshDownloadCache={() => void handleRefreshDownloadCache()}
             onCleanDownloadCache={() => void handleCleanDownloadCache()}
+            initialSubTab={healthSubTab}
+            gamePatchStatus={gamePatchStatus}
+            onEnableFile={async (fileId) => {
+              try {
+                await window.api.toggleFileDisabled(fileId, false);
+                pushToast('Re-enabled file (*OFF → active)!', 'success');
+                await refreshAll();
+              } catch (err) {
+                pushToast(err instanceof Error ? err.message : String(err), 'error');
+              }
+            }}
+            onOpenUrlInBrowser={(url) => {
+              setBrowserNavRequest((prev) => ({ url, nonce: prev.nonce + 1 }));
+              navigateToTab('browser', { expectNewBrowserUrl: true });
+            }}
+            onOpenAutoOrganize={() => setAutoOrganizeScope('')}
+            onPatchDisableScripts={async () => {
+              try {
+                const res = await window.api.runPatchDayDisableScripts(
+                  gamePatchStatus?.currentGameVersion
+                );
+                pushToast(
+                  `Saved "${res.snapshotProfileName}" and disabled ${res.disabledNow} script mod(s).`,
+                  'success'
+                );
+                await refreshAll();
+              } catch (err) {
+                pushToast(err instanceof Error ? err.message : String(err), 'error');
+              }
+            }}
+            onCheckAllModUpdates={() => {
+              navigateToTab('updates');
+              void handleCheckAll();
+            }}
+            onRefreshVault={refreshAll}
+            onNotify={pushToast}
           />
         )}
 
@@ -1701,6 +1925,27 @@ export default function App() {
             await refreshAll();
           }}
           onClose={() => setSettingsOpen(false)}
+        />
+      )}
+
+      {autoOrganizeScope !== null && (
+        <AutoOrganizeModal
+          scopeFolderRelPath={autoOrganizeScope}
+          onClose={() => setAutoOrganizeScope(null)}
+          onApplied={async (res) => {
+            pushToast(
+              `Organized ${res.movedFilesCount} file(s) into ${res.movedGroupsCount} author folder(s)${
+                res.createdFolders.length > 0
+                  ? ` (${res.createdFolders.length} new folder created)`
+                  : ''
+              }.`,
+              res.errors.length > 0 ? 'info' : 'success'
+            );
+            if (res.errors.length > 0) {
+              pushToast(res.errors[0], 'error');
+            }
+            await refreshAll();
+          }}
         />
       )}
 

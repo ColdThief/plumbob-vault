@@ -34,8 +34,10 @@ import {
   computeCommonFolderRelPath,
   deriveDownloadPatternStem,
   detectSourceSite,
+  findMatchingExistingAuthorFolder,
   normalizeFileMatchText,
   normalizeModSourceUrl,
+  sanitizeFolderSegment,
   scoreFileNameForTrackedMod,
   toPosixRelPath,
 } from '../../shared/normalize';
@@ -48,6 +50,8 @@ export interface SaveTrackedModOptions {
   unlinkFileIds?: number[];
   /** True when source URL/site/externalId changed so stale remote state should reset */
   sourceChanged?: boolean;
+  /** Optional Phase 8 inline root-file move into Mods/<targetFolder>/ right after saving */
+  moveRootFilesToFolder?: { fileIds: number[]; targetFolder: string } | null;
 }
 
 interface TrackModModalProps {
@@ -168,6 +172,12 @@ export const TrackModModal: React.FC<TrackModModalProps> = ({
   );
   const [installedVersion, setInstalledVersion] = useState(editing?.installedVersion ?? '');
   const [notes, setNotes] = useState(editing?.notes ?? '');
+  const [dependenciesText, setDependenciesText] = useState(
+    (editing?.dependencies ?? []).map((d) => d.name).join(', ')
+  );
+  const [moveLooseRootChecked, setMoveLooseRootChecked] = useState(false);
+  const [moveLooseRootFolder, setMoveLooseRootFolder] = useState('');
+  const [moveLooseRootDirty, setMoveLooseRootDirty] = useState(false);
   const [checkOnSave, setCheckOnSave] = useState(true);
 
   // CurseForge Search state
@@ -644,6 +654,23 @@ export const TrackModModal: React.FC<TrackModModalProps> = ({
       const newlyAttached = Array.from(selectedFileIds).filter((id) => !originalFileIds.has(id));
       const removedIds = Array.from(unlinkedIds).filter((id) => originalFileIds.has(id));
 
+      const existingDepUrlByName = new Map(
+        (editing?.dependencies ?? []).map((d) => [d.name.trim().toLowerCase(), d.url ?? null])
+      );
+      const parsedDependencies = dependenciesText
+        .split(/[,;\n]+/)
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .map((depName) => ({
+          name: depName,
+          url: existingDepUrlByName.get(depName.toLowerCase()) ?? null,
+        }));
+
+      const looseRootFileIds = selectedFilesList
+        .filter((f) => f.folderRelPath === '')
+        .map((f) => f.id);
+      const cleanMoveTarget = sanitizeFolderSegment(moveLooseRootFolder);
+
       await onSave(
         {
           name: name.trim(),
@@ -659,6 +686,7 @@ export const TrackModModal: React.FC<TrackModModalProps> = ({
           remoteUpdatedAt,
           directDownloadStatus,
           notes: notes.trim(),
+          dependencies: parsedDependencies,
           fileIds: Array.from(selectedFileIds),
         },
         editing?.id,
@@ -667,6 +695,10 @@ export const TrackModModal: React.FC<TrackModModalProps> = ({
           attachFileIds: newlyAttached,
           unlinkFileIds: removedIds,
           sourceChanged,
+          moveRootFilesToFolder:
+            moveLooseRootChecked && looseRootFileIds.length > 0 && cleanMoveTarget
+              ? { fileIds: looseRootFileIds, targetFolder: cleanMoveTarget }
+              : null,
         }
       );
       onClose();
@@ -1440,6 +1472,70 @@ export const TrackModModal: React.FC<TrackModModalProps> = ({
                     </div>
                   </div>
                 )}
+
+                {/* Optional Phase 8 inline root-file organizer into Mods/<Author>/ */}
+                {selectedFilesList.some((f) => f.folderRelPath === '') && author.trim() && (
+                  <div className="rounded-lg border border-violet-500/30 bg-violet-500/10 p-2.5 space-y-2">
+                    <label className="flex items-center gap-2 text-[11px] text-violet-200 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={moveLooseRootChecked}
+                        onChange={(e) => {
+                          setMoveLooseRootChecked(e.target.checked);
+                          if (e.target.checked && !moveLooseRootDirty) {
+                            const topFolders = Array.from(
+                              new Set(
+                                existingFolders
+                                  .map((f) => f.split('/').filter(Boolean)[0])
+                                  .filter(Boolean)
+                              )
+                            );
+                            const matched = findMatchingExistingAuthorFolder(author, topFolders);
+                            setMoveLooseRootFolder(matched || sanitizeFolderSegment(author));
+                          }
+                        }}
+                        className="accent-violet-500"
+                      />
+                      <span>
+                        Also move{' '}
+                        <strong>
+                          {selectedFilesList.filter((f) => f.folderRelPath === '').length}
+                        </strong>{' '}
+                        loose root file(s) into author folder:
+                      </span>
+                    </label>
+                    {moveLooseRootChecked && (
+                      <div className="flex items-center gap-1.5 pl-5">
+                        <span className="text-[11px] text-slate-400 font-mono">Mods/</span>
+                        <input
+                          type="text"
+                          value={moveLooseRootFolder}
+                          onChange={(e) => {
+                            setMoveLooseRootFolder(e.target.value);
+                            setMoveLooseRootDirty(true);
+                          }}
+                          placeholder="AuthorFolder"
+                          className="flex-1 px-2 py-1 rounded bg-slate-900 border border-slate-700 text-[11px] text-slate-100 font-mono"
+                        />
+                        <span className="text-[11px] text-slate-400 font-mono">/</span>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <div>
+                  <label className="block text-slate-400 mb-1">
+                    Required Mods / Dependencies{' '}
+                    <span className="text-slate-500">(comma-separated — checked in Health &amp; Tools)</span>
+                  </label>
+                  <input
+                    type="text"
+                    value={dependenciesText}
+                    onChange={(e) => setDependenciesText(e.target.value)}
+                    placeholder="e.g. XML Injector, Lot51 Core Library"
+                    className="w-full px-2.5 py-1.5 rounded-md bg-slate-900 border border-slate-700 text-slate-100"
+                  />
+                </div>
 
                 <div>
                   <label className="block text-slate-400 mb-1">Notes</label>

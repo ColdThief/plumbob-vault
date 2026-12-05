@@ -1535,3 +1535,66 @@ export function checkRequirementInstalled(
 
   return { installed: false, disabledOnly: false, matchedBy: null };
 }
+
+/**
+ * True when a tracked mod is locked behind a paywall (e.g. Patreon Early Access) AND
+ * the player explicitly chose "Ignore Until Subscribed".
+ */
+export function isIgnoredPaywalledMod(mod: {
+  isPaywalled?: boolean;
+  ignoreWhilePaywalled?: boolean;
+}): boolean {
+  return Boolean(mod.isPaywalled && mod.ignoreWhilePaywalled);
+}
+
+/**
+ * Single source of truth for actionable Tracked Updates count (shared by Sidebar badge,
+ * Tracked Updates view, scanner stats, and Check All / Startup Update toasts).
+ */
+export function countActionableUpdates(
+  trackedMods: Array<{
+    updateStatus: string;
+    isPaywalled?: boolean;
+    ignoreWhilePaywalled?: boolean;
+  }>
+): number {
+  let count = 0;
+  for (const mod of trackedMods) {
+    if (mod.updateStatus === 'update_available' && !isIgnoredPaywalledMod(mod)) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+/**
+ * Normalize an author/creator display name into a consistent case-insensitive lookup key.
+ */
+export function normalizeAuthorKey(author: string): string {
+  return author
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, ' ');
+}
+
+/**
+ * Sanitize an author or folder name into a safe cross-platform single folder segment.
+ */
+export function sanitizeFolderSegment(raw: string): string {
+  return raw
+    .replace(/[<>:"/\\|?*\x00-\x1f]+/g, ' ')
+    .replace(/\.+$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Extract the Sims 4 version string (e.g. "1.112.481.1030") from GameVersion.txt bytes.
+ * The Sims 4 prepends a 4-byte binary length header to GameVersion.txt, so scanning
+ * the UTF-8/latin1 content with a strict version regex handles both real Sims 4 files
+ * and plain-text files cleanly.
+ */
+export function extractGameVersionString(rawText: string): string | null {
+  const m = /\b(\d{1,2}\.\d{1,4}\.\d{1,5}(?:\.\d{1,5})?)\b/.exec(rawText);
+  return m ? m[1] : null;
+}

@@ -8,6 +8,38 @@ Versioning convention:
 
 ---
 
+## [0.8.0] - 2026-12-05
+
+### Added
+- **Creators Directory, Metadata-Driven Sidebar Authors Filter & Collapsible Sidebar Sections:**
+  - Added a dedicated **Authors** filter section in the sidebar (completely separate from **Folders**) that pulls directly from tracked mod creator metadata across all folders, with live file counts and quick author search.
+  - Upgraded the sidebar with collapsible sections (**Quick Views**, **Categories**, **Authors**, **Folders** — remembered across restarts), clearer section dividers, vertical accent bars, and subtle child guide rails so headers stand out cleanly from items underneath.
+  - Added the **Creators Directory** view to browse and search every mod creator across all platforms, save optional Catalog / Collection URLs per creator, and check CurseForge creator releases.
+  - Added a **Compare Page** scanner inside the **In-App Browser** that compares any open creator collection or profile page against your vault — separating **Missing** releases (with Open / Ignore actions), **On Disk (Untracked)** files (with 1-click Link), and **Installed & Tracked** mods (handling HD/SD quality variants cleanly).
+- **Tray / Household & Lot CC Inspector:**
+  - Added a **Tray CC Inspector** tab in **Health & Tools** that reads saved Households, Lots, and Rooms from your Sims 4 `Tray/` folder and cross-references exact custom content `.package` files used in `Mods/`, flagging any disabled (`*OFF`) CC with 1-click re-enable.
+- **Mod Dependency & Missing Parent Mesh Checker:**
+  - Added a **Dependencies & Meshes** tab in **Health & Tools** that checks creator-listed and user-edited mod dependencies (automatically persisted during update checks) and scans CAS & Build/Buy recolor `.package` files for missing or disabled (`*OFF`) custom parent meshes while skipping base-game EA meshes.
+- **Sims 4 Patch Day Assistant:**
+  - Automatically watches `GameVersion.txt` for new Sims 4 game patches and displays a **Patch Day Banner** (plus an always-available card in **Health & Tools**) with 1-click **Disable All Script Mods** (saving a Mod Profile snapshot first), **Check All Updates**, and **Clear Game Cache** actions.
+- **`LastException` & `LastUIException` Crash Analyzer:**
+  - Added a **Crash Analyzer** tab in **Health & Tools** that scans Sims 4 exception logs and BetterExceptions reports, matches Python stack frames and tuning IDs against your installed `.ts4script` and `.package` files, and provides 1-click **Disable (`*OFF`)**, **Open Page**, and **Move to Recycle Bin** actions.
+- **Auto-Organize Loose Files into Author Folders (Preview-First):**
+  - Added an **Auto-Organize** tool in **Mod Library** and **Health & Tools** that groups loose tracked files by creator, automatically matches existing author folders, clearly flags brand-new folders as opt-in with editable names, enforces `.ts4script` depth-1 limits, and preserves `*OFF` disabled states.
+  - Added an optional inline **"Also move loose root file(s) into author folder"** toggle inside **Assign Update Match** for tidying loose root files as you link them.
+- **Fresh Start Wizard & 1-Click Lossless Snapshot Restore:**
+  - Added a **Fresh Start & Backups** tab in **Health & Tools** with a preview-first checklist and exact sizes for `saves/`, detected saved mod preference/config files inside `Mods/` (strictly protecting `Resource.cfg`, `.package`, and `.ts4script` files), plus optional `Tray/`, `Options.ini`, `Screenshots/`, and caches.
+  - Always creates and verifies a timestamped backup snapshot before clearing anything, and supports **1-Click Restore** of any saved playthrough (automatically backing up your current state first so switching is 100% lossless).
+- **Shareable Mod Lists & Portable Vault Backup / Restore:**
+  - Export your tracked mod links as `.pvlist.json`, Markdown, or HTML (links only — never redistributing creator files) and import a friend's `.pvlist.json` to compare installed vs. missing mods.
+  - Export and restore full local Plumbob Vault metadata backups (`.pvbackup.json` covering tracked mods, category overrides, Mod Profiles, and Creators Directory collections) with an automatic pre-restore database backup.
+
+### Fixed
+- **Tracked Updates Sidebar Badge & Check All Toast Consistency:**
+  - Fixed a bug where the automatic startup update check counted snoozed/ignored locked Patreon mods in the **Tracked Updates** sidebar pill (causing a mismatch until rescanning) and ensured In-App Browser auto-sync and Check All toasts always match the actionable updates shown in **Tracked Updates**.
+
+---
+
 ## [0.7.10] - 2026-12-04
 
 ### Fixed

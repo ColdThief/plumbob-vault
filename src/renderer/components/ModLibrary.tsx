@@ -22,6 +22,7 @@ import {
   ArrowUp,
   ArrowDown,
   ArrowUpDown,
+  Sparkles,
 } from 'lucide-react';
 import type {
   ModCategory,
@@ -29,6 +30,7 @@ import type {
   ScanProgressEvent,
   TrackedModRecord,
 } from '../../shared/types';
+import { normalizeAuthorKey } from '../../shared/normalize';
 import { CATEGORY_LIST, CATEGORY_MAP } from '../categories';
 import type { LibraryFilter } from './Sidebar';
 
@@ -49,6 +51,7 @@ interface ModLibraryProps {
   onInstallArchive: (trackedModId: number | null) => void;
   onOpenInExplorer: (relPath: string) => void;
   onJumpToModUpdate: (trackedModId: number) => void;
+  onOpenAutoOrganize?: (scopeFolderRelPath?: string) => void;
 }
 
 const LIST_ROW_HEIGHT = 56;
@@ -231,6 +234,7 @@ export const ModLibrary: React.FC<ModLibraryProps> = ({
   onInstallArchive,
   onOpenInExplorer,
   onJumpToModUpdate,
+  onOpenAutoOrganize,
 }) => {
   const [search, setSearch] = useState('');
   const [viewMode, setViewMode] = useState<'list' | 'grid'>('list');
@@ -291,6 +295,10 @@ export const ModLibrary: React.FC<ModLibraryProps> = ({
       if (filter.kind === 'untracked' && f.trackedModId !== null) return false;
       if (filter.kind === 'root' && f.folderRelPath !== '') return false;
       if (filter.kind === 'category' && f.category !== filter.category) return false;
+      if (filter.kind === 'author') {
+        const tm = f.trackedModId !== null ? trackedMap.get(f.trackedModId) : null;
+        if (!tm || normalizeAuthorKey(tm.author) !== filter.authorKey) return false;
+      }
       if (filter.kind === 'folder') {
         const target = filter.relPath.toLowerCase();
         const folder = f.folderRelPath.toLowerCase();
@@ -298,12 +306,15 @@ export const ModLibrary: React.FC<ModLibraryProps> = ({
       }
 
       if (q) {
-        const modName = f.trackedModId ? trackedMap.get(f.trackedModId)?.name.toLowerCase() ?? '' : '';
+        const tm = f.trackedModId ? trackedMap.get(f.trackedModId) : undefined;
+        const modName = tm?.name.toLowerCase() ?? '';
+        const modAuthor = tm?.author.toLowerCase() ?? '';
         const catLabel = CATEGORY_MAP[f.category]?.label.toLowerCase() ?? '';
         if (
           !f.relPath.toLowerCase().includes(q) &&
           !f.fileName.toLowerCase().includes(q) &&
           !modName.includes(q) &&
+          !modAuthor.includes(q) &&
           !catLabel.includes(q)
         ) {
           return false;
@@ -392,19 +403,21 @@ export const ModLibrary: React.FC<ModLibraryProps> = ({
   const headingLabel =
     filter.kind === 'root'
       ? 'Mods/ (Root — Loose Files)'
-      : filter.kind === 'folder'
-        ? `Mods / ${filter.relPath}`
-      : filter.kind === 'category'
-        ? CATEGORY_MAP[filter.category].label
-        : filter.kind === 'disabled'
-          ? 'Disabled Files (*OFF)'
-          : filter.kind === 'scripts'
-            ? 'Script Mods (.ts4script)'
-            : filter.kind === 'warnings'
-              ? 'Subfolder Depth Warnings'
-              : filter.kind === 'untracked'
-                ? 'Untracked Files'
-                : 'All Mods & Custom Content';
+      : filter.kind === 'author'
+        ? `Author: ${filter.authorLabel}`
+        : filter.kind === 'folder'
+          ? `Mods / ${filter.relPath}`
+          : filter.kind === 'category'
+            ? CATEGORY_MAP[filter.category].label
+            : filter.kind === 'disabled'
+              ? 'Disabled Files (*OFF)'
+              : filter.kind === 'scripts'
+                ? 'Script Mods (.ts4script)'
+                : filter.kind === 'warnings'
+                  ? 'Subfolder Depth Warnings'
+                  : filter.kind === 'untracked'
+                    ? 'Untracked Files'
+                    : 'All Mods & Custom Content';
 
   // Virtualized List math
   const listTotalHeight = filteredFiles.length * LIST_ROW_HEIGHT;
@@ -443,6 +456,21 @@ export const ModLibrary: React.FC<ModLibraryProps> = ({
             </p>
           </div>
           <div className="flex items-center gap-2 shrink-0">
+            {onOpenAutoOrganize && (
+              <button
+                type="button"
+                onClick={() =>
+                  onOpenAutoOrganize(
+                    filter.kind === 'folder' ? filter.relPath : ''
+                  )
+                }
+                title="Preview-first tool to move loose tracked files into matching Mods/<Author>/ folders"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-medium text-xs transition-colors cursor-pointer"
+              >
+                <Sparkles className="w-3.5 h-3.5 text-violet-400" />
+                Auto-Organize
+              </button>
+            )}
             <button
               type="button"
               onClick={() => onInstallArchive(null)}

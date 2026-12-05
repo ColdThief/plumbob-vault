@@ -84,6 +84,8 @@ export interface TrackedModRecord {
   lastArchivePath?: string | null;
   /** True when lastArchivePath still exists on disk */
   lastArchiveExists?: boolean;
+  /** Explicit creator/user-listed mod dependencies (e.g. XML Injector, Lot51 Core Library) */
+  dependencies?: ModRequirement[];
 }
 
 export interface FolderNode {
@@ -352,6 +354,10 @@ export interface AppSettings {
   appUpdateAutoCheck: boolean;
   appUpdateSkippedVersion: string | null;
   autoCheckModUpdatesOnLaunch: boolean;
+  /** Last Sims 4 patch version observed in GameVersion.txt (for Patch Day Assistant) */
+  lastSeenGameVersion?: string | null;
+  /** Optional custom directory where Fresh Start snapshots are stored */
+  freshStartBackupsDir?: string | null;
 }
 
 export interface DetectPacksResult {
@@ -622,6 +628,8 @@ export interface TrackModInput {
   notes?: string;
   /** File IDs to associate when ownershipMode === 'manifest' */
   fileIds?: number[];
+  /** Explicit mod dependencies (auto-populated from scraped requirements or user-edited) */
+  dependencies?: ModRequirement[];
 }
 
 export interface ScanResult {
@@ -793,6 +801,470 @@ export interface ElectronAPI {
   revealAppUpdateFile: (savedPath: string) => Promise<void>;
   openExternalUrl: (url: string) => Promise<void>;
   onAppUpdateProgress: (callback: (evt: AppUpdateDownloadProgress) => void) => () => void;
+
+  // Phase 8: Creators Directory & Collection Comparator
+  listCreatorCollections: () => Promise<CreatorCollectionRecord[]>;
+  saveCreatorCollection: (input: {
+    authorName: string;
+    catalogUrl: string;
+    platform?: SourceSite;
+    notes?: string;
+    ignoredItems?: string[];
+  }) => Promise<CreatorCollectionRecord>;
+  deleteCreatorCollection: (authorKey: string) => Promise<void>;
+  inspectBrowserCatalog: (webContentsId: number) => Promise<BrowserCatalogExtract>;
+  compareCreatorCatalog: (input: {
+    authorName: string;
+    pageUrl: string;
+    items: BrowserCatalogItem[];
+  }) => Promise<CreatorCollectionCompareResult>;
+  toggleCreatorIgnoredItem: (
+    authorName: string,
+    itemKey: string,
+    ignored: boolean
+  ) => Promise<CreatorCollectionRecord>;
+
+  // Phase 8: Sims 4 Patch Day Assistant
+  inspectGamePatchStatus: () => Promise<GamePatchStatus>;
+  acknowledgeGamePatch: (version: string) => Promise<GamePatchStatus>;
+  runPatchDayDisableScripts: (gameVersion?: string | null) => Promise<PatchDayDisableScriptsResult>;
+
+  // Phase 8: LastException / LastUIException Crash Analyzer
+  scanExceptionLogs: () => Promise<ExceptionScanResult>;
+  trashExceptionLog: (absPath: string) => Promise<boolean>;
+
+  // Phase 8: Dependency & Missing Mesh Checker
+  runDependencyAndMeshCheck: () => Promise<DependencyCheckReport>;
+
+  // Phase 8: Tray / Household & Lot CC Inspector
+  inspectTrayItems: () => Promise<TrayInspectReport>;
+
+  // Phase 8: Auto-Organize Loose Files by Author (Preview-First)
+  planAutoOrganizeByAuthor: (scopeFolderRelPath?: string) => Promise<AutoOrganizePlan>;
+  applyAutoOrganizeByAuthor: (input: AutoOrganizeApplyInput) => Promise<AutoOrganizeResult>;
+
+  // Phase 8: Mod List Sharing & Portable Vault Backup / Restore
+  exportPortableModList: (format: 'json' | 'markdown' | 'html') => Promise<{
+    cancelled: boolean;
+    savedPath?: string;
+    modCount: number;
+  }>;
+  pickAndCompareModList: () => Promise<ModListImportComparison | null>;
+  exportVaultBackup: () => Promise<{
+    cancelled: boolean;
+    savedPath?: string;
+    summary?: { trackedMods: number; profiles: number; creatorCollections: number };
+  }>;
+  pickAndRestoreVaultBackup: () => Promise<VaultRestoreResult | null>;
+
+  // Phase 8: Fresh Start Wizard & Snapshot Restore
+  inspectFreshStart: (customBackupsDir?: string | null) => Promise<FreshStartInspectReport>;
+  listFreshStartSnapshots: (
+    customBackupsDir?: string | null
+  ) => Promise<FreshStartSnapshotManifest[]>;
+  runFreshStartWizard: (options: FreshStartRunOptions) => Promise<FreshStartRunResult>;
+  restoreFreshStartSnapshot: (snapshotDir: string) => Promise<FreshStartRestoreResult>;
+}
+
+// ==================== Phase 8 Types ====================
+
+export interface CreatorCollectionRecord {
+  id: number;
+  authorKey: string;
+  authorName: string;
+  catalogUrl: string;
+  platform: SourceSite;
+  notes: string;
+  ignoredItems: string[];
+  updatedAt: string;
+}
+
+export interface BrowserCatalogItem {
+  title: string;
+  url: string;
+  dateText?: string | null;
+  qualityVariant?: string | null;
+}
+
+export interface BrowserCatalogExtract {
+  pageUrl: string;
+  pageTitle: string | null;
+  author: string | null;
+  site: SourceSite;
+  items: BrowserCatalogItem[];
+}
+
+export type CreatorCompareStatus =
+  | 'installed_tracked'
+  | 'installed_untracked'
+  | 'missing'
+  | 'ignored';
+
+export interface CreatorCompareEntry {
+  itemKey: string;
+  title: string;
+  url: string;
+  dateText: string | null;
+  qualityVariant: string | null;
+  status: CreatorCompareStatus;
+  matchedTrackedModId: number | null;
+  matchedTrackedModName: string | null;
+  matchedFileIds: number[];
+  matchedRelPaths: string[];
+}
+
+export interface CreatorCollectionCompareResult {
+  authorName: string;
+  pageUrl: string;
+  totalFound: number;
+  installedTrackedCount: number;
+  installedUntrackedCount: number;
+  missingCount: number;
+  ignoredCount: number;
+  entries: CreatorCompareEntry[];
+}
+
+export interface GamePatchStatus {
+  gameDataDir: string | null;
+  gameVersionFileExists: boolean;
+  currentGameVersion: string | null;
+  lastSeenGameVersion: string | null;
+  patchDetected: boolean;
+  enabledScriptCount: number;
+  totalScriptCount: number;
+  checkedAt: string;
+}
+
+export interface PatchDayDisableScriptsResult {
+  snapshotProfileName: string;
+  snapshotCreated: boolean;
+  disabledNow: number;
+  alreadyDisabled: number;
+  skippedErrors: string[];
+}
+
+export interface ExceptionSuspect {
+  confidence: 'high' | 'medium' | 'low';
+  reason: string;
+  moduleOrHint: string;
+  fileId: number | null;
+  relPath: string | null;
+  fileName: string | null;
+  isDisabled: boolean;
+  trackedModId: number | null;
+  trackedModName: string | null;
+  author: string | null;
+  sourceUrl: string | null;
+}
+
+export interface ExceptionLogEntry {
+  id: string;
+  fileName: string;
+  absPath: string;
+  kind: 'lastException' | 'lastUIException' | 'betterExceptions' | 'lastCrash';
+  mtimeMs: number;
+  sizeBytes: number;
+  gameVersion: string | null;
+  category: string | null;
+  summary: string;
+  excerpt: string;
+  suspects: ExceptionSuspect[];
+}
+
+export interface ExceptionScanResult {
+  gameDataDir: string | null;
+  logs: ExceptionLogEntry[];
+  scannedAt: string;
+}
+
+export interface MissingDependencyIssue {
+  trackedModId: number;
+  trackedModName: string;
+  trackedModAuthor: string;
+  dependencyName: string;
+  dependencyUrl: string | null;
+  status: 'missing' | 'disabled';
+  matchedRelPath: string | null;
+  matchedFileId: number | null;
+}
+
+export interface MissingMeshIssue {
+  fileId: number;
+  relPath: string;
+  fileName: string;
+  trackedModId: number | null;
+  trackedModName: string | null;
+  resourceKind: 'CASP_GEOM' | 'COBJ_OBJD';
+  missingKeys: string[];
+  status: 'missing' | 'disabled';
+  disabledProviderFileId: number | null;
+  disabledProviderRelPath: string | null;
+}
+
+export interface DependencyCheckReport {
+  missingDependencies: MissingDependencyIssue[];
+  missingMeshes: MissingMeshIssue[];
+  checkedTrackedMods: number;
+  checkedPackages: number;
+  scannedAt: string;
+}
+
+export type TrayItemKind = 'household' | 'lot' | 'room' | 'unknown';
+
+export interface TrayCcMatch {
+  fileId: number;
+  relPath: string;
+  fileName: string;
+  isDisabled: boolean;
+  category: ModCategory;
+  trackedModId: number | null;
+  trackedModName: string | null;
+  author: string | null;
+  matchedResourceCount: number;
+}
+
+export interface TrayEntryRecord {
+  trayId: string;
+  kind: TrayItemKind;
+  name: string;
+  creatorName: string;
+  description: string;
+  modifiedMs: number;
+  trayFiles: string[];
+  totalSizeBytes: number;
+  matchedCc: TrayCcMatch[];
+  disabledCcCount: number;
+  unmatchedCustomIdCount: number;
+}
+
+export interface TrayInspectReport {
+  gameDataDir: string | null;
+  trayDir: string | null;
+  items: TrayEntryRecord[];
+  indexedPackageCount: number;
+  scannedAt: string;
+}
+
+export interface AutoOrganizeGroup {
+  authorKey: string;
+  authorName: string;
+  proposedFolder: string;
+  existingMatchedFolder: string | null;
+  isNewFolder: boolean;
+  defaultSelected: boolean;
+  hasScripts: boolean;
+  fileIds: number[];
+  files: Array<{
+    id: number;
+    relPath: string;
+    fileName: string;
+    fileType: ModFileType;
+    isDisabled: boolean;
+    trackedModId: number | null;
+    trackedModName: string | null;
+  }>;
+}
+
+export interface AutoOrganizePlan {
+  scopeFolderRelPath: string;
+  existingTopFolders: string[];
+  groups: AutoOrganizeGroup[];
+  skippedNoAuthorCount: number;
+  skippedAlreadyOrganizedCount: number;
+  totalCandidateFiles: number;
+}
+
+export interface AutoOrganizeApplyInput {
+  selections: Array<{
+    authorKey: string;
+    targetFolder: string;
+    fileIds: number[];
+  }>;
+  cleanEmptySourceFolders?: boolean;
+}
+
+export interface AutoOrganizeResult {
+  movedFilesCount: number;
+  movedGroupsCount: number;
+  createdFolders: string[];
+  depthWarnings: string[];
+  cleanedEmptyFolders: string[];
+  errors: string[];
+}
+
+export interface PortableModListItem {
+  name: string;
+  author: string;
+  sourceSite: SourceSite;
+  sourceUrl: string;
+  sourceExternalId?: string | null;
+  sourceFilePattern?: string | null;
+  installedVersion?: string | null;
+  notes?: string;
+}
+
+export interface PortableModList {
+  format: 'plumbob-vault-modlist-v1';
+  exportedAt: string;
+  appVersion: string;
+  modCount: number;
+  mods: PortableModListItem[];
+}
+
+export interface ModListImportItemResult {
+  item: PortableModListItem;
+  status: 'already_tracked' | 'possibly_local' | 'missing';
+  matchedTrackedModId: number | null;
+  matchedTrackedModName: string | null;
+  matchedLocalHint: string | null;
+}
+
+export interface ModListImportComparison {
+  sourceFileName: string;
+  exportedAt: string | null;
+  totalCount: number;
+  alreadyTrackedCount: number;
+  possiblyLocalCount: number;
+  missingCount: number;
+  items: ModListImportItemResult[];
+}
+
+export interface VaultBackupBundle {
+  format: 'plumbob-vault-backup-v1';
+  exportedAt: string;
+  appVersion: string;
+  trackedMods: Array<{
+    name: string;
+    author: string;
+    installRelDir: string;
+    ownershipMode: OwnershipMode;
+    sourceSite: SourceSite;
+    sourceUrl: string;
+    sourceExternalId: string | null;
+    sourceFilePattern: string | null;
+    installedVersion: string | null;
+    remoteVersion: string | null;
+    remoteUpdatedAt: string | null;
+    acknowledgedRemoteUpdatedAt: string | null;
+    directDownloadStatus: DirectDownloadStatus;
+    isPaywalled: boolean;
+    ignoreWhilePaywalled: boolean;
+    notes: string;
+    dependencies: ModRequirement[];
+    ownedActiveRelPaths: string[];
+  }>;
+  profiles: Array<{
+    name: string;
+    description: string;
+    disabledActivePaths: string[];
+    enabledActivePaths: string[];
+  }>;
+  creatorCollections: Array<{
+    authorName: string;
+    catalogUrl: string;
+    platform: SourceSite;
+    notes: string;
+    ignoredItems: string[];
+  }>;
+  dismissedConflicts: Array<{ resourceKey: string; note: string }>;
+  categoryOverrides: Array<{ activeRelPath: string; category: ModCategory }>;
+  portableSettings: {
+    autoFlattenArchives?: boolean;
+    adBlockerEnabled?: boolean;
+    autoDetectPacksOnLaunch?: boolean;
+    autoCheckModUpdatesOnLaunch?: boolean;
+    ownedPackCodes?: string[];
+  };
+}
+
+export interface VaultRestoreResult {
+  sourceFileName: string;
+  restoredTrackedMods: number;
+  updatedTrackedMods: number;
+  restoredProfiles: number;
+  restoredCreatorCollections: number;
+  restoredCategoryOverrides: number;
+  restoredDismissedConflicts: number;
+  backupNote: string;
+}
+
+export interface FreshStartPrefFile {
+  relPath: string;
+  absPath: string;
+  sizeBytes: number;
+  mtimeMs: number;
+}
+
+export interface FreshStartCategorySummary {
+  exists: boolean;
+  fileCount: number;
+  sizeBytes: number;
+  sampleFiles: string[];
+}
+
+export interface FreshStartInspectReport {
+  gameDataDir: string | null;
+  modsDir: string | null;
+  backupsRootDir: string | null;
+  saves: FreshStartCategorySummary;
+  modPreferences: FreshStartCategorySummary & { files: FreshStartPrefFile[] };
+  tray: FreshStartCategorySummary;
+  optionsIni: FreshStartCategorySummary;
+  screenshots: FreshStartCategorySummary;
+  caches: FreshStartCategorySummary;
+}
+
+export interface FreshStartRunOptions {
+  snapshotName: string;
+  backupsRootDir?: string | null;
+  clearSaves: boolean;
+  clearModPreferences: boolean;
+  clearTray: boolean;
+  clearOptionsIni: boolean;
+  clearScreenshots: boolean;
+  clearCaches: boolean;
+  /** Optional explicit subset of mod preference relPaths to back up & reset (defaults to all detected) */
+  selectedModPrefRelPaths?: string[];
+}
+
+export interface FreshStartSnapshotManifest {
+  id: string;
+  name: string;
+  createdAt: string;
+  snapshotDir: string;
+  gameDataDir: string;
+  modsDir: string | null;
+  gameVersion: string | null;
+  totalFiles: number;
+  totalBytes: number;
+  included: {
+    saves: boolean;
+    modPreferences: boolean;
+    tray: boolean;
+    optionsIni: boolean;
+    screenshots: boolean;
+  };
+  counts: {
+    savesFiles: number;
+    modPrefFiles: number;
+    trayFiles: number;
+    optionsIniFiles: number;
+    screenshotFiles: number;
+  };
+}
+
+export interface FreshStartRunResult {
+  manifest: FreshStartSnapshotManifest;
+  clearedFilesCount: number;
+  freedCacheBytes: number;
+  warnings: string[];
+}
+
+export interface FreshStartRestoreResult {
+  restoredSnapshotName: string;
+  safetyBackupManifest: FreshStartSnapshotManifest | null;
+  restoredFilesCount: number;
+  warnings: string[];
 }
 
 export interface WindowBoundsState {

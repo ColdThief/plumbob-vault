@@ -29,6 +29,7 @@ import {
   BellOff,
   BellRing,
   FolderInput,
+  Share2,
 } from 'lucide-react';
 import type { SourceSite, TrackedModRecord, UpdateHistoryRecord } from '../../shared/types';
 import { parseFlexibleDateToMs } from '../../shared/normalize';
@@ -78,6 +79,7 @@ interface UpdatesViewProps {
   onTrackNew: () => void;
   onMatchCurseForge: () => void;
   onRollback: (historyId: number) => void;
+  onOpenShareExport?: () => void;
 }
 
 const SITE_LABELS: Record<TrackedModRecord['sourceSite'], { label: string; cls: string }> = {
@@ -164,6 +166,7 @@ export const UpdatesView: React.FC<UpdatesViewProps> = ({
   onTrackNew,
   onMatchCurseForge,
   onRollback,
+  onOpenShareExport,
 }) => {
   const [showHistory, setShowHistory] = useState(false);
   const [search, setSearch] = useState('');
@@ -397,6 +400,17 @@ export const UpdatesView: React.FC<UpdatesViewProps> = ({
               >
                 <ListChecks className="w-3.5 h-3.5 text-sky-400" />
                 Browser Queue ({browserQueueCandidates.length})
+              </button>
+            )}
+            {onOpenShareExport && (
+              <button
+                type="button"
+                onClick={onOpenShareExport}
+                title="Export shareable mod list (.pvlist.json / Markdown / HTML) or import a friend's list"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 text-xs font-medium cursor-pointer"
+              >
+                <Share2 className="w-3.5 h-3.5 text-violet-400" />
+                Share / Import
               </button>
             )}
             <button

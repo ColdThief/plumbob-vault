@@ -17,17 +17,31 @@ import {
   Crown,
   EyeOff,
   Eye,
+  Bug,
+  Link2,
+  Home,
+  RotateCcw,
+  FileCode2,
 } from 'lucide-react';
 import type {
   DepthIssue,
   DismissedConflictRecord,
   DownloadCacheReport,
   GameCacheReport,
+  GamePatchStatus,
   HealthReport,
   ModFileRecord,
   ScanProgressEvent,
 } from '../../shared/types';
 import { toPosixRelPath } from '../../shared/normalize';
+import {
+  CrashAnalyzerPanel,
+  DependenciesMeshesPanel,
+  FreshStartAndBackupsPanel,
+  TrayInspectorPanel,
+} from './Phase8ToolsPanels';
+
+export type HealthSubTab = 'overview' | 'crashes' | 'dependencies' | 'tray' | 'fresh_start';
 
 interface HealthToolsViewProps {
   report: HealthReport | null;
@@ -53,6 +67,16 @@ interface HealthToolsViewProps {
   onCleanCache: (includeExceptionLogs: boolean) => void;
   onRefreshDownloadCache: () => void;
   onCleanDownloadCache: () => void;
+  // Phase 8 additions
+  initialSubTab?: HealthSubTab;
+  gamePatchStatus?: GamePatchStatus | null;
+  onEnableFile?: (fileId: number) => void;
+  onOpenUrlInBrowser?: (url: string) => void;
+  onOpenAutoOrganize?: () => void;
+  onPatchDisableScripts?: () => Promise<void>;
+  onCheckAllModUpdates?: () => void;
+  onRefreshVault?: () => Promise<void>;
+  onNotify?: (msg: string, tone: 'info' | 'success' | 'error') => void;
 }
 
 function formatBytes(bytes: number): string {
@@ -86,8 +110,24 @@ export const HealthToolsView: React.FC<HealthToolsViewProps> = ({
   onCleanCache,
   onRefreshDownloadCache,
   onCleanDownloadCache,
+  initialSubTab,
+  gamePatchStatus,
+  onEnableFile,
+  onOpenUrlInBrowser,
+  onOpenAutoOrganize,
+  onPatchDisableScripts,
+  onCheckAllModUpdates,
+  onRefreshVault,
+  onNotify,
 }) => {
+  const [subTab, setSubTab] = useState<HealthSubTab>(initialSubTab ?? 'overview');
   const [includeExceptionLogs, setIncludeExceptionLogs] = useState(false);
+
+  React.useEffect(() => {
+    if (initialSubTab) {
+      setSubTab(initialSubTab);
+    }
+  }, [initialSubTab]);
 
   // Instant depth warnings derived directly from the current Mods/ scan — available immediately
   // without waiting for a full duplicate/conflict Health Scan!
@@ -219,24 +259,64 @@ export const HealthToolsView: React.FC<HealthToolsViewProps> = ({
   return (
     <div className="flex-1 flex flex-col h-screen overflow-hidden">
       <header className="px-5 py-3.5 border-b border-slate-800 bg-slate-900/50 space-y-2.5 shrink-0">
-        <div className="flex items-center justify-between gap-4">
+        <div className="flex items-center justify-between gap-4 flex-wrap">
           <div>
-            <h1 className="text-base font-semibold text-slate-100">Mod Health &amp; Cleanup Tools</h1>
+            <h1 className="text-base font-semibold text-slate-100">Mod Health, Diagnostics &amp; Tools</h1>
             <p className="text-xs text-slate-400">
-              Game cache cleaner, script depth guard, SHA-256 duplicate finder, DBPF TGI conflict
-              scanner, and empty folder cleaner.
+              Caches, conflicts, crash logs, missing meshes &amp; dependencies, Tray CC inspector,
+              and Fresh Start backups.
             </p>
           </div>
 
-          <button
-            type="button"
-            onClick={onRunScan}
-            disabled={scanning}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 font-semibold text-xs cursor-pointer"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${scanning ? 'animate-spin' : ''}`} />
-            {scanning ? 'Scanning Mods...' : 'Run Full Health Scan'}
-          </button>
+          <div className="flex items-center gap-2 flex-wrap">
+            {onOpenAutoOrganize && (
+              <button
+                type="button"
+                onClick={onOpenAutoOrganize}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-medium text-xs cursor-pointer"
+              >
+                <Sparkles className="w-3.5 h-3.5 text-violet-400" />
+                Auto-Organize
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setSubTab('overview');
+                onRunScan();
+              }}
+              disabled={scanning}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 font-semibold text-xs cursor-pointer"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${scanning ? 'animate-spin' : ''}`} />
+              {scanning ? 'Scanning Mods...' : 'Run Full Health Scan'}
+            </button>
+          </div>
+        </div>
+
+        {/* Phase 8 Sub-Tabs */}
+        <div className="flex items-center gap-1.5 flex-wrap pt-1">
+          {[
+            { id: 'overview' as const, label: 'Health & Caches', icon: <ShieldAlert className="w-3.5 h-3.5" /> },
+            { id: 'crashes' as const, label: 'Crash Analyzer', icon: <Bug className="w-3.5 h-3.5" /> },
+            { id: 'dependencies' as const, label: 'Dependencies & Meshes', icon: <Link2 className="w-3.5 h-3.5" /> },
+            { id: 'tray' as const, label: 'Tray CC Inspector', icon: <Home className="w-3.5 h-3.5" /> },
+            { id: 'fresh_start' as const, label: 'Fresh Start & Backups', icon: <RotateCcw className="w-3.5 h-3.5" /> },
+          ].map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setSubTab(tab.id)}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
+                subTab === tab.id
+                  ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-200'
+                  : 'bg-slate-950/60 border-slate-800 text-slate-400 hover:text-slate-200 hover:bg-slate-800/70'
+              }`}
+            >
+              {tab.icon}
+              {tab.label}
+            </button>
+          ))}
         </div>
 
         {/* Live Worker Health Scan Progress */}
@@ -264,6 +344,95 @@ export const HealthToolsView: React.FC<HealthToolsViewProps> = ({
       </header>
 
       <div className="flex-1 overflow-y-auto p-5 space-y-5">
+        {subTab === 'crashes' && (
+          <CrashAnalyzerPanel
+            onDisableFile={onDisableFile}
+            onOpenUrlInBrowser={(url) => onOpenUrlInBrowser?.(url)}
+            onNotify={(msg, tone) => onNotify?.(msg, tone)}
+          />
+        )}
+
+        {subTab === 'dependencies' && (
+          <DependenciesMeshesPanel
+            onEnableFile={(fileId) => onEnableFile?.(fileId)}
+            onOpenUrlInBrowser={(url) => onOpenUrlInBrowser?.(url)}
+            onNotify={(msg, tone) => onNotify?.(msg, tone)}
+          />
+        )}
+
+        {subTab === 'tray' && (
+          <TrayInspectorPanel
+            onEnableFile={(fileId) => onEnableFile?.(fileId)}
+            onNotify={(msg, tone) => onNotify?.(msg, tone)}
+          />
+        )}
+
+        {subTab === 'fresh_start' && (
+          <FreshStartAndBackupsPanel
+            onOpenUrlInBrowser={(url) => onOpenUrlInBrowser?.(url)}
+            onRefreshVault={async () => {
+              if (onRefreshVault) await onRefreshVault();
+            }}
+            onNotify={(msg, tone) => onNotify?.(msg, tone)}
+          />
+        )}
+
+        {subTab === 'overview' && (
+          <>
+        {/* Patch Day Assistant Card */}
+        {gamePatchStatus && (
+          <section
+            className={`rounded-xl border p-4 flex items-center justify-between gap-4 flex-wrap ${
+              gamePatchStatus.patchDetected
+                ? 'border-amber-500/45 bg-amber-500/10'
+                : 'border-slate-800 bg-slate-900/60'
+            }`}
+          >
+            <div className="space-y-0.5">
+              <div className="text-sm font-semibold text-slate-100 flex items-center gap-2">
+                <FileCode2
+                  className={`w-4 h-4 ${
+                    gamePatchStatus.patchDetected ? 'text-amber-400' : 'text-sky-400'
+                  }`}
+                />
+                Sims 4 Patch Day Assistant
+                {gamePatchStatus.currentGameVersion && (
+                  <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-slate-950 border border-slate-700 text-slate-200">
+                    v{gamePatchStatus.currentGameVersion}
+                  </span>
+                )}
+              </div>
+              <p className="text-[11px] text-slate-400">
+                {gamePatchStatus.patchDetected
+                  ? `Game updated from v${gamePatchStatus.lastSeenGameVersion} → v${gamePatchStatus.currentGameVersion}! Safely disable .ts4script mods (auto-saves a Mod Profile first) and check for updates.`
+                  : `${gamePatchStatus.enabledScriptCount} of ${gamePatchStatus.totalScriptCount} script mod(s) enabled. Run Patch Day prep anytime before or after a Sims 4 update.`}
+              </p>
+            </div>
+            <div className="flex items-center gap-2 flex-wrap">
+              {onPatchDisableScripts && gamePatchStatus.enabledScriptCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => void onPatchDisableScripts()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 text-xs font-medium cursor-pointer"
+                >
+                  <PowerOff className="w-3.5 h-3.5" />
+                  Disable Scripts (Safe Backup)
+                </button>
+              )}
+              {onCheckAllModUpdates && (
+                <button
+                  type="button"
+                  onClick={onCheckAllModUpdates}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-medium cursor-pointer"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  Check All Updates
+                </button>
+              )}
+            </div>
+          </section>
+        )}
+
         {/* Safe Sims 4 Game Cache Cleaner (always accessible) */}
         <section className="rounded-xl border border-emerald-500/25 bg-slate-900/70 p-4 space-y-3">
           <div className="flex items-start justify-between gap-4 flex-wrap">
@@ -1002,6 +1171,8 @@ export const HealthToolsView: React.FC<HealthToolsViewProps> = ({
                 </div>
               )}
             </section>
+          </>
+        )}
           </>
         )}
       </div>

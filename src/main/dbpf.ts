@@ -363,6 +363,56 @@ export function hashDbpfEntriesInFile(
   return hashes;
 }
 
+/**
+ * Decompress and return raw buffers for selected DBPF entries from a single .package file
+ * using one open file descriptor (supports uncompressed, zlib, and RefPack).
+ */
+export function readDbpfEntryPayloads(
+  filePath: string,
+  entries: DbpfIndexEntry[],
+  maxEntryBytes = 4 * 1024 * 1024
+): Map<string, Buffer> {
+  const payloads = new Map<string, Buffer>();
+  if (entries.length === 0) return payloads;
+
+  let fd: number | null = null;
+  try {
+    fd = fs.openSync(filePath, 'r');
+    for (const entry of entries) {
+      if (entry.compressedSize <= 0 || entry.compressedSize > maxEntryBytes) continue;
+      try {
+        const raw = Buffer.alloc(entry.compressedSize);
+        fs.readSync(fd, raw, 0, entry.compressedSize, entry.offset);
+        let payload: Buffer | null = null;
+        if (entry.compressionType === 0x0000) {
+          payload = raw;
+        } else if (entry.compressionType === 0x5a42) {
+          payload = zlib.inflateSync(raw);
+        } else if (entry.compressionType === 0xffff) {
+          payload = decompressRefPack(raw);
+        }
+        if (payload) {
+          payloads.set(entry.tgiKey, payload);
+        }
+      } catch {
+        // skip unreadable entry
+      }
+    }
+  } catch {
+    // ignore file open error
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  return payloads;
+}
+
 const DEFAULT_REPLACEMENT_PATH_RE = /(?:^|[\s/\\_-])defaults?(?:$|[\s/\\_.-])/i;
 const ALL_IN_ONE_NAME_RE = /(?:all.?in.?one|merged|aio)(?:$|[\s_.-])/i;
 

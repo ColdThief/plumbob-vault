@@ -19,17 +19,24 @@ import type {
   AppReleaseAsset,
   AppSettings,
   AppUpdateDownloadProgress,
+  AutoOrganizeApplyInput,
+  BrowserCatalogExtract,
+  BrowserCatalogItem,
   BrowserNoticeEvent,
   BrowserPageMetadata,
   CurseForgeMatchCandidate,
   DownloadCacheReport,
   DownloadEvent,
+  FreshStartRunOptions,
   ModCategory,
   MoveFilesOptions,
+  PortableModList,
   ScanProgressEvent,
+  SourceSite,
   TrackModInput,
   TrackedModRecord,
   TroubleshootScope,
+  VaultBackupBundle,
 } from '../shared/types';
 import { AppDatabase } from './db';
 import {
@@ -69,6 +76,7 @@ import {
 } from './curseforge-matcher';
 import {
   applyBrowserMetadataToMatchingMods,
+  BROWSER_CATALOG_EXTRACT_SCRIPT,
   BROWSER_PAGE_INSPECT_SCRIPT,
   cacheBrowserPageMetadata,
   checkTrackedModUpdate,
@@ -78,6 +86,31 @@ import {
   probeModSourceUrl,
   syncBrowserPageMetadataByUrl,
 } from './adapters';
+import {
+  acknowledgeGamePatchVersion,
+  applyAutoOrganizeByAuthor,
+  inspectFreshStart,
+  inspectGamePatchStatus,
+  listFreshStartSnapshots,
+  planAutoOrganizeByAuthor,
+  restoreFreshStartSnapshot,
+  runFreshStartWizard,
+  runPatchDayDisableScripts,
+  scanExceptionLogs,
+  trashExceptionLogOnDisk,
+} from './phase8-tools';
+import {
+  buildPortableModList,
+  buildVaultBackupBundle,
+  compareCreatorCatalogItems,
+  compareImportedModList,
+  detectCatalogPlatform,
+  formatPortableModListHtml,
+  formatPortableModListMarkdown,
+  inspectTrayItems,
+  restoreVaultBackupBundle,
+  runDependencyAndMeshCheck,
+} from './phase8-analyzers';
 import {
   canonicalSourceUrlKey,
   detectSourceSite,
@@ -1254,6 +1287,235 @@ function registerIpcHandlers(): void {
     } catch {
       // ignore invalid URLs
     }
+  });
+
+  // ==================== Phase 8 IPC Handlers ====================
+
+  const getActiveGameDataDir = (): string | null => {
+    const s = db.getSettings();
+    return resolveGameDataDir(s.gameDataDir, s.modsDir);
+  };
+
+  // 1. Creators Directory & Collection Comparator
+  ipcMain.handle('creators:list-collections', () => db.listCreatorCollections());
+
+  ipcMain.handle(
+    'creators:save-collection',
+    (
+      _e,
+      input: {
+        authorName: string;
+        catalogUrl: string;
+        platform?: SourceSite;
+        notes?: string;
+        ignoredItems?: string[];
+      }
+    ) =>
+      db.upsertCreatorCollection({
+        authorName: input.authorName,
+        catalogUrl: input.catalogUrl,
+        platform: input.platform ?? detectCatalogPlatform(input.catalogUrl),
+        notes: input.notes,
+        ignoredItems: input.ignoredItems,
+      })
+  );
+
+  ipcMain.handle('creators:delete-collection', (_e, authorKey: string) => {
+    db.deleteCreatorCollection(authorKey);
+  });
+
+  ipcMain.handle(
+    'creators:toggle-ignored',
+    (_e, authorName: string, itemKey: string, ignored: boolean) =>
+      db.toggleCreatorIgnoredItem(authorName, itemKey, ignored)
+  );
+
+  ipcMain.handle(
+    'browser:inspect-catalog',
+    async (_e, wcId: number): Promise<BrowserCatalogExtract> => {
+      const target = webContents.fromId(wcId);
+      if (!target || target.isDestroyed()) {
+        throw new Error('Browser tab is not ready yet.');
+      }
+      const res = (await target.executeJavaScript(
+        BROWSER_CATALOG_EXTRACT_SCRIPT,
+        true
+      )) as BrowserCatalogExtract;
+      return res;
+    }
+  );
+
+  ipcMain.handle(
+    'creators:compare-catalog',
+    (
+      _e,
+      input: {
+        authorName: string;
+        pageUrl: string;
+        items: BrowserCatalogItem[];
+      }
+    ) => compareCreatorCatalogItems(db, input)
+  );
+
+  // 2. Sims 4 Patch Day Assistant
+  ipcMain.handle('patch:inspect', () => inspectGamePatchStatus(db, getActiveGameDataDir()));
+
+  ipcMain.handle('patch:acknowledge', (_e, version: string) =>
+    acknowledgeGamePatchVersion(db, getActiveGameDataDir(), version)
+  );
+
+  ipcMain.handle('patch:disable-scripts', (_e, gameVersion?: string | null) =>
+    runPatchDayDisableScripts(db, requireModsDir(), gameVersion)
+  );
+
+  // 3. LastException / LastUIException Crash Analyzer
+  ipcMain.handle('exceptions:scan', () =>
+    scanExceptionLogs(db, requireModsDir(), getActiveGameDataDir())
+  );
+
+  ipcMain.handle('exceptions:trash', (_e, absPath: string) =>
+    trashExceptionLogOnDisk(getActiveGameDataDir(), absPath, (target) => shell.trashItem(target))
+  );
+
+  // 4. Dependency & Missing Mesh Checker
+  ipcMain.handle('health:check-dependencies', () =>
+    runDependencyAndMeshCheck(db, requireModsDir())
+  );
+
+  // 5. Tray / Household & Lot CC Inspector
+  ipcMain.handle('tray:inspect', () =>
+    inspectTrayItems(db, requireModsDir(), getActiveGameDataDir())
+  );
+
+  // 6. Auto-Organize Loose Files by Author (Preview-First)
+  ipcMain.handle('organize:plan', (_e, scopeFolderRelPath?: string) =>
+    planAutoOrganizeByAuthor(db, requireModsDir(), scopeFolderRelPath ?? '')
+  );
+
+  ipcMain.handle('organize:apply', (_e, input: AutoOrganizeApplyInput) =>
+    applyAutoOrganizeByAuthor(db, requireModsDir(), input)
+  );
+
+  // 7. Portable Mod List Sharing & Full Vault Backup / Restore
+  ipcMain.handle(
+    'vault:export-modlist',
+    async (_e, format: 'json' | 'markdown' | 'html') => {
+      const list = buildPortableModList(db);
+      const stamp = new Date().toISOString().slice(0, 10);
+      const extMap = {
+        json: { defaultName: `plumbob-vault-modlist-${stamp}.pvlist.json`, name: 'Plumbob Vault Mod List', exts: ['json'] },
+        markdown: { defaultName: `plumbob-vault-modlist-${stamp}.md`, name: 'Markdown File', exts: ['md'] },
+        html: { defaultName: `plumbob-vault-modlist-${stamp}.html`, name: 'HTML Mod List', exts: ['html'] },
+      }[format];
+
+      const res = await dialog.showSaveDialog(mainWindow!, {
+        title: 'Export Shareable Mod List',
+        defaultPath: path.join(app.getPath('documents'), extMap.defaultName),
+        filters: [{ name: extMap.name, extensions: extMap.exts }],
+      });
+      if (res.canceled || !res.filePath) {
+        return { cancelled: true, modCount: list.modCount };
+      }
+
+      const content =
+        format === 'json'
+          ? JSON.stringify(list, null, 2)
+          : format === 'markdown'
+            ? formatPortableModListMarkdown(list)
+            : formatPortableModListHtml(list);
+
+      fs.writeFileSync(res.filePath, content, 'utf8');
+      return { cancelled: false, savedPath: res.filePath, modCount: list.modCount };
+    }
+  );
+
+  ipcMain.handle('vault:import-compare-modlist', async () => {
+    const res = await dialog.showOpenDialog(mainWindow!, {
+      title: 'Import Plumbob Vault Mod List (.pvlist.json)',
+      properties: ['openFile'],
+      filters: [{ name: 'Plumbob Vault Mod List', extensions: ['json'] }],
+    });
+    if (res.canceled || res.filePaths.length === 0) return null;
+    const filePath = res.filePaths[0];
+    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8')) as PortableModList;
+    if (!parsed || parsed.format !== 'plumbob-vault-modlist-v1' || !Array.isArray(parsed.mods)) {
+      throw new Error('Selected file is not a valid Plumbob Vault Mod List (.pvlist.json).');
+    }
+    return compareImportedModList(db, path.basename(filePath), parsed);
+  });
+
+  ipcMain.handle('vault:export-backup', async () => {
+    const bundle = buildVaultBackupBundle(db);
+    const stamp = new Date().toISOString().slice(0, 10);
+    const res = await dialog.showSaveDialog(mainWindow!, {
+      title: 'Export Full Plumbob Vault Metadata Backup',
+      defaultPath: path.join(app.getPath('documents'), `plumbob-vault-backup-${stamp}.pvbackup.json`),
+      filters: [{ name: 'Plumbob Vault Backup', extensions: ['json'] }],
+    });
+    if (res.canceled || !res.filePath) {
+      return { cancelled: true };
+    }
+    fs.writeFileSync(res.filePath, JSON.stringify(bundle, null, 2), 'utf8');
+    return {
+      cancelled: false,
+      savedPath: res.filePath,
+      summary: {
+        trackedMods: bundle.trackedMods.length,
+        profiles: bundle.profiles.length,
+        creatorCollections: bundle.creatorCollections.length,
+      },
+    };
+  });
+
+  ipcMain.handle('vault:restore-backup', async () => {
+    const res = await dialog.showOpenDialog(mainWindow!, {
+      title: 'Restore Plumbob Vault Backup (.pvbackup.json)',
+      properties: ['openFile'],
+      filters: [{ name: 'Plumbob Vault Backup', extensions: ['json'] }],
+    });
+    if (res.canceled || res.filePaths.length === 0) return null;
+    const filePath = res.filePaths[0];
+    const bundle = JSON.parse(fs.readFileSync(filePath, 'utf8')) as VaultBackupBundle;
+    return restoreVaultBackupBundle(db, path.basename(filePath), bundle);
+  });
+
+  // 8. Fresh Start Wizard & Snapshot Restore
+  ipcMain.handle('freshStart:inspect', (_e, customBackupsDir?: string | null) => {
+    const s = db.getSettings();
+    const backupsDir = customBackupsDir !== undefined ? customBackupsDir : s.freshStartBackupsDir;
+    return inspectFreshStart(getActiveGameDataDir(), s.modsDir, backupsDir);
+  });
+
+  ipcMain.handle('freshStart:list-snapshots', (_e, customBackupsDir?: string | null) => {
+    const s = db.getSettings();
+    const backupsDir = customBackupsDir !== undefined ? customBackupsDir : s.freshStartBackupsDir;
+    return listFreshStartSnapshots(getActiveGameDataDir(), backupsDir);
+  });
+
+  ipcMain.handle('freshStart:run', (_e, options: FreshStartRunOptions) => {
+    const s = db.getSettings();
+    if (options.backupsRootDir && options.backupsRootDir.trim()) {
+      db.updateSettings({ freshStartBackupsDir: options.backupsRootDir.trim() });
+    }
+    return runFreshStartWizard(
+      getActiveGameDataDir(),
+      s.modsDir,
+      {
+        ...options,
+        backupsRootDir: options.backupsRootDir ?? s.freshStartBackupsDir,
+      },
+      (target) => shell.trashItem(target)
+    );
+  });
+
+  ipcMain.handle('freshStart:restore', (_e, snapshotDir: string) => {
+    const s = db.getSettings();
+    return restoreFreshStartSnapshot(
+      getActiveGameDataDir(),
+      s.modsDir,
+      snapshotDir,
+      s.freshStartBackupsDir
+    );
   });
 }
 

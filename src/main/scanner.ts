@@ -3,6 +3,7 @@ import path from 'node:path';
 import type { FolderNode, ModCategory, ModFileRecord, ScanResult } from '../shared/types';
 import {
   computeSubfolderDepth,
+  countActionableUpdates,
   getFolderRelPath,
   parseModFileName,
   setOffSuffix,
@@ -175,9 +176,7 @@ export function buildScanResultFromDiscovered(
   const disabledFiles = files.filter((f) => f.isDisabled).length;
   const scriptFiles = files.filter((f) => f.fileType === 'ts4script').length;
   const depthWarnings = files.filter((f) => f.depthExceeded).length;
-  const updatesAvailable = trackedMods.filter(
-    (m) => m.updateStatus === 'update_available' && !(m.isPaywalled && m.ignoreWhilePaywalled)
-  ).length;
+  const updatesAvailable = countActionableUpdates(trackedMods);
 
   const categoryCounts: Record<ModCategory, number> = {
     script: 0,

@@ -19,6 +19,7 @@ import {
   pickBestRemoteFileForMod,
   stripRequirementScopePrefix,
 } from '../shared/normalize';
+import { matchSims4PackRequirement } from '../shared/sims4-packs';
 import { APP_VERSION } from '../shared/version';
 import type { AppDatabase } from './db';
 
@@ -1913,6 +1914,17 @@ export function applyMetadataToMod(
     lastError: null,
   });
 
+  // Auto-persist any scraped mod-level dependencies (excluding EA Sims 4 Packs/Kits)
+  if (meta.requirements && meta.requirements.length > 0) {
+    const discoveredPacks = db.getSettings().discoveredPacks ?? [];
+    const modOnlyReqs = meta.requirements.filter(
+      (r) => !matchSims4PackRequirement(r.name, discoveredPacks)
+    );
+    if (modOnlyReqs.length > 0) {
+      db.mergeTrackedModDependencies(mod.id, modOnlyReqs);
+    }
+  }
+
   const fileTag = matchedRemoteFile ? ` [${matchedRemoteFile.fileName}]` : '';
   const paywallTag = meta.isPaywalled ? ' (Locked on Patreon — subscription required)' : '';
   const localDateLabel = mod.localMtimeMs ? formatDateYmd(mod.localMtimeMs) : null;
@@ -3667,5 +3679,136 @@ export const BROWSER_PAGE_INSPECT_SCRIPT = `(() => {
     requirements: requirements.length > 0 ? requirements : undefined,
     isAuthOrChallengePage,
     isPaywalled
+  };
+})()`;
+
+/**
+ * In-App Browser script for Phase 8 Creators Directory "Compare with My Vault":
+ * Reads listed mod/post cards and download links on the currently visible creator
+ * collection/profile page (Patreon, LoversLab, CurseForge, TSR, MTS, SFS, MediaFire,
+ * or custom creator sites) without modifying the page or bypassing any gates.
+ */
+export const BROWSER_CATALOG_EXTRACT_SCRIPT = `(() => {
+  const pageUrl = window.location.href;
+  const host = window.location.hostname.toLowerCase();
+  let site = 'generic';
+  if (host.includes('loverslab.com')) site = 'loverslab';
+  else if (host.includes('wicked.cc')) site = 'wickedcc';
+  else if (host.includes('curseforge.com')) site = 'curseforge';
+  else if (host.includes('patreon.com')) site = 'patreon';
+  else if (host.includes('modthesims.info') || host.includes('modthesims.com')) site = 'modthesims';
+  else if (host.includes('simfileshare.net')) site = 'simfileshare';
+  else if (host.includes('mediafire.com')) site = 'mediafire';
+  else if (host.includes('thesimsresource.com')) site = 'tsr';
+
+  const pageTitle = (document.querySelector('h1')?.innerText || document.title || '').trim() || null;
+  let author = null;
+  if (site === 'patreon') {
+    const h = document.querySelector('[data-tag="creator-public-page-name"], h1');
+    if (h) author = (h.innerText || '').trim();
+  } else if (site === 'curseforge') {
+    const m = /\\/members\\/([^/?#]+)/i.exec(window.location.pathname);
+    if (m) author = decodeURIComponent(m[1]);
+  } else if (site === 'tsr') {
+    const m = /\\/artists\\/([^/?#]+)/i.exec(window.location.pathname);
+    if (m) author = decodeURIComponent(m[1]).replace(/[-_]+/g, ' ');
+  }
+
+  const navIgnoreRe = /^(?:home|about|shop|membership|collections?|posts?|downloads?|files?|next|prev(?:ious)?|back|sign\\s*in|log\\s*in|register|join|terms|privacy|help|faq|support|comments?|likes?|share|more|view\\s+all|read\\s+more|see\\s+more|download|patrons?|creator\\s+terms\\s+of\\s+use)$/i;
+  const items = [];
+  const seen = new Set();
+
+  const addItem = (title, href, dateText) => {
+    const t = String(title || '').replace(/\\s+/g, ' ').trim();
+    if (!t || t.length < 3 || t.length > 180 || navIgnoreRe.test(t)) return;
+    let absHref = '';
+    try {
+      absHref = href ? new URL(href, pageUrl).toString() : pageUrl;
+    } catch {
+      absHref = pageUrl;
+    }
+    if (!/^https?:/i.test(absHref)) return;
+    const key = absHref.split('#')[0].toLowerCase() + '::' + t.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    items.push({
+      title: t,
+      url: absHref,
+      dateText: dateText ? String(dateText).trim() : null
+    });
+  };
+
+  const selectorsBySite = {
+    patreon: [
+      'a[href*="/posts/"]',
+      '[data-tag="post-title"] a[href]'
+    ],
+    loverslab: [
+      'a[href*="/files/file/"]',
+      '.ipsDataItem_title a[href*="/files/"]'
+    ],
+    curseforge: [
+      'a[href*="/sims4/mods/"]',
+      'a[href*="/sims4/create-a-sim/"]',
+      'a[href*="/sims4/build-buy/"]'
+    ],
+    tsr: [
+      'a[href*="/downloads/details/"]'
+    ],
+    modthesims: [
+      'a[href*="/d/"]',
+      'a[href*="/download.php?t="]'
+    ],
+    simfileshare: [
+      'a[href*="/download/"]'
+    ],
+    mediafire: [
+      'a[href*="/file/"]'
+    ],
+    wickedcc: [
+      'a[href*="/download"]',
+      'article a[href], h2 a[href], h3 a[href]'
+    ],
+    generic: [
+      'article h1 a[href], article h2 a[href], article h3 a[href]',
+      'main a[href*=".zip"], main a[href*=".rar"], main a[href*=".7z"], main a[href*=".package"], main a[href*=".ts4script"]',
+      'a[href*="/posts/"], a[href*="/downloads/"], a[href*="/files/file/"], a[href*="/download/"], a[href*="simfileshare.net"], a[href*="patreon.com/posts"], a[href*="curseforge.com/sims4"]'
+    ]
+  };
+
+  const selectors = selectorsBySite[site] || selectorsBySite.generic;
+  const allAnchors = [];
+  for (const sel of selectors) {
+    try {
+      document.querySelectorAll(sel).forEach((el) => allAnchors.push(el));
+    } catch {
+      // ignore selector error
+    }
+  }
+
+  for (const a of allAnchors) {
+    if (a.closest('nav, header, footer')) continue;
+    const href = a.getAttribute('href') || a.href || '';
+    const text = (a.innerText || a.textContent || a.getAttribute('title') || a.getAttribute('aria-label') || '').trim();
+    const card = a.closest('article, li, tr, [data-tag="post-card"], .ipsDataItem, .project-card');
+    const timeEl = card ? card.querySelector('time') : null;
+    const dateText = timeEl ? (timeEl.getAttribute('datetime') || timeEl.innerText || '').trim() : null;
+    if (text && !navIgnoreRe.test(text)) {
+      addItem(text, href, dateText);
+    } else if (card) {
+      const heading = card.querySelector('h1, h2, h3, h4, [data-tag="post-title"]');
+      if (heading) {
+        addItem(heading.innerText || heading.textContent || '', href, dateText);
+      }
+    }
+    if (items.length >= 250) break;
+  }
+
+  return {
+    pageUrl,
+    pageTitle,
+    author,
+    site,
+    items
   };
 })()`;

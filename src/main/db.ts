@@ -3,12 +3,14 @@ import path from 'node:path';
 import initSqlJs, { type Database, type SqlJsStatic } from 'sql.js';
 import type {
   AppSettings,
+  CreatorCollectionRecord,
   DirectDownloadStatus,
   DiscoveredPackRecord,
   DismissedConflictRecord,
   ModCategory,
   ModFileRecord,
   ModProfileRecord,
+  ModRequirement,
   OwnershipMode,
   SourceSite,
   TrackedModRecord,
@@ -20,6 +22,7 @@ import type {
   UpdateStatus,
   WindowBoundsState,
 } from '../shared/types';
+import { normalizeAuthorKey } from '../shared/normalize';
 import { APP_VERSION } from '../shared/version';
 
 const MAX_PRE_UPGRADE_DB_BACKUPS = 5;
@@ -181,7 +184,8 @@ export class AppDatabase {
         last_archive_path TEXT,
         last_error TEXT,
         is_disabled INTEGER NOT NULL DEFAULT 0,
-        notes TEXT NOT NULL DEFAULT ''
+        notes TEXT NOT NULL DEFAULT '',
+        dependencies_json TEXT NOT NULL DEFAULT '[]'
       );
 
       CREATE TABLE IF NOT EXISTS mod_files (
@@ -270,6 +274,21 @@ export class AppDatabase {
         dismissed_at TEXT NOT NULL,
         PRIMARY KEY (vault_dir, resource_key)
       );
+
+      CREATE TABLE IF NOT EXISTS creator_collections (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        vault_dir TEXT NOT NULL DEFAULT '',
+        author_key TEXT NOT NULL,
+        author_name TEXT NOT NULL,
+        catalog_url TEXT NOT NULL DEFAULT '',
+        platform TEXT NOT NULL DEFAULT 'generic',
+        notes TEXT NOT NULL DEFAULT '',
+        ignored_items_json TEXT NOT NULL DEFAULT '[]',
+        updated_at TEXT NOT NULL,
+        UNIQUE(vault_dir, author_key)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_creator_collections_vault ON creator_collections(vault_dir);
     `);
 
     // Idempotent schema migrations for existing databases
@@ -300,6 +319,9 @@ export class AppDatabase {
     }
     if (!trackedCols.has('last_archive_path')) {
       this.db.run('ALTER TABLE tracked_mods ADD COLUMN last_archive_path TEXT');
+    }
+    if (!trackedCols.has('dependencies_json')) {
+      this.db.run("ALTER TABLE tracked_mods ADD COLUMN dependencies_json TEXT NOT NULL DEFAULT '[]'");
     }
     // Upgrade any previously saved generic Patreon / Mod The Sims / SimFileShare / MediaFire / TSR URLs
     this.db.run(
@@ -610,6 +632,8 @@ export class AppDatabase {
       appUpdateAutoCheck: map.get('appUpdateAutoCheck') !== 'false',
       appUpdateSkippedVersion: map.get('appUpdateSkippedVersion') || null,
       autoCheckModUpdatesOnLaunch: map.get('autoCheckModUpdatesOnLaunch') !== 'false',
+      lastSeenGameVersion: map.get('lastSeenGameVersion') || null,
+      freshStartBackupsDir: map.get('freshStartBackupsDir') || null,
     };
   }
 
@@ -671,6 +695,12 @@ export class AppDatabase {
         String(partial.autoCheckModUpdatesOnLaunch),
       ]);
     }
+    if (partial.lastSeenGameVersion !== undefined) {
+      entries.push(['lastSeenGameVersion', partial.lastSeenGameVersion ?? '']);
+    }
+    if (partial.freshStartBackupsDir !== undefined) {
+      entries.push(['freshStartBackupsDir', partial.freshStartBackupsDir ?? '']);
+    }
 
     for (const [k, v] of entries) {
       this.execute(
@@ -685,6 +715,20 @@ export class AppDatabase {
   // -------------------- Tracked Mods --------------------
 
   private mapTrackedMod(row: Record<string, unknown>): TrackedModRecord {
+    let dependencies: ModRequirement[] = [];
+    try {
+      const parsed = JSON.parse(String(row.dependencies_json ?? '[]'));
+      if (Array.isArray(parsed)) {
+        dependencies = parsed
+          .filter(
+            (x): x is { name: string; url?: string | null } =>
+              Boolean(x) && typeof x === 'object' && typeof (x as { name?: unknown }).name === 'string' && (x as { name: string }).name.trim().length > 0
+          )
+          .map((x) => ({ name: x.name.trim(), url: x.url ? String(x.url).trim() : null }));
+      }
+    } catch {
+      dependencies = [];
+    }
     return {
       id: Number(row.id),
       name: String(row.name),
@@ -719,6 +763,7 @@ export class AppDatabase {
       lastArchiveExists: Boolean(
         row.last_archive_path && fs.existsSync(String(row.last_archive_path))
       ),
+      dependencies,
     };
   }
 
@@ -763,13 +808,16 @@ export class AppDatabase {
   createTrackedMod(input: TrackModInput): TrackedModRecord {
     const vault = this.getActiveVaultKey();
     const cleanDir = input.installRelDir.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+    const deps = (input.dependencies ?? [])
+      .filter((d) => d.name && d.name.trim())
+      .map((d) => ({ name: d.name.trim(), url: d.url?.trim() || null }));
     const id = this.execute(
       `
       INSERT INTO tracked_mods (
         vault_dir, name, author, install_rel_dir, ownership_mode, source_site, source_url,
         source_external_id, source_file_pattern, installed_version, remote_version, remote_updated_at,
-        direct_download_status, notes
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        direct_download_status, notes, dependencies_json
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `,
       [
         vault,
@@ -786,6 +834,7 @@ export class AppDatabase {
         input.remoteUpdatedAt ?? null,
         input.directDownloadStatus ?? 'unknown',
         input.notes ?? '',
+        JSON.stringify(deps),
       ]
     );
 
@@ -911,6 +960,7 @@ export class AppDatabase {
       lastError: string | null;
       isDisabled: boolean;
       notes: string;
+      dependencies: ModRequirement[];
     }>
   ): TrackedModRecord {
     const sets: string[] = [];
@@ -956,6 +1006,12 @@ export class AppDatabase {
     if (patch.lastError !== undefined) add('last_error', patch.lastError);
     if (patch.isDisabled !== undefined) add('is_disabled', patch.isDisabled ? 1 : 0);
     if (patch.notes !== undefined) add('notes', patch.notes);
+    if (patch.dependencies !== undefined) {
+      const clean = patch.dependencies
+        .filter((d) => d.name && d.name.trim())
+        .map((d) => ({ name: d.name.trim(), url: d.url?.trim() || null }));
+      add('dependencies_json', JSON.stringify(clean));
+    }
 
     if (sets.length > 0) {
       params.push(id);
@@ -1907,6 +1963,161 @@ export class AppDatabase {
       culpritPath: row.culprit_path ? String(row.culprit_path) : null,
       startedAt: String(row.started_at),
       updatedAt: String(row.updated_at),
+    };
+  }
+
+  // -------------------- Phase 8: Creator Collections & Safety Backup --------------------
+
+  /**
+   * Merge newly discovered page dependencies into a tracked mod without erasing user-added ones.
+   */
+  mergeTrackedModDependencies(trackedModId: number, incoming: ModRequirement[]): void {
+    if (!incoming || incoming.length === 0) return;
+    const existing = this.getTrackedMod(trackedModId);
+    if (!existing) return;
+    const map = new Map<string, ModRequirement>();
+    for (const d of existing.dependencies ?? []) {
+      const key = d.name.trim().toLowerCase();
+      if (key) map.set(key, { name: d.name.trim(), url: d.url ?? null });
+    }
+    let changed = false;
+    for (const d of incoming) {
+      const name = d.name?.trim();
+      if (!name) continue;
+      const key = name.toLowerCase();
+      const prev = map.get(key);
+      if (!prev) {
+        map.set(key, { name, url: d.url?.trim() || null });
+        changed = true;
+      } else if (!prev.url && d.url?.trim()) {
+        map.set(key, { name: prev.name, url: d.url.trim() });
+        changed = true;
+      }
+    }
+    if (changed) {
+      this.updateTrackedMod(trackedModId, { dependencies: [...map.values()] });
+    }
+  }
+
+  /**
+   * Take an on-demand safety snapshot of the SQLite database before destructive restores.
+   */
+  createSafetyBackup(label: string): string | null {
+    try {
+      this.save();
+      if (!fs.existsSync(this.dbPath)) return null;
+      const backupsDir = path.join(path.dirname(this.dbPath), 'db-backups');
+      fs.mkdirSync(backupsDir, { recursive: true });
+      const safeLabel = label.replace(/[^a-z0-9._-]+/gi, '_').slice(0, 40) || 'backup';
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+      const target = path.join(backupsDir, `plumbob-vault-${safeLabel}-${stamp}.sqlite`);
+      fs.copyFileSync(this.dbPath, target);
+      return target;
+    } catch {
+      return null;
+    }
+  }
+
+  listCreatorCollections(): CreatorCollectionRecord[] {
+    const vault = this.getActiveVaultKey();
+    const rows = this.queryAll(
+      'SELECT * FROM creator_collections WHERE vault_dir = ? ORDER BY lower(author_name) ASC',
+      [vault]
+    );
+    return rows.map((r) => this.mapCreatorCollection(r));
+  }
+
+  getCreatorCollection(authorNameOrKey: string): CreatorCollectionRecord | null {
+    const vault = this.getActiveVaultKey();
+    const key = normalizeAuthorKey(authorNameOrKey);
+    const row = this.queryOne(
+      'SELECT * FROM creator_collections WHERE vault_dir = ? AND author_key = ?',
+      [vault, key]
+    );
+    return row ? this.mapCreatorCollection(row) : null;
+  }
+
+  upsertCreatorCollection(input: {
+    authorName: string;
+    catalogUrl?: string;
+    platform?: SourceSite;
+    notes?: string;
+    ignoredItems?: string[];
+  }): CreatorCollectionRecord {
+    const vault = this.getActiveVaultKey();
+    const authorName = input.authorName.trim();
+    const authorKey = normalizeAuthorKey(authorName);
+    if (!authorKey) throw new Error('Author name cannot be empty.');
+    const existing = this.getCreatorCollection(authorKey);
+    const now = new Date().toISOString();
+    const catalogUrl = input.catalogUrl !== undefined ? input.catalogUrl.trim() : existing?.catalogUrl ?? '';
+    const platform: SourceSite = input.platform ?? existing?.platform ?? 'generic';
+    const notes = input.notes !== undefined ? input.notes : existing?.notes ?? '';
+    const ignoredItems = Array.from(
+      new Set((input.ignoredItems ?? existing?.ignoredItems ?? []).map((x) => x.trim()).filter(Boolean))
+    );
+
+    this.execute(
+      `
+      INSERT INTO creator_collections (
+        vault_dir, author_key, author_name, catalog_url, platform, notes, ignored_items_json, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(vault_dir, author_key) DO UPDATE SET
+        author_name = excluded.author_name,
+        catalog_url = excluded.catalog_url,
+        platform = excluded.platform,
+        notes = excluded.notes,
+        ignored_items_json = excluded.ignored_items_json,
+        updated_at = excluded.updated_at
+    `,
+      [vault, authorKey, authorName, catalogUrl, platform, notes, JSON.stringify(ignoredItems), now]
+    );
+    this.save();
+    return this.getCreatorCollection(authorKey)!;
+  }
+
+  deleteCreatorCollection(authorKeyOrName: string): void {
+    const vault = this.getActiveVaultKey();
+    const key = normalizeAuthorKey(authorKeyOrName);
+    this.execute('DELETE FROM creator_collections WHERE vault_dir = ? AND author_key = ?', [
+      vault,
+      key,
+    ]);
+    this.save();
+  }
+
+  toggleCreatorIgnoredItem(
+    authorName: string,
+    itemKey: string,
+    ignored: boolean
+  ): CreatorCollectionRecord {
+    const existing = this.getCreatorCollection(authorName);
+    const set = new Set(existing?.ignoredItems ?? []);
+    if (ignored) set.add(itemKey.trim());
+    else set.delete(itemKey.trim());
+    return this.upsertCreatorCollection({
+      authorName: existing?.authorName || authorName,
+      ignoredItems: [...set],
+    });
+  }
+
+  private mapCreatorCollection(row: Record<string, unknown>): CreatorCollectionRecord {
+    let ignoredItems: string[] = [];
+    try {
+      const parsed = JSON.parse(String(row.ignored_items_json ?? '[]'));
+      if (Array.isArray(parsed)) ignoredItems = parsed.map(String).filter(Boolean);
+    } catch {
+      ignoredItems = [];
+    }
+    return {
+      id: Number(row.id),
+      authorKey: String(row.author_key),
+      authorName: String(row.author_name),
+      catalogUrl: String(row.catalog_url ?? ''),
+      platform: ((row.platform as SourceSite) || 'generic') as SourceSite,
+      notes: String(row.notes ?? ''),
+      ignoredItems,
+      updatedAt: String(row.updated_at ?? ''),
     };
   }
 }
