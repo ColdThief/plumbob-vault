@@ -75,6 +75,16 @@ export function getCachedUrlProbe(rawUrl: string): UrlProbeResult | null {
 }
 
 /**
+ * Return cached BrowserPageMetadata for a URL visited/probed earlier in this session
+ * (used e.g. to hydrate real item title & author when TSR jumps to /downloads/download/itemId/<id>).
+ */
+export function getCachedBrowserPageMeta(rawUrl: string): BrowserPageMetadata | null {
+  const key = canonicalSourceUrlKey(rawUrl);
+  if (!key) return null;
+  return sessionUrlCache.get(key)?.meta ?? null;
+}
+
+/**
  * Store freshly inspected In-App Browser page metadata in the session cache so linking
  * multiple local mods from the same LoversLab/Patreon page reuses the scraped file list instantly.
  */
@@ -1505,6 +1515,7 @@ export async function checkTrackedModUpdate(
 
     const html = await resp.text();
     const httpLastModified = resp.headers?.get?.('last-modified') ?? null;
+    const httpResponseDate = resp.headers?.get?.('date') ?? null;
     const meta =
       site === 'loverslab'
         ? parseLoversLabHtml(html, fetchUrl)
@@ -1518,7 +1529,7 @@ export async function checkTrackedModUpdate(
                 ? parseSimFileShareHtml(html, fetchUrl)
                 : site === 'tsr'
                   ? parseTsrHtml(html, fetchUrl)
-                  : parseGenericHtml(html, fetchUrl, httpLastModified);
+                  : parseGenericHtml(html, fetchUrl, httpLastModified, httpResponseDate);
 
     if (meta.isAuthOrChallengePage) {
       const cached = urlKey ? sessionUrlCache.get(urlKey) : undefined;
@@ -2235,53 +2246,96 @@ export function parseTsrHtml(html: string, url: string): BrowserPageMetadata {
     lower.includes('just a moment...') ||
     lower.includes('challenges.cloudflare.com');
 
-  const h1Match = /<h1[^>]*>([\s\S]*?)<\/h1>/i.exec(html);
-  const ogTitleMatch =
-    /<meta[^>]+property="og:title"[^>]+content="([^"]+)"/i.exec(html) ??
-    /<meta[^>]+name="twitter:title"[^>]+content="([^"]+)"/i.exec(html);
-  const pageTitleMatch = /<title>([\s\S]*?)<\/title>/i.exec(html);
+  // Strip <noscript> blocks first so TSR's top-of-body "<noscript><h1>JavaScript is disabled...</h1></noscript>"
+  // is never mistaken for the item's title!
+  const htmlNoNoscript = html.replace(/<noscript\b[^>]*>[\s\S]*?<\/noscript>/gi, ' ');
+
+  const isBadTsrHeading = (s: string): boolean =>
+    !s ||
+    /javascript\s+is\s+disabled|enable\s+javascript|thanks?\s*(?:you\s+)?for\s+downloading|^downloading\b/i.test(
+      s.trim()
+    );
 
   const cleanTsrTitle = (raw: string): string =>
     stripHtml(raw)
       .replace(/\s*[|\-–]\s*(?:Sims\s*4\s+Downloads\s*[|\-–]\s*)?(?:The\s+Sims\s+Resource|TSR).*$/i, '')
       .trim();
 
+  const ogTitleMatch =
+    /<meta[^>]+property="og:title"[^>]+content="([^"]+)"/i.exec(htmlNoNoscript) ??
+    /<meta[^>]+name="twitter:title"[^>]+content="([^"]+)"/i.exec(htmlNoNoscript);
+  const pageTitleMatch = /<title>([\s\S]*?)<\/title>/i.exec(htmlNoNoscript);
+
+  let validH1 = '';
+  for (const hm of htmlNoNoscript.matchAll(/<h1[^>]*>([\s\S]*?)<\/h1>/gi)) {
+    const cleaned = cleanTsrTitle(hm[1]);
+    if (cleaned && !isBadTsrHeading(cleaned)) {
+      validH1 = cleaned;
+      break;
+    }
+  }
+  const ogTitleClean = ogTitleMatch ? cleanTsrTitle(ogTitleMatch[1]) : '';
+  const pageTitleClean = pageTitleMatch ? cleanTsrTitle(pageTitleMatch[1]) : '';
+
   let rawTitle =
-    (h1Match ? cleanTsrTitle(h1Match[1]) : '') ||
-    (ogTitleMatch ? cleanTsrTitle(ogTitleMatch[1]) : '') ||
-    (pageTitleMatch ? cleanTsrTitle(pageTitleMatch[1]) : '');
+    (!isBadTsrHeading(validH1) ? validH1 : '') ||
+    (!isBadTsrHeading(ogTitleClean) ? ogTitleClean : '') ||
+    (!isBadTsrHeading(pageTitleClean) ? pageTitleClean : '');
 
   const isGenericTsrAuthor = (s: string | null | undefined): boolean =>
-    !s || /^(?:the\s+sims\s+resource|tsr|sims\s*4\s+downloads?)$/i.test(s.trim());
+    !s ||
+    /^(?:the\s+sims\s+resource|tsr|sims\s*4\s+downloads?|artists?|featured\s+artists?|select\s+artists?|creator\s+terms\s+of\s+use|terms\s+of\s+use|tou|apply|join|faq|submit|top|all|vip|more|view\s+all|profile|downloads?)$/i.test(
+      s.trim()
+    ) ||
+    /\bterms\s+of\s+use\b/i.test(s);
 
-  // 1. Extract real artist name from /artists/<Name> link, JSON-LD author, "by <Name>", or "<Artist>'s ..." title prefix
+  const isNavTsrArtistSlug = (slug: string): boolean =>
+    /^(?:tou|terms|terms-of-use|apply|join|faq|featured|select|submit|top|all|vip|index|browse|search)$/i.test(
+      slug.trim()
+    );
+
+  // 1. Extract real artist name: JSON-LD author -> og:title "<Artist>'s ..." -> real /artists/<Name> profile links
   let author: string | null = null;
-  const artistLinkMatch =
-    /<a[^>]+href="[^"]*\/artists\/([^/"?#]+)[^"]*"[^>]*>([\s\S]*?)<\/a>/i.exec(html);
-  if (artistLinkMatch) {
-    const linkLabel = stripHtml(artistLinkMatch[2]).trim();
-    const slugLabel = (() => {
-      try {
-        return decodeURIComponent(artistLinkMatch[1]).trim();
-      } catch {
-        return artistLinkMatch[1].trim();
-      }
-    })();
-    const candidate =
-      linkLabel && !/^(?:artists?|more|view\s+all|profile|downloads?)$/i.test(linkLabel)
-        ? linkLabel
-        : slugLabel;
-    if (!isGenericTsrAuthor(candidate)) {
-      author = candidate;
-    }
+  const jsonLdAuthor = /"author"\s*:\s*\{[^}]*"name"\s*:\s*"([^"]{1,80})"/i.exec(htmlNoNoscript);
+  if (jsonLdAuthor && !isGenericTsrAuthor(jsonLdAuthor[1])) {
+    author = stripHtml(jsonLdAuthor[1]).trim();
+  }
+  const ogPossessive = /^([A-Za-z0-9_.-]{2,40})['’]s\s+(.+)$/.exec(ogTitleClean || rawTitle);
+  if (!author && ogPossessive && !isGenericTsrAuthor(ogPossessive[1])) {
+    author = ogPossessive[1].trim();
   }
   if (!author) {
-    const jsonLdAuthor = /"author"\s*:\s*\{[^}]*"name"\s*:\s*"([^"]{1,80})"/i.exec(html);
-    if (jsonLdAuthor && !isGenericTsrAuthor(jsonLdAuthor[1])) {
-      author = stripHtml(jsonLdAuthor[1]).trim();
+    // Strip <header>/<nav> before scanning /artists/ links so top-bar menu links (e.g. "Creator Terms of Use") are skipped
+    const bodyForArtists = htmlNoNoscript.replace(/<(?:header|nav)\b[^>]*>[\s\S]*?<\/(?:header|nav)>/gi, ' ');
+    for (const am of bodyForArtists.matchAll(
+      /<a[^>]+href="[^"]*\/artists\/([^/"?#]+)[^"]*"[^>]*>([\s\S]*?)<\/a>/gi
+    )) {
+      const slugRaw = am[1];
+      if (isNavTsrArtistSlug(slugRaw)) continue;
+      const linkLabel = stripHtml(am[2]).trim();
+      if (linkLabel && isGenericTsrAuthor(linkLabel)) continue;
+      const slugLabel = (() => {
+        try {
+          return decodeURIComponent(slugRaw).trim();
+        } catch {
+          return slugRaw.trim();
+        }
+      })();
+      const candidate =
+        linkLabel && !isGenericTsrAuthor(linkLabel)
+          ? linkLabel
+          : !isNavTsrArtistSlug(slugLabel)
+            ? slugLabel
+            : '';
+      if (candidate && !isGenericTsrAuthor(candidate)) {
+        author = candidate;
+        break;
+      }
     }
   }
-  const textWithLines = stripHtmlPreserveLines(html);
+  const textWithLines = stripHtmlPreserveLines(
+    htmlNoNoscript.replace(/<(?:header|nav|footer)\b[^>]*>[\s\S]*?<\/(?:header|nav|footer)>/gi, ' ')
+  );
   if (!author) {
     const byMatch = /\b(?:Created\s+by|By)\s+([A-Za-z0-9_.\- ]{2,45})(?:\n|$|\s{2,})/i.exec(
       textWithLines.slice(0, 4000)
@@ -2290,7 +2344,7 @@ export function parseTsrHtml(html: string, url: string): BrowserPageMetadata {
       author = byMatch[1].trim();
     }
   }
-  // TSR og:title often uses "<Artist>'s <Item Title>" (e.g. "Severinka_'s [Boho garden] - guitar")
+  // TSR titles often start with "<Artist>'s <Item Title>" (e.g. "Severinka_'s [Boho garden] - guitar")
   const possessivePrefix = /^([A-Za-z0-9_.-]{2,40})['’]s\s+(.+)$/.exec(rawTitle);
   if (possessivePrefix) {
     if (!author && !isGenericTsrAuthor(possessivePrefix[1])) {
@@ -2305,34 +2359,37 @@ export function parseTsrHtml(html: string, url: string): BrowserPageMetadata {
     }
   }
 
-  // 2. Extract Published / Updated / Last Modified dates from JSON-LD, meta tags, or TSR detail table
+  // 2. Prioritize authoritative item-level dates (JSON-LD / meta tags) BEFORE scanning body text
+  //    so unrelated promo/banner/comment dates on TSR never overwrite the real item publish date!
   let newestIso: string | null = null;
   const considerDate = (iso: string | null) => {
     if (iso && (!newestIso || iso > newestIso)) newestIso = iso;
   };
-  for (const m of html.matchAll(
+  for (const m of htmlNoNoscript.matchAll(
     /"date(?:Modified|Published)"\s*:\s*"(20\d{2}-\d{2}-\d{2}[^"]*)"/gi
   )) {
     considerDate(parseDateVersionToIso(m[1]));
   }
-  for (const m of html.matchAll(
+  for (const m of htmlNoNoscript.matchAll(
     /<meta[^>]+property="article:(?:modified|published)_time"[^>]+content="([^"]+)"/gi
   )) {
     considerDate(parseDateVersionToIso(m[1]));
   }
-  for (const m of textWithLines.matchAll(
-    /\b(?:Last\s+Updated|Last\s+Modified|Updated|Modified|Published|Release\s+Date|Submitted|Created)\s*[:\-–]?\s*([^\n]{4,60})/gi
-  )) {
-    considerDate(extractNewestDateFromText(m[1]));
+  if (!newestIso) {
+    for (const m of textWithLines.matchAll(
+      /\b(?:Last\s+Updated|Last\s+Modified|Updated|Modified|Published|Release\s+Date|Submitted)\s*[:\-–]?\s*([^\n]{4,60})/gi
+    )) {
+      considerDate(extractNewestDateFromText(m[1]));
+    }
   }
   if (!newestIso) {
-    const timeTag = /<time[^>]+datetime="([^"]+)"/i.exec(html);
+    const timeTag = /<time[^>]+datetime="([^"]+)"/i.exec(htmlNoNoscript);
     if (timeTag) considerDate(parseDateVersionToIso(timeTag[1]));
   }
 
   const titleVer = rawTitle ? extractVersionFromText(rawTitle) : null;
   const version = titleVer ?? newestIso ?? null;
-  const requirements = extractRequirementsFromHtml(html);
+  const requirements = extractRequirementsFromHtml(htmlNoNoscript);
 
   return {
     url,
@@ -2349,7 +2406,8 @@ export function parseTsrHtml(html: string, url: string): BrowserPageMetadata {
 export function parseGenericHtml(
   html: string,
   url: string,
-  httpLastModified?: string | null
+  httpLastModified?: string | null,
+  httpResponseDate?: string | null
 ): BrowserPageMetadata {
   const lower = html.toLowerCase();
   const isAuthOrChallengePage =
@@ -2524,15 +2582,26 @@ export function parseGenericHtml(
     /<meta[^>]+property="article:published_time"[^>]+content="([^"]+)"/i.exec(html) ??
     /<time[^>]+datetime="([^"]+)"/i.exec(html) ??
     /"date(?:Modified|Published)"\s*:\s*"(20\d{2}-\d{2}-\d{2}[^"]*)"/i.exec(html);
-  const visibleUpdatedMatch =
-    /\b(?:Last\s+Updated|Updated\s+On|Updated|Released)\s*[:\-–]\s*([^\n]{4,80})/i.exec(
-      nonPatchLines
-    );
-  const visibleUpdatedIso = visibleUpdatedMatch
-    ? extractNewestDateFromText(visibleUpdatedMatch[1])
-    : null;
+  // Scan ALL visible Updated / Uploaded / Published / Mis à jour lines (colon optional, supports
+  // "published september 7, 2020" and "Updated the: 2023, January 27th") and pick the newest date.
+  let visibleUpdatedIso: string | null = null;
+  for (const m of nonPatchLines.matchAll(
+    /\b(?:Last\s+Updated|Updated\s+On|Updated\s+the|Updated|Uploaded\s+the|Uploaded|Published|Released|Mis\s+[àa]\s+jour(?:\s+le)?|Publi[ée](?:\s+le)?)\s*[:\-–]?\s*([^\n]{4,80})/gi
+  )) {
+    const iso = extractNewestDateFromText(m[1]);
+    if (iso && (!visibleUpdatedIso || iso > visibleUpdatedIso)) {
+      visibleUpdatedIso = iso;
+    }
+  }
+  // Ignore dynamic HTTP Last-Modified headers stamped with the current request time (within 5 min
+  // of HTTP Date or Date.now()), keeping genuine static file Last-Modified headers intact.
   const httpLastModMs = httpLastModified ? parseFlexibleDateToMs(httpLastModified) : null;
-  const httpLastModIso = httpLastModMs !== null ? formatDateYmd(httpLastModMs) : null;
+  const httpRefNowMs =
+    (httpResponseDate ? parseFlexibleDateToMs(httpResponseDate) : null) ?? Date.now();
+  const isDynamicNowLastMod =
+    httpLastModMs !== null && Math.abs(httpRefNowMs - httpLastModMs) < 5 * 60 * 1000;
+  const httpLastModIso =
+    httpLastModMs !== null && !isDynamicNowLastMod ? formatDateYmd(httpLastModMs) : null;
   const updatedAt =
     tumblrSsrUpdatedAt ??
     (updatedMatch ? updatedMatch[1] : null) ??
@@ -2853,6 +2922,7 @@ export async function probeModSourceUrl(
 
     const html = await resp.text();
     const httpLastModified = resp.headers?.get?.('last-modified') ?? null;
+    const httpResponseDate = resp.headers?.get?.('date') ?? null;
     const meta =
       site === 'loverslab'
         ? parseLoversLabHtml(html, normalized)
@@ -2866,7 +2936,7 @@ export async function probeModSourceUrl(
                 ? parseSimFileShareHtml(html, normalized)
                 : site === 'tsr'
                   ? parseTsrHtml(html, normalized)
-                  : parseGenericHtml(html, normalized, httpLastModified);
+                  : parseGenericHtml(html, normalized, httpLastModified, httpResponseDate);
 
     if (site === 'loverslab' && !meta.isAuthOrChallengePage) {
       const dlFiles = await fetchLoversLabDownloadFiles(normalized, pageFetchImpl);
@@ -3061,12 +3131,16 @@ export const BROWSER_PAGE_INSPECT_SCRIPT = `(() => {
       !t ||
       /^downloading\\b/.test(t) ||
       /^your\\s+download\\b/.test(t) ||
+      /^thanks?\\s*(?:you\\s+)?for\\s+downloading\\b/.test(t) ||
+      /javascript\\s+is\\s+disabled/.test(t) ||
       /^loading\\b/.test(t) ||
       /^please\\s+wait\\b/.test(t) ||
       t === 'download' ||
       t === 'files' ||
       t === 'mediafire' ||
       t === 'sim file share' ||
+      t === 'the sims resource' ||
+      t === 'tsr' ||
       /^filehousing\\s+for\\s+simmers\\b/.test(t)
     );
   };
@@ -3134,10 +3208,23 @@ export const BROWSER_PAGE_INSPECT_SCRIPT = `(() => {
   const title = cleanMetaText(rawTitle);
 
   const monthMap = {
-    jan: 1, january: 1, feb: 2, february: 2, mar: 3, march: 3, apr: 4, april: 4,
-    may: 5, jun: 6, june: 6, jul: 7, july: 7, aug: 8, august: 8,
-    sep: 9, sept: 9, september: 9, oct: 10, october: 10, nov: 11, november: 11, dec: 12, december: 12
+    jan: 1, january: 1, janvier: 1, janv: 1, januar: 1, enero: 1, janeiro: 1,
+    feb: 2, february: 2, fevrier: 2, 'février': 2, 'févr': 2, fevr: 2, februar: 2, febrero: 2, fevereiro: 2,
+    mar: 3, march: 3, mars: 3, marz: 3, 'märz': 3, marzo: 3, 'março': 3,
+    apr: 4, april: 4, avril: 4, avr: 4, abril: 4,
+    may: 5, mai: 5, mayo: 5, maio: 5,
+    jun: 6, june: 6, juin: 6, juni: 6, junio: 6, junho: 6,
+    jul: 7, july: 7, juillet: 7, juil: 7, juli: 7, julio: 7, julho: 7,
+    aug: 8, august: 8, aout: 8, 'août': 8, agosto: 8,
+    sep: 9, sept: 9, september: 9, septembre: 9, septiembre: 9, setembro: 9,
+    oct: 10, october: 10, octobre: 10, oktober: 10, okt: 10, octubre: 10, outubro: 10,
+    nov: 11, november: 11, novembre: 11, noviembre: 11, novembro: 11,
+    dec: 12, december: 12, decembre: 12, 'décembre': 12, 'déc': 12, dezember: 12, dez: 12, diciembre: 12, dezembro: 12
   };
+  const monthAlt = Object.keys(monthMap).sort((a, b) => b.length - a.length).join('|');
+  const monthFirstRe = new RegExp('(?:^|[^\\\\p{L}])(' + monthAlt + ')\\\\.?\\\\s+(0?[1-9]|[12]\\\\d|3[01])(?:st|nd|rd|th|er|e)?,?\\\\s+(20\\\\d{2})(?=$|[^\\\\d])', 'giu');
+  const dayFirstRe = new RegExp('(?:^|[^\\\\d])(0?[1-9]|[12]\\\\d|3[01])(?:st|nd|rd|th|er|e)?\\\\s+(?:de\\\\s+)?(' + monthAlt + ')\\\\.?,?\\\\s+(?:de\\\\s+)?(20\\\\d{2})(?=$|[^\\\\d])', 'giu');
+  const yearFirstRe = new RegExp('(?:^|[^\\\\d])(20\\\\d{2}),?\\\\s+(' + monthAlt + ')\\\\.?\\\\s+(0?[1-9]|[12]\\\\d|3[01])(?:st|nd|rd|th|er|e)?(?=$|[^\\\\d])', 'giu');
   const fmtIso = (y, m, d) => {
     if (y < 2014 || y > 2038 || m < 1 || m > 12 || d < 1 || d > 31) return null;
     return y + '-' + String(m).padStart(2, '0') + '-' + String(d).padStart(2, '0');
@@ -3149,19 +3236,26 @@ export const BROWSER_PAGE_INSPECT_SCRIPT = `(() => {
     for (const m of txt.matchAll(/(?:^|[^\\d])(20\\d{2})[-_./](0[1-9]|1[0-2])[-_./](0[1-9]|[12]\\d|3[01])(?=$|[^\\d])/g)) {
       put(fmtIso(Number(m[1]), Number(m[2]), Number(m[3])));
     }
+    for (const m of txt.matchAll(/(?:^|[^\\d])(20\\d{2})年(0?[1-9]|1[0-2])月(0?[1-9]|[12]\\d|3[01])日?/g)) {
+      put(fmtIso(Number(m[1]), Number(m[2]), Number(m[3])));
+    }
     for (const m of txt.matchAll(/(?:^|[^\\d])(0?[1-9]|1[0-2])[-_./](0?[1-9]|[12]\\d|3[01])[-_./](20\\d{2})(?=$|[^\\d])/g)) {
       put(fmtIso(Number(m[3]), Number(m[1]), Number(m[2])));
     }
     for (const m of txt.matchAll(/(?:^|[^\\d/])(0?[1-9]|1[0-2])\\/(0?[1-9]|[12]\\d|3[01])\\/(1[4-9]|2\\d|3[0-8])(?=$|[^\\d/])/g)) {
       put(fmtIso(2000 + Number(m[3]), Number(m[1]), Number(m[2])));
     }
-    for (const m of txt.matchAll(/\\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\\.?\\s+(0?[1-9]|[12]\\d|3[01])(?:st|nd|rd|th)?,?\\s+(20\\d{2})\\b/gi)) {
+    for (const m of txt.matchAll(monthFirstRe)) {
       const mon = monthMap[m[1].toLowerCase()];
       if (mon) put(fmtIso(Number(m[3]), mon, Number(m[2])));
     }
-    for (const m of txt.matchAll(/\\b(0?[1-9]|[12]\\d|3[01])(?:st|nd|rd|th)?\\s+(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\\.?,?\\s+(20\\d{2})\\b/gi)) {
+    for (const m of txt.matchAll(dayFirstRe)) {
       const mon = monthMap[m[2].toLowerCase()];
       if (mon) put(fmtIso(Number(m[3]), mon, Number(m[1])));
+    }
+    for (const m of txt.matchAll(yearFirstRe)) {
+      const mon = monthMap[m[2].toLowerCase()];
+      if (mon) put(fmtIso(Number(m[1]), mon, Number(m[3])));
     }
     return best;
   };
@@ -3361,7 +3455,7 @@ export const BROWSER_PAGE_INSPECT_SCRIPT = `(() => {
   for (const m of bodyText.matchAll(/(?:^|\\n)\\s*(?:updates?|changelog|patch\\s+notes?|release\\s+notes?|what'?s\\s+new)\\s*(?:[:\\-–]|\\n)([\\s\\S]{0,3500})/gi)) {
     putChangelog(findNewestDate(m[1]));
   }
-  for (const m of bodyText.matchAll(/\\b(?:last\\s+updated|last\\s+modified|updated\\s+on|updated|modified|uploaded|published|release\\s+date|submitted)\\s*[:\\-–]?\\s*([^\\n]{0,120})/gi)) {
+  for (const m of bodyText.matchAll(/\\b(?:last\\s+updated|last\\s+modified|updated\\s+on|updated\\s+the|updated|modified|uploaded\\s+the|uploaded|published|release\\s+date|submitted|mis\\s+[àa]\\s+jour(?:\\s+le)?|publi[ée](?:\\s+le)?)\\s*[:\\-–]?\\s*([^\\n]{0,120})/gi)) {
     putChangelog(findNewestDate(m[1]));
   }
 
@@ -3380,10 +3474,18 @@ export const BROWSER_PAGE_INSPECT_SCRIPT = `(() => {
 
   // On Patreon, prefer creator-authored attachment/changelog dates over generic <time> tags.
   // On wicked.cc, prefer attachment/title release date (e.g. 2025-12-19) over page-edit Updated dates.
+  let staticDocLastMod = null;
+  if (site === 'generic' && typeof document.lastModified === 'string' && document.lastModified) {
+    const lmMs = Date.parse(document.lastModified);
+    if (!Number.isNaN(lmMs) && Math.abs(Date.now() - lmMs) >= 5 * 60 * 1000) {
+      const d = new Date(lmMs);
+      staticDocLastMod = fmtIso(d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate());
+    }
+  }
   const primaryDates = [attachmentDate, changelogDate].filter(Boolean).sort();
   const fallbackDates = [attachmentDate, changelogDate, newestTimeDate].filter(Boolean).sort();
   const chosenDates = site === 'patreon' && primaryDates.length > 0 ? primaryDates : fallbackDates;
-  const newestDate = chosenDates.length > 0 ? chosenDates[chosenDates.length - 1] : null;
+  const newestDate = (chosenDates.length > 0 ? chosenDates[chosenDates.length - 1] : null) || staticDocLastMod;
   const wccFileOrTitleDate = attachmentDate || titleDate;
   const wccPreferredTitleVer =
     titleVer && !(wccFileOrTitleDate && isBareEditionTag(titleVer)) ? titleVer : null;
@@ -3464,13 +3566,19 @@ export const BROWSER_PAGE_INSPECT_SCRIPT = `(() => {
     rawAuthor = mediaFireSharedAuthor;
   }
   if (!rawAuthor && site === 'tsr') {
-    const tsrArtistEl = document.querySelector('a[href*="/artists/"]');
-    const tsrCand = (tsrArtistEl?.innerText || tsrArtistEl?.textContent || '').trim();
-    if (tsrCand && !/^(?:artists?|the\\s+sims\\s+resource|tsr)$/i.test(tsrCand)) {
-      rawAuthor = tsrCand;
-    } else if (rawTitle) {
-      const poss = /^([A-Za-z0-9_.-]{2,40})['’]s\\s+/.exec(rawTitle);
-      if (poss) rawAuthor = poss[1].trim();
+    const badTsrAuthorRe = /^(?:artists?|featured\\s+artists?|select\\s+artists?|creator\\s+terms\\s+of\\s+use|terms\\s+of\\s+use|tou|apply|join|faq|submit|top|all|vip|the\\s+sims\\s+resource|tsr)$/i;
+    const tsrLinks = document.querySelectorAll('a[href*="/artists/"]');
+    for (const el of tsrLinks) {
+      if (typeof el.closest === 'function' && el.closest('header, nav, footer')) continue;
+      const cand = (el.innerText || el.textContent || '').trim();
+      if (cand && !badTsrAuthorRe.test(cand) && !/\\bterms\\s+of\\s+use\\b/i.test(cand)) {
+        rawAuthor = cand;
+        break;
+      }
+    }
+    if (!rawAuthor && (ogTitle || rawTitle)) {
+      const poss = /^([A-Za-z0-9_.-]{2,40})['’]s\\s+/.exec(ogTitle || rawTitle);
+      if (poss && !badTsrAuthorRe.test(poss[1])) rawAuthor = poss[1].trim();
     }
   }
   if (rawAuthor && /^(mediafire|sim\\s*file\\s*share|the\\s+sims\\s+resource|tsr)$/i.test(rawAuthor.trim())) {

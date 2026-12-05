@@ -8,6 +8,21 @@ Versioning convention:
 
 ---
 
+## [0.7.10] - 2026-12-04
+
+### Fixed
+- **The Sims Resource Download Linking, Titles & Creator Parsing:**
+  - Unified The Sims Resource URLs by item ID so downloads coming from TSR's countdown page stay linked to the tracked mod and open directly into **Update Preview** instead of prompting as a brand-new install.
+  - Ignored TSR `"Thank you for downloading!"` countdown headings and hidden `"JavaScript is disabled"` `<noscript>` headings, hydrating the real mod title, creator, and date from the item page you just viewed.
+  - Skipped top-navigation policy links (such as `"Creator Terms of Use"`) when detecting TSR creators and prioritized item-level publish/update dates over unrelated footer banners.
+- **International & Year-First Date Detection on Creator Websites:**
+  - Added support for year-first month-name dates (such as `2023, January 27th`), common French/German/Spanish/Portuguese month names, `YYYY年MM月DD日` dates, and `"Updated the:"` / `"Uploaded the:"` / `"Mis à jour"` labels across both background checks and the In-App Browser.
+- **Space-Delimited `published <date>` Labels & Dynamic `Last-Modified` Filtering:**
+  - Recognized `published <date>` and `uploaded <date>` lines without requiring a colon on custom creator and CC index pages.
+  - Ignored dynamic HTTP `Last-Modified` headers stamped with the current request time so dynamic websites no longer falsely report today's date as a new update, while preserving genuine static page `Last-Modified` checks.
+
+---
+
 ## [0.7.9] - 2026-12-04
 
 ### Added

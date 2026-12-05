@@ -181,6 +181,7 @@ export function extractVersionFromText(text: string): string | null {
 }
 
 const MONTH_NAME_MAP: Record<string, number> = {
+  // English
   jan: 1,
   january: 1,
   feb: 2,
@@ -205,7 +206,92 @@ const MONTH_NAME_MAP: Record<string, number> = {
   november: 11,
   dec: 12,
   december: 12,
+  // French
+  janvier: 1,
+  'janv': 1,
+  fevrier: 2,
+  'février': 2,
+  'févr': 2,
+  fevr: 2,
+  mars: 3,
+  avril: 4,
+  avr: 4,
+  mai: 5,
+  juin: 6,
+  juillet: 7,
+  juil: 7,
+  aout: 8,
+  'août': 8,
+  septembre: 9,
+  octobre: 10,
+  novembre: 11,
+  decembre: 12,
+  'décembre': 12,
+  'déc': 12,
+  // German
+  januar: 1,
+  februar: 2,
+  marz: 3,
+  'märz': 3,
+  juni: 6,
+  juli: 7,
+  oktober: 10,
+  okt: 10,
+  dezember: 12,
+  dez: 12,
+  // Spanish / Portuguese
+  enero: 1,
+  janeiro: 1,
+  febrero: 2,
+  fevereiro: 2,
+  marzo: 3,
+  'março': 3,
+  abril: 4,
+  mayo: 5,
+  maio: 5,
+  junio: 6,
+  junho: 6,
+  julio: 7,
+  julho: 7,
+  agosto: 8,
+  septiembre: 9,
+  setembro: 9,
+  octubre: 10,
+  outubro: 10,
+  noviembre: 11,
+  novembro: 11,
+  diciembre: 12,
+  dezembro: 12,
 };
+
+const MONTH_NAME_ALTERNATION = Object.keys(MONTH_NAME_MAP)
+  .sort((a, b) => b.length - a.length)
+  .join('|');
+
+const EXACT_MONTH_FIRST_RE = new RegExp(
+  `^(${MONTH_NAME_ALTERNATION})\\.?\\s+(0?[1-9]|[12]\\d|3[01])(?:st|nd|rd|th|er|e)?,?\\s+(20\\d{2})$`,
+  'iu'
+);
+const EXACT_DAY_FIRST_RE = new RegExp(
+  `^(0?[1-9]|[12]\\d|3[01])(?:st|nd|rd|th|er|e)?\\s+(?:de\\s+)?(${MONTH_NAME_ALTERNATION})\\.?,?\\s+(?:de\\s+)?(20\\d{2})$`,
+  'iu'
+);
+const EXACT_YEAR_FIRST_RE = new RegExp(
+  `^(20\\d{2}),?\\s+(${MONTH_NAME_ALTERNATION})\\.?\\s+(0?[1-9]|[12]\\d|3[01])(?:st|nd|rd|th|er|e)?$`,
+  'iu'
+);
+const SCAN_MONTH_FIRST_RE = new RegExp(
+  `(?:^|[^\\p{L}])(${MONTH_NAME_ALTERNATION})\\.?\\s+(0?[1-9]|[12]\\d|3[01])(?:st|nd|rd|th|er|e)?,?\\s+(20\\d{2})(?=$|[^\\d])`,
+  'giu'
+);
+const SCAN_DAY_FIRST_RE = new RegExp(
+  `(?:^|[^\\d])(0?[1-9]|[12]\\d|3[01])(?:st|nd|rd|th|er|e)?\\s+(?:de\\s+)?(${MONTH_NAME_ALTERNATION})\\.?,?\\s+(?:de\\s+)?(20\\d{2})(?=$|[^\\d])`,
+  'giu'
+);
+const SCAN_YEAR_FIRST_RE = new RegExp(
+  `(?:^|[^\\d])(20\\d{2}),?\\s+(${MONTH_NAME_ALTERNATION})\\.?\\s+(0?[1-9]|[12]\\d|3[01])(?:st|nd|rd|th|er|e)?(?=$|[^\\d])`,
+  'giu'
+);
 
 function formatIsoDate(year: number, month: number, day: number): string | null {
   if (year < 2014 || year > 2038 || month < 1 || month > 12 || day < 1 || day > 31) return null;
@@ -252,24 +338,31 @@ export function parseDateVersionToIso(raw: string | null | undefined): string | 
     if (b <= 12 && a <= 31) return formatIsoDate(y, b, a);
   }
 
+  // CJK date ("2023年1月27日" / "2023年01月27日")
+  const cjk = /^(20\d{2})年(0?[1-9]|1[0-2])月(0?[1-9]|[12]\d|3[01])日?$/.exec(s);
+  if (cjk) {
+    return formatIsoDate(Number(cjk[1]), Number(cjk[2]), Number(cjk[3]));
+  }
+
   // "March 21, 2026" or "Mar 21 2026"
-  const monthFirst =
-    /^(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+(0?[1-9]|[12]\d|3[01])(?:st|nd|rd|th)?,?\s+(20\d{2})$/i.exec(
-      s
-    );
+  const monthFirst = EXACT_MONTH_FIRST_RE.exec(s);
   if (monthFirst) {
     const m = MONTH_NAME_MAP[monthFirst[1].toLowerCase()];
     if (m) return formatIsoDate(Number(monthFirst[3]), m, Number(monthFirst[2]));
   }
 
-  // "21 March 2026"
-  const dayFirst =
-    /^(0?[1-9]|[12]\d|3[01])(?:st|nd|rd|th)?\s+(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?,?\s+(20\d{2})$/i.exec(
-      s
-    );
+  // "21 March 2026" / "27 janvier 2023" / "27 de enero de 2023"
+  const dayFirst = EXACT_DAY_FIRST_RE.exec(s);
   if (dayFirst) {
     const m = MONTH_NAME_MAP[dayFirst[2].toLowerCase()];
     if (m) return formatIsoDate(Number(dayFirst[3]), m, Number(dayFirst[1]));
+  }
+
+  // Year-first month-name ("2023, January 27th", "2023 Jan 27")
+  const yearFirst = EXACT_YEAR_FIRST_RE.exec(s);
+  if (yearFirst) {
+    const m = MONTH_NAME_MAP[yearFirst[2].toLowerCase()];
+    if (m) return formatIsoDate(Number(yearFirst[1]), m, Number(yearFirst[3]));
   }
 
   return null;
@@ -292,6 +385,11 @@ export function extractNewestDateFromText(text: string): string | null {
     consider(formatIsoDate(Number(m[1]), Number(m[2]), Number(m[3])));
   }
   for (const m of text.matchAll(
+    /(?:^|[^\d])(20\d{2})年(0?[1-9]|1[0-2])月(0?[1-9]|[12]\d|3[01])日?/g
+  )) {
+    consider(formatIsoDate(Number(m[1]), Number(m[2]), Number(m[3])));
+  }
+  for (const m of text.matchAll(
     /(?:^|[^\d])(0?[1-9]|1[0-2])[-_./](0?[1-9]|[12]\d|3[01])[-_./](20\d{2})(?=$|[^\d])/g
   )) {
     consider(formatIsoDate(Number(m[3]), Number(m[1]), Number(m[2])));
@@ -301,17 +399,17 @@ export function extractNewestDateFromText(text: string): string | null {
   )) {
     consider(formatIsoDate(2000 + Number(m[3]), Number(m[1]), Number(m[2])));
   }
-  for (const m of text.matchAll(
-    /\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+(0?[1-9]|[12]\d|3[01])(?:st|nd|rd|th)?,?\s+(20\d{2})\b/gi
-  )) {
+  for (const m of text.matchAll(SCAN_MONTH_FIRST_RE)) {
     const mon = MONTH_NAME_MAP[m[1].toLowerCase()];
     if (mon) consider(formatIsoDate(Number(m[3]), mon, Number(m[2])));
   }
-  for (const m of text.matchAll(
-    /\b(0?[1-9]|[12]\d|3[01])(?:st|nd|rd|th)?\s+(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?,?\s+(20\d{2})\b/gi
-  )) {
+  for (const m of text.matchAll(SCAN_DAY_FIRST_RE)) {
     const mon = MONTH_NAME_MAP[m[2].toLowerCase()];
     if (mon) consider(formatIsoDate(Number(m[3]), mon, Number(m[1])));
+  }
+  for (const m of text.matchAll(SCAN_YEAR_FIRST_RE)) {
+    const mon = MONTH_NAME_MAP[m[2].toLowerCase()];
+    if (mon) consider(formatIsoDate(Number(m[1]), mon, Number(m[3])));
   }
 
   return newest;
@@ -716,6 +814,12 @@ export function canonicalSourceUrlKey(rawUrl: string): string {
     const parsed = new URL(cleaned);
     const host = parsed.hostname.toLowerCase().replace(/^www\./, '');
     const pathname = parsed.pathname.toLowerCase().replace(/\/+$/, '');
+    if (host === 'thesimsresource.com' || host.endsWith('.thesimsresource.com')) {
+      const tsrIdMatch = /\/(?:id|itemid)\/(\d+)(?:\/|$)/i.exec(pathname);
+      if (tsrIdMatch) {
+        return `thesimsresource.com/id/${tsrIdMatch[1]}`;
+      }
+    }
     return `${host}${pathname}`;
   } catch {
     return cleaned.toLowerCase().replace(/\/+$/, '');

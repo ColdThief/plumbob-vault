@@ -73,6 +73,7 @@ import {
   cacheBrowserPageMetadata,
   checkTrackedModUpdate,
   clearSessionUrlCache,
+  getCachedBrowserPageMeta,
   getCachedUrlProbe,
   probeModSourceUrl,
   syncBrowserPageMetadataByUrl,
@@ -431,13 +432,54 @@ function setupBrowserSession(): void {
     });
 
     item.once('done', async (_evt, state) => {
-      const pageMeta = await pageMetaPromise;
+      let pageMeta = await pageMetaPromise;
+      let resolvedSourcePageUrl = sourcePageUrl;
+      // When TSR downloads from /downloads/download/itemId/<id> ("Thank you for downloading!"),
+      // hydrate the real title, artist, date, and full URL from the cached item details page
+      // (or fetch the clean item details page if not yet cached).
+      if (
+        state === 'completed' &&
+        sourcePageUrl &&
+        detectSourceSite(sourcePageUrl) === 'tsr' &&
+        (!pageMeta?.title || !pageMeta?.author)
+      ) {
+        const cached = getCachedBrowserPageMeta(sourcePageUrl);
+        if (cached && (cached.title || cached.author)) {
+          pageMeta = {
+            ...cached,
+            title: cached.title || pageMeta?.title || null,
+            author: cached.author || pageMeta?.author || null,
+            version: cached.version || pageMeta?.version || null,
+            updatedAt: cached.updatedAt || pageMeta?.updatedAt || null,
+          };
+          if (cached.url) resolvedSourcePageUrl = cached.url;
+        } else {
+          try {
+            const sessionFetch = modSession.fetch.bind(modSession) as typeof fetch;
+            const probed = await probeModSourceUrl(sourcePageUrl, '', sessionFetch, sessionFetch);
+            if (probed.ok && (probed.title || probed.author)) {
+              pageMeta = {
+                url: probed.canonicalUrl,
+                site: 'tsr',
+                title: probed.title,
+                author: probed.author,
+                version: probed.version,
+                updatedAt: probed.updatedAt,
+                isAuthOrChallengePage: false,
+              };
+              resolvedSourcePageUrl = probed.canonicalUrl;
+            }
+          } catch {
+            // non-fatal; keep whatever metadata was available
+          }
+        }
+      }
       sendDownloadEvent({
         id,
         fileName: rawName,
         url: item.getURL(),
         downloadOriginUrl,
-        sourcePageUrl,
+        sourcePageUrl: resolvedSourcePageUrl,
         receivedBytes: item.getReceivedBytes(),
         totalBytes: item.getTotalBytes(),
         state:

@@ -78,7 +78,7 @@ const MATCH_REASON_LABELS: Record<string, string> = {
 };
 
 const PLACEHOLDER_PAGE_TITLE_RE =
-  /^(?:downloading(?:\.\.\.|…)?|your download will begin.*|loading(?:\.\.\.|…)?|please wait(?:\.\.\.|…)?|download|files?)$/i;
+  /^(?:downloading(?:\.\.\.|…)?|your download will begin.*|thanks?\s*(?:you\s+)?for\s+downloading.*|javascript\s+is\s+disabled.*|loading(?:\.\.\.|…)?|please wait(?:\.\.\.|…)?|download|files?|the\s+sims\s+resource|tsr)$/i;
 
 function isPlaceholderPageTitle(title: string | null | undefined): boolean {
   const s = (title || '').trim();
