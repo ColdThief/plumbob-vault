@@ -527,10 +527,10 @@ export function buildCommunitySubmissionIssueUrl(
   const base = repoUrl.replace(/\/+$/, '');
   if (payload?.kind === 'ad_opt_out') {
     const params = new URLSearchParams({
-      template: 'creator-ad-opt-out.yml',
-      title: `[Ad Allowlist]: ${payload.author || payload.modName || ''}`.trim(),
+      template: '04-creator-opt-out.yml',
+      title: `[Creator Request]: ${payload.author || payload.modName || ''}`.trim(),
     });
-    if (payload.author) params.set('creator', payload.author);
+    if (payload.author) params.set('creator-name', payload.author);
     return `${base}/issues/new?${params.toString()}`;
   }
 
@@ -541,12 +541,12 @@ export function buildCommunitySubmissionIssueUrl(
         ? 'Compatibility / Rig Advisory (compat-rules.json)'
         : 'Mod Match Entry (mods.json)';
 
-  // Strictly sanitize to public metadata only (strip any folder path separators!)
+  // Strictly sanitize to public metadata only (strip BOTH Windows "\" and POSIX "/" folder paths on every OS!)
   const safeStem = payload?.fileStem
-    ? path.basename(payload.fileStem).replace(/OFF$/i, '')
+    ? path.posix.basename(payload.fileStem.replace(/\\/g, '/')).replace(/OFF$/i, '')
     : '';
   const params = new URLSearchParams({
-    template: 'community-db-submission.yml',
+    template: '06-community-db-submission.yml',
     title: `[Community DB]: ${payload?.modName || payload?.author || 'New Entry'}`.trim(),
     kind: kindLabel,
   });

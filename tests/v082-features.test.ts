@@ -616,8 +616,17 @@ describe('v0.8.2 — Sim Rig (_RIG) Conflicts, Bundled Companion Configs/Tray, L
       fileStem: 'C:\\Users\\SecretUser\\Documents\\Mods\\CreatorX_CoolMod.packageOFF',
     });
     expect(submitUrl).toContain('github.com/ColdThief/plumbob-vault/issues/new');
+    expect(submitUrl).toContain('06-community-db-submission.yml');
     expect(submitUrl).not.toContain('SecretUser');
     expect(submitUrl).toContain('CreatorX_CoolMod.package');
+
+    const posixSubmitUrl = buildCommunitySubmissionIssueUrl(PUBLIC_GITHUB_REPO_URL, {
+      kind: 'mod',
+      modName: 'Cool Mod',
+      fileStem: '/Users/SecretMacUser/Documents/Mods/CreatorX_CoolMod.ts4scriptOFF',
+    });
+    expect(posixSubmitUrl).not.toContain('SecretMacUser');
+    expect(posixSubmitUrl).toContain('CreatorX_CoolMod.ts4script');
   });
 
   it('detects and clicks SPA/CurseForge button pagination on *.my.curseforge.com storefronts (and stops cleanly on the last page)', () => {
