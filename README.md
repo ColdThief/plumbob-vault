@@ -51,7 +51,7 @@
 ### Atomic Updates & Safe Archive Handling
 - **3-Tier Update Matcher:** Matches incoming `.zip`, `.rar`, `.7z`, `.package`, and `.ts4script` files across updates via exact path → version-stripped canonical filename → internal DBPF TGI resource fingerprints.
 - **4 Folder Placement Modes:** Dedicated Folder, Shared Existing Folder (manifest-only — never touches sibling mods), Subfolder inside Existing Folder, or Custom Path, plus automatic wrapper-folder flattening.
-- **Creator ReadMe Viewer & Optional Companion Files:** Displays bundled ReadMe instructions without copying them into `Mods/`, detects mutually exclusive variants inside archives, and surfaces optional bundled config files (`.cfg` / MCCC `mc_dresser.cfg` with **Safe JSON Merge** and rollback backups) and bundled `Tray/` files as safe opt-ins.
+- **Creator ReadMe Viewer & Optional Companion Files:** Displays bundled ReadMe instructions without copying them into `Mods/`, detects mutually exclusive variants inside archives, and surfaces optional bundled config files (`.cfg`, `.ini`, or `.json` with **Safe JSON Merge** and rollback backups) and bundled `Tray/` files as safe opt-ins.
 - **Requirements & Owned Packs Awareness:** Auto-detects installed Sims 4 Expansion/Game/Stuff Packs & Kits and checks both creator-listed requirements and official CurseForge **Relations** required libraries during install.
 
 ### Multi-Site Update Tracking, Creators Directory & In-App Browser
