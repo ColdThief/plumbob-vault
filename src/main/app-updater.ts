@@ -9,7 +9,7 @@ import type {
 } from '../shared/types';
 import { APP_VERSION } from '../shared/version';
 
-export const DEFAULT_APP_UPDATE_REPO_URL = 'https://git.trevorstocks.ca/FaroeGames/plumbob-vault';
+export const DEFAULT_APP_UPDATE_REPO_URL = 'https://github.com/ColdThief/plumbob-vault';
 
 export interface ParsedGiteaRepo {
   origin: string;
@@ -18,6 +18,8 @@ export interface ParsedGiteaRepo {
   apiReleasesUrl: string;
   releasesPageUrl: string;
 }
+
+export type ParsedReleaseRepo = ParsedGiteaRepo;
 
 interface GiteaReleaseAssetDto {
   id?: number;
@@ -53,17 +55,23 @@ export function parseGiteaRepoUrl(rawUrl: string): ParsedGiteaRepo | null {
     if (segments.length < 2) return null;
     const owner = segments[0];
     const repo = segments[1];
+    const hostLower = u.hostname.toLowerCase();
+    const isGitHub = hostLower === 'github.com' || hostLower === 'www.github.com';
     return {
       origin: u.origin,
       owner,
       repo,
-      apiReleasesUrl: `${u.origin}/api/v1/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/releases?limit=15`,
+      apiReleasesUrl: isGitHub
+        ? `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/releases?per_page=15`
+        : `${u.origin}/api/v1/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/releases?limit=15`,
       releasesPageUrl: `${u.origin}/${owner}/${repo}/releases`,
     };
   } catch {
     return null;
   }
 }
+
+export const parseReleaseRepoUrl = parseGiteaRepoUrl;
 
 interface ParsedSemver {
   parts: number[];
@@ -259,18 +267,19 @@ export async function checkForAppUpdates(
       allAssets: [],
       checkedAt,
       errorMessage:
-        'Invalid Gitea repository URL. Expected format: https://git.example.com/owner/repo',
+        'Invalid release repository URL. Expected format: https://github.com/owner/repo',
     };
   }
 
+  const isGitHubApi = parsedRepo.apiReleasesUrl.startsWith('https://api.github.com/');
   const doFetch = options.fetchImpl ?? fetch;
   const token = (options.token || '').trim();
   const headers: Record<string, string> = {
-    Accept: 'application/json',
+    Accept: isGitHubApi ? 'application/vnd.github+json' : 'application/json',
     'User-Agent': `Plumbob-Vault/${currentVersion}`,
   };
   if (token) {
-    headers.Authorization = `token ${token}`;
+    headers.Authorization = isGitHubApi ? `Bearer ${token}` : `token ${token}`;
   }
 
   try {
@@ -280,9 +289,14 @@ export async function checkForAppUpdates(
     });
 
     if (res.status === 401 || res.status === 403 || res.status === 404) {
+      const providerName = isGitHubApi ? 'GitHub' : 'Gitea';
       const hint = !token
-        ? `Could not access releases (HTTP ${res.status}). If this Gitea repository is private, add a read-only Personal Access Token in Settings → App Updates.`
-        : `Gitea rejected the request (HTTP ${res.status}). Verify the repository URL and that your Gitea Access Token has repo read permission.`;
+        ? isGitHubApi
+          ? res.status === 403
+            ? 'GitHub API rate limit reached — please try checking again in a few minutes, or open Releases on GitHub.'
+            : `Could not access GitHub releases (HTTP ${res.status}). Check that the repository is public and has published releases.`
+          : `Could not access Gitea releases (HTTP ${res.status}). If this repository is private, add a read-only Personal Access Token in Settings → App Updates.`
+        : `${providerName} rejected the request (HTTP ${res.status}). Verify the repository URL and access token.`;
       return {
         status: 'error',
         currentVersion,

@@ -30,6 +30,7 @@ import {
   BellRing,
   FolderInput,
   Share2,
+  Database,
 } from 'lucide-react';
 import type { SourceSite, TrackedModRecord, UpdateHistoryRecord } from '../../shared/types';
 import { parseFlexibleDateToMs } from '../../shared/normalize';
@@ -78,6 +79,7 @@ interface UpdatesViewProps {
   onBulkDeleteMods: (ids: number[]) => void;
   onTrackNew: () => void;
   onMatchCurseForge: () => void;
+  onMatchCommunityDb?: () => Promise<void>;
   onRollback: (historyId: number) => void;
   onOpenShareExport?: () => void;
 }
@@ -165,6 +167,7 @@ export const UpdatesView: React.FC<UpdatesViewProps> = ({
   onBulkDeleteMods,
   onTrackNew,
   onMatchCurseForge,
+  onMatchCommunityDb,
   onRollback,
   onOpenShareExport,
 }) => {
@@ -373,6 +376,17 @@ export const UpdatesView: React.FC<UpdatesViewProps> = ({
               <History className="w-3.5 h-3.5" />
               History ({history.length})
             </button>
+            {onMatchCommunityDb && (
+              <button
+                type="button"
+                onClick={() => void onMatchCommunityDb()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-violet-500/15 hover:bg-violet-500/25 border border-violet-500/40 text-violet-200 font-medium text-xs cursor-pointer"
+                title="Auto-match popular non-CurseForge mods (MCCC, XML Injector, Lot 51 Core, UI Cheats, TwistedMexi, WickedWhims, etc.) using the open Community Database"
+              >
+                <Database className="w-3.5 h-3.5 text-violet-400" />
+                Community Match
+              </button>
+            )}
             <button
               type="button"
               onClick={onMatchCurseForge}

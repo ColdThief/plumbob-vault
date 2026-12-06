@@ -71,9 +71,12 @@ interface HealthToolsViewProps {
   onCleanCache: (includeExceptionLogs: boolean) => void;
   onRefreshDownloadCache: () => void;
   onCleanDownloadCache: () => void;
-  // Phase 8 & v0.8.1 additions
+  // Phase 8 & v0.8.1/v0.8.2 additions
   initialSubTab?: HealthSubTab;
   gamePatchStatus?: GamePatchStatus | null;
+  dismissedAdvisories?: string[];
+  onDismissAdvisory?: (advisoryId: string) => void;
+  onRestoreAdvisory?: (advisoryId: string) => void;
   dependenciesReport?: DependencyCheckReport | null;
   trayReport?: TrayInspectReport | null;
   exceptionScanResult?: ExceptionScanResult | null;
@@ -122,6 +125,9 @@ export const HealthToolsView: React.FC<HealthToolsViewProps> = ({
   onCleanDownloadCache,
   initialSubTab,
   gamePatchStatus,
+  dismissedAdvisories = [],
+  onDismissAdvisory,
+  onRestoreAdvisory,
   dependenciesReport,
   trayReport,
   exceptionScanResult,
@@ -735,6 +741,139 @@ export const HealthToolsView: React.FC<HealthToolsViewProps> = ({
                 icon={<FolderMinus className="w-4 h-4" />}
               />
             </div>
+
+            {/* Known Incompatibilities & Sim Skeleton Rig (_RIG) Advisories */}
+            {(() => {
+              const allAdv = report.compatibilityAdvisories ?? [];
+              const dismissedAdvSet = new Set(dismissedAdvisories);
+              const activeAdv = allAdv.filter((a) => !dismissedAdvSet.has(a.id));
+              const hiddenAdv = allAdv.filter((a) => dismissedAdvSet.has(a.id));
+              if (allAdv.length === 0) return null;
+              return (
+                <section className="rounded-xl border border-rose-500/35 bg-rose-950/15 p-4 space-y-3">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div>
+                      <h2 className="text-sm font-semibold text-rose-200 flex items-center gap-2">
+                        <ShieldAlert className="w-4 h-4 text-rose-400" />
+                        Known Mod Incompatibilities &amp; Sim Rig (_RIG) Advisories ({activeAdv.length})
+                      </h2>
+                      <p className="text-[11px] text-slate-400">
+                        Context-aware compatibility warnings and binary Sim Skeleton Rig (<code>_RIG</code>)
+                        conflict checks (only triggered when the conflicting mods are both active).
+                      </p>
+                    </div>
+                    {hiddenAdv.length > 0 && onRestoreAdvisory && (
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        {hiddenAdv.map((h) => (
+                          <button
+                            key={h.id}
+                            type="button"
+                            onClick={() => onRestoreAdvisory(h.id)}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[10px] text-slate-300 cursor-pointer"
+                          >
+                            <Eye className="w-3 h-3" />
+                            Restore &ldquo;{h.title}&rdquo;
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {activeAdv.length === 0 ? (
+                    <AllClear label="All compatibility advisories are currently dismissed." />
+                  ) : (
+                    <div className="space-y-2.5">
+                      {activeAdv.map((adv) => (
+                        <div
+                          key={adv.id}
+                          className={`rounded-lg border p-3 space-y-2 text-xs ${
+                            adv.severity === 'high'
+                              ? 'border-rose-500/45 bg-rose-950/35'
+                              : 'border-amber-500/40 bg-amber-950/25'
+                          }`}
+                        >
+                          <div className="flex items-start justify-between gap-3 flex-wrap">
+                            <div className="space-y-1 min-w-0 flex-1">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span
+                                  className={`text-[10px] px-1.5 py-0.2 rounded-full font-semibold uppercase ${
+                                    adv.severity === 'high'
+                                      ? 'bg-rose-500/25 text-rose-200 border border-rose-500/40'
+                                      : 'bg-amber-500/25 text-amber-200 border border-amber-500/40'
+                                  }`}
+                                >
+                                  {adv.severity === 'high' ? 'High Risk' : 'Warning'}
+                                </span>
+                                <span className="font-semibold text-slate-100">{adv.title}</span>
+                                {adv.triggerLabel && (
+                                  <span className="text-[10px] px-1.5 py-0.2 rounded bg-slate-900/90 border border-slate-700 text-slate-300">
+                                    Active: {adv.triggerLabel}
+                                  </span>
+                                )}
+                              </div>
+                              <p className="text-[11px] text-slate-300 leading-relaxed">
+                                {adv.explanation}
+                              </p>
+                              {adv.guidanceNote && (
+                                <p className="text-[11px] text-emerald-300/90">
+                                  Tip: {adv.guidanceNote}
+                                </p>
+                              )}
+                            </div>
+                            {onDismissAdvisory && (
+                              <button
+                                type="button"
+                                onClick={() => onDismissAdvisory(adv.id)}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-900/80 hover:bg-slate-800 border border-slate-700 text-[10px] text-slate-400 hover:text-slate-200 cursor-pointer shrink-0"
+                              >
+                                <EyeOff className="w-3 h-3" />
+                                Dismiss
+                              </button>
+                            )}
+                          </div>
+
+                          <div className="space-y-1.5 pt-1">
+                            {adv.files.map((f) => (
+                              <div
+                                key={f.fileId}
+                                className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded bg-slate-950/75 border border-slate-800"
+                              >
+                                <div className="min-w-0">
+                                  <div className="font-mono text-[11px] text-slate-100 truncate">
+                                    Mods/{f.relPath}
+                                  </div>
+                                  <div className="text-[10px] text-slate-400">{f.reason}</div>
+                                </div>
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  {!f.isDisabled && (
+                                    <button
+                                      type="button"
+                                      onClick={() => onDisableFile(f.fileId)}
+                                      className="inline-flex items-center gap-1 px-2 py-1 rounded bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 text-[11px] font-medium cursor-pointer"
+                                    >
+                                      <PowerOff className="w-3 h-3" />
+                                      Disable (*OFF)
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => onTrashFile(f.fileId)}
+                                    className="inline-flex items-center gap-1 px-2 py-1 rounded bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/35 text-rose-200 text-[11px] cursor-pointer"
+                                  >
+                                    <Trash2 className="w-3 h-3" />
+                                    Recycle Bin
+                                  </button>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </section>
+              );
+            })()}
 
             {/* 1. Script & Package Depth Guard */}
             <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 space-y-3">

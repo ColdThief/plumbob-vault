@@ -8,6 +8,35 @@ Versioning convention:
 
 ---
 
+## [0.8.2] - 2026-12-05
+
+### Added
+- **Sim Skeleton Rig (`_RIG`) Conflict Scanner & Context-Aware Incompatibility Advisories:**
+  - Upgraded the Health conflict scanner to inspect Sims 4 Sim Skeleton Rig (`_RIG`) resources so conflicting custom animation skeletons (animated hair, tongues, wings, or head rig overrides) are flagged automatically with plain-English distortion warnings.
+  - Added a **Known Mod Incompatibilities & Rig Advisories** panel in **Health & Tools** (with 1-click **Disable (`*OFF`)**, **Recycle Bin**, and **Dismiss** controls) plus pre-install inline warnings inside **Install Mod from Archive** — context-gated so warnings only appear when the conflicting mods are both active.
+- **Optional Bundled Config & Tray File Handling in Archives:**
+  - When a downloaded mod archive bundles optional configuration files (such as `.cfg` / `.ini` / `.json` files or MC Command Center custom definition configs) or bundled `Tray/` files alongside `.package` / `.ts4script` files, **Install / Update Preview** now shows an opt-in companion panel (skipped by default) with **Inspect**, **Safe JSON Merge** (preserving your existing config entries), **Copy / Backup & Replace**, and full 1-click **Rollback** support.
+- **Persistent Multi-Page `Compare Page` Cache & Polite `Scan All`:**
+  - Every **Compare Page** scan and multi-page merge is now saved automatically per creator in your local vault database — clicking a creator's catalog link again, switching between creators, or restarting Plumbob Vault never wipes your merged pages, and newly installed mods automatically re-evaluate from **Missing** to **Tracked**.
+  - Added a **`Saved Compare`** quick-restore pill on creator cards in **Creators Directory**, a confirmation guard before resetting multi-page scans, and a polite **`Scan All`** auto-stepper with a live **Stop** button for paginated creator catalogs.
+- **Public Release Readiness — GitHub Integration, Creator-Friendly Ad Shield & Community Database:**
+  - Switched the built-in **App Update Checker** and in-app issue links to **GitHub Releases**, removing private-server defaults from Settings.
+  - Replaced the single Ad Blocker toggle with a transparent 3-mode **Ad & Popup Shield** (**Popup & Malicious Redirect Shield** as the creator-friendly default allowing standard display ads, **Full Ad & Tracker Shield** opt-in honoring the open **Creator Opt-Out Registry** + personal Allowed Sites list, or **Off**).
+  - Added a GitHub-hosted **Community Database** (bundled offline and synced quietly via ETag caching) providing 1-click **Community Match** for popular mods hosted outside CurseForge, cross-platform creator aliases, category hints, compatibility advisories, and privacy-safe GitHub submission templates.
+  - Clarified zero-key CurseForge support across Settings and polished the **First-Run Welcome Wizard** and public `README.md`.
+
+### Fixed
+- **Reliable `Next Page & Merge →` Auto-Merging & Custom-Site Creator Names:**
+  - Fixed a navigation timing race where **`Next Page & Merge →`** could fire before the next page committed; it now waits cleanly until the browser has actually moved to the next page and finished loading.
+  - Added support for button-based pagination (such as modern React, Vue, and Next.js single-page creator catalogs) so **`Next Page & Merge →`** and **`Scan All`** step through multi-page catalogs even when pages don't use traditional `<a href>` next links.
+  - Taught **Compare Page** on custom creator websites to skip generic section headings (like `"Downloads"` or `"Mods"`) and extract the real creator/site name from site metadata or domain name.
+- **LoversLab `Compare Page` Tooltip Cleanup:**
+  - Stripped `"More information about \"...\""` tooltip wrappers from thumbnail-first LoversLab catalog links and prioritized clean visible card headings so titles display and match accurately.
+- **Sim File Share Mod Title Detection:**
+  - Fixed a filter typo that allowed Sim File Share's generic `"Filehosting for Simmers"` slogan to appear as the mod title instead of reading the file's actual heading or archive filename.
+
+---
+
 ## [0.8.1] - 2026-12-05
 
 ### Added

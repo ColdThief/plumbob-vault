@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type {
   AdBlockerStatus,
+  AdShieldMode,
   ApplyUpdateInput,
   AppReleaseAsset,
   AppSettings,
@@ -9,6 +10,7 @@ import type {
   BrowserCatalogItem,
   BrowserNoticeEvent,
   BrowserPageMetadata,
+  CommunityModMatchHint,
   CreatorCatalogLink,
   CurseForgeMatchCandidate,
   DownloadEvent,
@@ -16,6 +18,7 @@ import type {
   FreshStartRunOptions,
   ModCategory,
   MoveFilesOptions,
+  PatreonCollectionLink,
   ScanProgressEvent,
   SourceSite,
   TrackModInput,
@@ -110,6 +113,8 @@ const api: ElectronAPI = {
     ipcRenderer.invoke('browser:go-back', webContentsId, minIndex),
   browserGoForward: (webContentsId: number) =>
     ipcRenderer.invoke('browser:go-forward', webContentsId),
+  browserClickNextPage: (webContentsId: number) =>
+    ipcRenderer.invoke('browser:click-next-page', webContentsId),
   setActiveBrowserMod: (trackedModId: number | null) =>
     ipcRenderer.invoke('browser:set-active-mod', trackedModId),
   inspectBrowserPage: (webContentsId: number) =>
@@ -145,6 +150,9 @@ const api: ElectronAPI = {
   getAdBlockerStatus: () => ipcRenderer.invoke('browser:adblock-status'),
   setAdBlockerEnabled: (enabled: boolean) =>
     ipcRenderer.invoke('browser:adblock-set-enabled', enabled),
+  setAdShieldMode: (mode: AdShieldMode) => ipcRenderer.invoke('browser:adblock-set-mode', mode),
+  setAdShieldUserAllowlist: (hosts: string[]) =>
+    ipcRenderer.invoke('browser:adblock-set-allowlist', hosts),
   allowPopupHostOnce: (url: string) =>
     ipcRenderer.invoke('browser:adblock-allow-popup-host', url),
   dismissBlockedPopup: () => ipcRenderer.invoke('browser:adblock-dismiss-popup'),
@@ -173,6 +181,11 @@ const api: ElectronAPI = {
   restoreDismissedConflict: (resourceKey: string) =>
     ipcRenderer.invoke('health:restore-dismissed-conflict', resourceKey),
   clearDismissedConflicts: () => ipcRenderer.invoke('health:clear-dismissed-conflicts'),
+  listDismissedAdvisories: () => ipcRenderer.invoke('health:list-dismissed-advisories'),
+  dismissAdvisory: (advisoryId: string) =>
+    ipcRenderer.invoke('health:dismiss-advisory', advisoryId),
+  restoreDismissedAdvisory: (advisoryId: string) =>
+    ipcRenderer.invoke('health:restore-dismissed-advisory', advisoryId),
 
   // Phase 6: Mod Profiles, 50/50 Troubleshooter, and In-App File Mover
   moveFilesToFolder: (
@@ -273,6 +286,37 @@ const api: ElectronAPI = {
   // Phase 8: Tray / Household & Lot CC Inspector
   inspectTrayItems: () => ipcRenderer.invoke('tray:inspect'),
   getCachedReports: () => ipcRenderer.invoke('reports:get-cached'),
+
+  // v0.8.2: Persisted per-creator Compare Page catalog cache
+  listCreatorCatalogCaches: () => ipcRenderer.invoke('creators:list-catalog-caches'),
+  getCreatorCatalogCache: (authorKeyOrName: string) =>
+    ipcRenderer.invoke('creators:get-catalog-cache', authorKeyOrName),
+  saveCreatorCatalogCache: (input: {
+    authorName: string;
+    originUrl: string;
+    items: BrowserCatalogItem[];
+    pagesScanned: number;
+    nextPageUrl?: string | null;
+    patreonPostsUrl?: string | null;
+    patreonCollections?: PatreonCollectionLink[];
+  }) => ipcRenderer.invoke('creators:save-catalog-cache', input),
+  deleteCreatorCatalogCache: (authorKeyOrName: string) =>
+    ipcRenderer.invoke('creators:delete-catalog-cache', authorKeyOrName),
+
+  // v0.8.2: Community Database
+  getCommunityDbStatus: () => ipcRenderer.invoke('communityDb:status'),
+  syncCommunityDb: (force?: boolean) => ipcRenderer.invoke('communityDb:sync', force),
+  matchCommunityModsLocal: () => ipcRenderer.invoke('communityDb:match-local'),
+  applyCommunityModMatches: (matches: CommunityModMatchHint[]) =>
+    ipcRenderer.invoke('communityDb:apply-matches', matches),
+  openCommunitySubmission: (payload?: {
+    kind?: 'mod' | 'alias' | 'compat' | 'ad_opt_out';
+    modName?: string;
+    author?: string;
+    sourceUrl?: string;
+    fileStem?: string;
+  }) => ipcRenderer.invoke('communityDb:open-submission', payload),
+  openGitHubIssues: () => ipcRenderer.invoke('app:open-github-issues'),
 
   // Phase 8: Auto-Organize Loose Files by Author
   planAutoOrganizeByAuthor: (scopeFolderRelPath?: string) =>

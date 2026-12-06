@@ -11,6 +11,8 @@ import type {
 import { toPosixRelPath } from '../shared/normalize';
 import type { AppDatabase } from './db';
 import { analyzeDbpfConflicts } from './dbpf';
+import { communityDb } from './community-db';
+import { evaluateCompatibilityAdvisories } from './compatibility';
 import { analyzeScriptConflicts } from './script-conflicts';
 import { moveFilesToFolderOnDisk } from './phase6';
 import { parseResourceCfgDepth, scanModsDirectory } from './scanner';
@@ -164,13 +166,21 @@ export function runHealthScan(db: AppDatabase, modsDir: string): HealthReport {
     ...scriptConflicts.filter((g) => g.conflictKind !== 'override'),
   ];
 
-  // 4. Empty Folders
+  // 4. Context-aware Compatibility & Sim Skeleton Rig (_RIG) Advisories
+  const compatibilityAdvisories = evaluateCompatibilityAdvisories(
+    files,
+    conflictGroups,
+    communityDb.getCompatibilityRules()
+  );
+
+  // 5. Empty Folders
   const emptyFolders = findEmptyFolders(modsDir);
 
   return {
     depthIssues,
     duplicateGroups,
     conflictGroups,
+    compatibilityAdvisories,
     emptyFolders,
     maxScriptDepth: rules.maxScriptDepth,
     maxPackageDepth: rules.maxPackageDepth,

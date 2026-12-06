@@ -8,6 +8,8 @@ import type {
   ScanResult,
 } from '../shared/types';
 import type { AppDatabase } from './db';
+import { communityDb } from './community-db';
+import { evaluateCompatibilityAdvisories } from './compatibility';
 import { buildScanResultFromDiscovered } from './scanner';
 import {
   executeFingerprintJob,
@@ -205,10 +207,17 @@ export async function runHealthScanAsync(
     db.bulkUpdateFileHashes(healthOut.computedHashes);
   }
 
+  const compatibilityAdvisories = evaluateCompatibilityAdvisories(
+    scan.files,
+    healthOut.conflictGroups,
+    communityDb.getCompatibilityRules()
+  );
+
   return {
     depthIssues: healthOut.depthIssues,
     duplicateGroups: healthOut.duplicateGroups,
     conflictGroups: healthOut.conflictGroups,
+    compatibilityAdvisories,
     emptyFolders: healthOut.emptyFolders,
     maxScriptDepth: scan.maxScriptDepth,
     maxPackageDepth: scan.maxPackageDepth,

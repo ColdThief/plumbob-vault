@@ -77,18 +77,42 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({ onComplete }) => {
         <div className="text-center space-y-2">
           <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 text-xs font-medium">
             <Sparkles className="w-3.5 h-3.5" />
-            Plumbob Vault {APP_VERSION_LABEL} — Ad-Free Mod &amp; CC Vault
+            Plumbob Vault {APP_VERSION_LABEL} — Free, Open-Source Sims 4 Mod Manager
           </div>
           <h1 className="text-3xl font-bold tracking-tight text-slate-50">
             Welcome to Plumbob Vault
           </h1>
           <p className="text-slate-400 text-sm max-w-xl mx-auto">
-            Manage author subfolders, preserve <code className="text-emerald-300">.packageOFF</code>{' '}
-            &amp; <code className="text-emerald-300">.ts4scriptOFF</code> states across updates, and
-            check updates on <span className="text-pink-400">wicked.cc</span>,{' '}
-            <span className="text-rose-400">LoversLab</span>, and{' '}
-            <span className="text-amber-400">CurseForge</span> via an in-app browser.
+            Keep your Sims 4 <code className="text-slate-200">Mods/</code> folder organized,
+            preserve disabled <code className="text-emerald-300">.packageOFF</code> &amp;{' '}
+            <code className="text-emerald-300">.ts4scriptOFF</code> files across updates, and
+            diagnose Patch Day breaks — with automatic backups before every change.
           </p>
+        </div>
+
+        {/* 3-Pillar Safety Overview for Everyday Players */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-left">
+          <div className="rounded-lg border border-slate-800 bg-slate-900/60 px-3.5 py-2.5">
+            <div className="text-xs font-semibold text-emerald-300">1. Standard *OFF Support</div>
+            <p className="text-[11px] text-slate-400 mt-0.5">
+              Uses standard <code>.packageOFF</code> / <code>.ts4scriptOFF</code> filenames — never
+              locks you in or hides your files.
+            </p>
+          </div>
+          <div className="rounded-lg border border-slate-800 bg-slate-900/60 px-3.5 py-2.5">
+            <div className="text-xs font-semibold text-sky-300">2. Rollback-First Safety</div>
+            <p className="text-[11px] text-slate-400 mt-0.5">
+              Every update saves a 1-click rollback snapshot first, and deletions always go safely
+              to your OS Recycle Bin.
+            </p>
+          </div>
+          <div className="rounded-lg border border-slate-800 bg-slate-900/60 px-3.5 py-2.5">
+            <div className="text-xs font-semibold text-violet-300">3. Creator-Respectful</div>
+            <p className="text-[11px] text-slate-400 mt-0.5">
+              Supports creator ads by default (blocking only malicious popups), honors CurseForge
+              opt-outs, and never bypasses paywalls.
+            </p>
+          </div>
         </div>
 
         {error && (
@@ -113,13 +137,10 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({ onComplete }) => {
                 Create Safe Sandbox Mods Folder
               </h2>
               <p className="text-xs text-slate-400 leading-relaxed">
-                Generates a realistic test Mods directory mirroring your layout (
-                <code className="text-slate-300">LittleMsSam/</code> shared scripts,{' '}
-                <code className="text-slate-300">Noir/Hair</code> nested packages,{' '}
-                <code className="text-slate-300">TURBODRIVER/</code> &amp; LoversLab packs with{' '}
-                <code className="text-slate-300">*OFF</code> files, plus sample update{' '}
-                <code className="text-slate-300">.zip</code> archives) without touching your real
-                game.
+                Generates a realistic practice <code className="text-slate-300">Mods/</code> folder
+                with author subfolders, sample <code className="text-slate-300">*OFF</code> files,
+                and test update <code className="text-slate-300">.zip</code> archives so you can try
+                toggling, updating, and 1-click rollbacks without touching your real game.
               </p>
             </div>
             <button
@@ -176,8 +197,8 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({ onComplete }) => {
 
         <div className="flex items-center justify-center gap-2 text-xs text-slate-500">
           <ShieldCheck className="w-4 h-4 text-emerald-500/70" />
-          Deletes always move to Windows Recycle Bin, and updates always create a 1-click rollback
-          backup.
+          Connecting your Mods folder is read-only — Plumbob Vault never moves, renames, or deletes
+          files without your confirmation.
         </div>
       </div>
     </div>

@@ -79,6 +79,7 @@ import {
 import {
   applyBrowserMetadataToMatchingMods,
   BROWSER_CATALOG_EXTRACT_SCRIPT,
+  BROWSER_CLICK_NEXT_PAGE_SCRIPT,
   BROWSER_PAGE_INSPECT_SCRIPT,
   cacheBrowserPageMetadata,
   checkTrackedModUpdate,
@@ -124,6 +125,17 @@ import {
 } from '../shared/normalize';
 import { ThumbnailService } from './thumbnails';
 import { checkForAppUpdates, downloadAppUpdateAsset } from './app-updater';
+import {
+  buildCommunitySubmissionIssueUrl,
+  communityDb,
+  PUBLIC_GITHUB_ISSUES_URL,
+  PUBLIC_GITHUB_REPO_URL,
+} from './community-db';
+import type {
+  AdShieldMode,
+  CommunityModMatchHint,
+  PatreonCollectionLink,
+} from '../shared/types';
 
 const BROWSER_PARTITION = 'persist:mod-browser';
 
@@ -839,8 +851,15 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle('settings:update', (_e, partial: Partial<AppSettings>) => {
     const updated = db.updateSettings(partial);
-    if (partial.adBlockerEnabled !== undefined && adBlocker) {
-      adBlocker.setEnabled(partial.adBlockerEnabled);
+    if (adBlocker) {
+      if (partial.adShieldMode !== undefined) {
+        adBlocker.setMode(partial.adShieldMode);
+      } else if (partial.adBlockerEnabled !== undefined) {
+        adBlocker.setEnabled(partial.adBlockerEnabled);
+      }
+      if (partial.adShieldUserAllowlist !== undefined) {
+        adBlocker.setUserAllowlistHosts(updated.adShieldUserAllowlist ?? []);
+      }
     }
     return updated;
   });
@@ -1164,8 +1183,18 @@ function registerIpcHandlers(): void {
   ipcMain.handle('browser:adblock-status', () => adBlocker.getStatus());
 
   ipcMain.handle('browser:adblock-set-enabled', (_e, enabled: boolean) => {
-    db.updateSettings({ adBlockerEnabled: enabled });
-    return adBlocker.setEnabled(enabled);
+    const updated = db.updateSettings({ adBlockerEnabled: enabled });
+    return adBlocker.setMode(updated.adShieldMode ?? (enabled ? 'popups_only' : 'off'));
+  });
+
+  ipcMain.handle('browser:adblock-set-mode', (_e, mode: AdShieldMode) => {
+    db.updateSettings({ adShieldMode: mode });
+    return adBlocker.setMode(mode);
+  });
+
+  ipcMain.handle('browser:adblock-set-allowlist', (_e, hosts: string[]) => {
+    const updated = db.updateSettings({ adShieldUserAllowlist: hosts });
+    return adBlocker.setUserAllowlistHosts(updated.adShieldUserAllowlist ?? []);
   });
 
   ipcMain.handle('browser:adblock-allow-popup-host', (_e, url: string) => {
@@ -1243,6 +1272,16 @@ function registerIpcHandlers(): void {
   );
 
   ipcMain.handle('health:clear-dismissed-conflicts', () => db.clearDismissedConflicts());
+
+  ipcMain.handle('health:list-dismissed-advisories', () => db.listDismissedAdvisories());
+
+  ipcMain.handle('health:dismiss-advisory', (_e, advisoryId: string) =>
+    db.dismissAdvisory(advisoryId)
+  );
+
+  ipcMain.handle('health:restore-dismissed-advisory', (_e, advisoryId: string) =>
+    db.restoreDismissedAdvisory(advisoryId)
+  );
 
   // -------------------- Phase 6: File Mover, Profiles & 50/50 Troubleshooter --------------------
   ipcMain.handle(
@@ -1432,6 +1471,16 @@ function registerIpcHandlers(): void {
     }
   );
 
+  ipcMain.handle('browser:click-next-page', async (_e, wcId: number): Promise<boolean> => {
+    const target = webContents.fromId(wcId);
+    if (!target || target.isDestroyed()) return false;
+    try {
+      return Boolean(await target.executeJavaScript(BROWSER_CLICK_NEXT_PAGE_SCRIPT, true));
+    } catch {
+      return false;
+    }
+  });
+
   ipcMain.handle(
     'creators:compare-catalog',
     (
@@ -1489,6 +1538,89 @@ function registerIpcHandlers(): void {
 
   // v0.8.1: Hydrate cached per-vault diagnostic reports across tabs & restarts
   ipcMain.handle('reports:get-cached', () => db.getAllCachedReports());
+
+  // v0.8.2: Persistent per-creator Compare Page catalog cache
+  ipcMain.handle('creators:list-catalog-caches', () => db.listCreatorCatalogCaches());
+
+  ipcMain.handle('creators:get-catalog-cache', (_e, authorKeyOrName: string) =>
+    db.getCreatorCatalogCache(authorKeyOrName)
+  );
+
+  ipcMain.handle(
+    'creators:save-catalog-cache',
+    (
+      _e,
+      input: {
+        authorName: string;
+        originUrl: string;
+        items: BrowserCatalogItem[];
+        pagesScanned: number;
+        nextPageUrl?: string | null;
+        patreonPostsUrl?: string | null;
+        patreonCollections?: PatreonCollectionLink[];
+      }
+    ) => db.saveCreatorCatalogCache(input)
+  );
+
+  ipcMain.handle('creators:delete-catalog-cache', (_e, authorKeyOrName: string) => {
+    db.deleteCreatorCatalogCache(authorKeyOrName);
+  });
+
+  // v0.8.2: Community Database (GitHub-hosted metadata + offline fallback)
+  ipcMain.handle('communityDb:status', () => communityDb.getStatus());
+
+  ipcMain.handle('communityDb:sync', async (_e, force?: boolean) => {
+    const repoUrl = db.getSettings().appUpdateRepoUrl || PUBLIC_GITHUB_REPO_URL;
+    const status = await communityDb.syncFromGitHub({ repoUrl, force: Boolean(force) });
+    adBlocker?.setCreatorAllowlistHosts(communityDb.getCreatorAdAllowlistHosts());
+    return status;
+  });
+
+  ipcMain.handle('communityDb:match-local', () =>
+    communityDb.matchCommunityModsForFiles(db.listModFiles(), db.listTrackedMods())
+  );
+
+  ipcMain.handle('communityDb:apply-matches', (_e, matches: CommunityModMatchHint[]) => {
+    const created: TrackedModRecord[] = [];
+    for (const m of matches ?? []) {
+      const fileIds = m.matchedFiles.map((f) => f.fileId);
+      if (fileIds.length === 0) continue;
+      const mod = db.createTrackedMod({
+        name: m.name,
+        author: m.author,
+        installRelDir: m.installRelDir,
+        ownershipMode: m.ownershipMode,
+        sourceSite: m.sourceSite,
+        sourceUrl: m.sourceUrl,
+        notes: m.notes ?? '',
+        dependencies: m.dependencies,
+        fileIds,
+      });
+      created.push(mod);
+    }
+    return created;
+  });
+
+  ipcMain.handle(
+    'communityDb:open-submission',
+    async (
+      _e,
+      payload?: {
+        kind?: 'mod' | 'alias' | 'compat' | 'ad_opt_out';
+        modName?: string;
+        author?: string;
+        sourceUrl?: string;
+        fileStem?: string;
+      }
+    ) => {
+      const url = buildCommunitySubmissionIssueUrl(PUBLIC_GITHUB_REPO_URL, payload);
+      await shell.openExternal(url);
+    }
+  );
+
+  ipcMain.handle('app:open-github-issues', async () => {
+    await shell.openExternal(PUBLIC_GITHUB_ISSUES_URL);
+  });
 
   // 6. Auto-Organize Loose Files by Author (Preview-First)
   ipcMain.handle('organize:plan', (_e, scopeFolderRelPath?: string) =>
@@ -1898,8 +2030,12 @@ app.whenReady().then(async () => {
 
   updater = new UpdateEngine(db);
   thumbnails = new ThumbnailService(db, path.join(userData, 'thumb-cache'));
+  communityDb.initCacheDir(path.join(userData, 'community-db-cache'));
+  const bootSettings = db.getSettings();
   adBlocker = new BrowserAdBlocker({
-    enabled: db.getSettings().adBlockerEnabled,
+    mode: bootSettings.adShieldMode ?? (bootSettings.adBlockerEnabled ? 'popups_only' : 'off'),
+    creatorAllowlistHosts: communityDb.getCreatorAdAllowlistHosts(),
+    userAllowlistHosts: bootSettings.adShieldUserAllowlist ?? [],
     onChange: sendAdBlockerStatus,
   });
 
@@ -1909,6 +2045,14 @@ app.whenReady().then(async () => {
 
   if (!process.argv.includes('--smoke-test')) {
     void adBlocker.initPrebuiltEngine(path.join(userData, 'adblock-cache'));
+    if (bootSettings.communityDbAutoSync !== false) {
+      void communityDb
+        .syncFromGitHub({ repoUrl: bootSettings.appUpdateRepoUrl || PUBLIC_GITHUB_REPO_URL })
+        .then(() => {
+          adBlocker.setCreatorAllowlistHosts(communityDb.getCreatorAdAllowlistHosts());
+        })
+        .catch(() => {});
+    }
   }
 
   app.on('activate', () => {

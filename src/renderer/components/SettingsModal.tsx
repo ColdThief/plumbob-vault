@@ -17,10 +17,16 @@ import {
   Package,
   ChevronDown,
   ChevronRight,
+  Database,
+  ExternalLink,
+  Plus,
+  Bug,
 } from 'lucide-react';
 import type {
+  AdShieldMode,
   AppSettings,
   AppUpdateCheckResult,
+  CommunityDbStatus,
   CurseForgeApiTestResult,
   DiscoveredPackRecord,
   ModsFolderPreview,
@@ -63,7 +69,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [cfTesting, setCfTesting] = useState(false);
   const [cfTestResult, setCfTestResult] = useState<CurseForgeApiTestResult | null>(null);
   const [autoFlattenArchives, setAutoFlattenArchives] = useState(settings.autoFlattenArchives);
-  const [adBlockerEnabled, setAdBlockerEnabled] = useState(settings.adBlockerEnabled);
+  const [adShieldMode, setAdShieldMode] = useState<AdShieldMode>(
+    settings.adShieldMode ?? (settings.adBlockerEnabled ? 'popups_only' : 'off')
+  );
+  const [userAllowlist, setUserAllowlist] = useState<string[]>(
+    () => settings.adShieldUserAllowlist ?? []
+  );
+  const [newAllowHost, setNewAllowHost] = useState('');
+  const [communityDbAutoSync, setCommunityDbAutoSync] = useState(
+    settings.communityDbAutoSync !== false
+  );
+  const [communityDbStatus, setCommunityDbStatus] = useState<CommunityDbStatus | null>(null);
+  const [syncingCommunityDb, setSyncingCommunityDb] = useState(false);
+  const [showAdvancedUpdater, setShowAdvancedUpdater] = useState(false);
   const [appUpdateRepoUrl, setAppUpdateRepoUrl] = useState(settings.appUpdateRepoUrl);
   const [appUpdateToken, setAppUpdateToken] = useState(settings.appUpdateToken);
   const [appUpdateAutoCheck, setAppUpdateAutoCheck] = useState(settings.appUpdateAutoCheck);
@@ -98,7 +116,35 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       .detectDefaultModsDir()
       .then((res) => setDetectedRealModsDir(res.modsDir))
       .catch(() => {});
+    window.api
+      .getCommunityDbStatus()
+      .then((st) => setCommunityDbStatus(st))
+      .catch(() => {});
   }, []);
+
+  const handleSyncCommunityDb = async () => {
+    setSyncingCommunityDb(true);
+    try {
+      const st = await window.api.syncCommunityDb(true);
+      setCommunityDbStatus(st);
+    } finally {
+      setSyncingCommunityDb(false);
+    }
+  };
+
+  const handleAddAllowHost = () => {
+    const clean = newAllowHost
+      .trim()
+      .toLowerCase()
+      .replace(/^https?:\/\//, '')
+      .replace(/\/.*$/, '')
+      .replace(/^www\./, '');
+    if (!clean || !clean.includes('.')) return;
+    if (!userAllowlist.includes(clean)) {
+      setUserAllowlist((prev) => [...prev, clean].sort());
+    }
+    setNewAllowHost('');
+  };
 
   const runDryRunPreview = async (dir: string) => {
     const clean = dir.trim();
@@ -268,10 +314,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         autoDetectPacksOnLaunch,
         curseforgeApiKey: curseforgeApiKey.trim(),
         autoFlattenArchives,
-        adBlockerEnabled,
+        adBlockerEnabled: adShieldMode !== 'off',
+        adShieldMode,
+        adShieldUserAllowlist: userAllowlist,
+        communityDbAutoSync,
         sandboxMode: nextSandboxMode,
         appUpdateRepoUrl:
-          appUpdateRepoUrl.trim() || 'https://git.trevorstocks.ca/FaroeGames/plumbob-vault',
+          appUpdateRepoUrl.trim() || 'https://github.com/ColdThief/plumbob-vault',
         appUpdateToken: appUpdateToken.trim(),
         appUpdateAutoCheck,
         autoCheckModUpdatesOnLaunch,
@@ -487,24 +536,128 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
           </label>
 
-          {/* In-App Browser Ad & Popup Shield */}
-          <label className="flex items-start gap-2.5 p-3 rounded-lg bg-slate-950/70 border border-slate-800 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={adBlockerEnabled}
-              onChange={(e) => setAdBlockerEnabled(e.target.checked)}
-              className="mt-0.5 accent-emerald-500"
-            />
-            <div>
-              <div className="text-slate-200 font-medium">
-                In-App Browser Ad &amp; Popup Shield (EasyList + Popunder Guard)
+          {/* Creator-Friendly In-App Browser Ad & Popup Shield */}
+          <div className="space-y-2.5 p-3.5 rounded-xl bg-slate-950/70 border border-slate-800">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-1.5 text-slate-200 font-semibold">
+                <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
+                <span>In-App Browser Ad &amp; Popup Shield</span>
               </div>
-              <div className="text-[11px] text-slate-500">
-                Blocks popunder ads, ad redirect hijacks, and ad networks on LoversLab and other
-                sites while keeping sign-in challenges and mod download mirrors working.
-              </div>
+              <button
+                type="button"
+                onClick={() => void window.api.openCommunitySubmission({ kind: 'ad_opt_out' })}
+                className="inline-flex items-center gap-1 text-[10px] text-sky-300 hover:text-sky-200 cursor-pointer"
+              >
+                <ExternalLink className="w-3 h-3" />
+                Creator Site Opt-Out Registry ({communityDbStatus?.allowlistCount ?? 14})
+              </button>
             </div>
-          </label>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              {(
+                [
+                  {
+                    id: 'popups_only' as const,
+                    title: 'Popup & Redirect Shield',
+                    badge: 'Recommended',
+                    desc: 'Blocks popunders, click-hijacks & fake downloads while allowing standard creator display ads.',
+                  },
+                  {
+                    id: 'full' as const,
+                    title: 'Full Ad & Tracker Shield',
+                    badge: 'Opt-In',
+                    desc: 'Blocks ad networks & trackers too, while honoring the Creator Opt-Out Registry & your allowlist.',
+                  },
+                  {
+                    id: 'off' as const,
+                    title: 'Shield Paused',
+                    badge: null,
+                    desc: 'Disables popup and ad filtering in the In-App Browser.',
+                  },
+                ] as const
+              ).map((opt) => {
+                const active = adShieldMode === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setAdShieldMode(opt.id)}
+                    className={`text-left p-2.5 rounded-lg border transition-colors cursor-pointer space-y-1 ${
+                      active
+                        ? 'bg-emerald-500/12 border-emerald-500/45 text-slate-100'
+                        : 'bg-slate-900/70 border-slate-800 text-slate-400 hover:border-slate-700 hover:text-slate-200'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="font-semibold text-[11px]">{opt.title}</span>
+                      {opt.badge && (
+                        <span
+                          className={`text-[9px] px-1.5 py-0.2 rounded-full font-semibold ${
+                            opt.id === 'popups_only'
+                              ? 'bg-emerald-500/20 text-emerald-300'
+                              : 'bg-sky-500/20 text-sky-300'
+                          }`}
+                        >
+                          {opt.badge}
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-[10px] leading-snug text-slate-400">{opt.desc}</p>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Personal Display-Ad Allowlist */}
+            <div className="pt-1 space-y-1.5">
+              <div className="text-[10px] text-slate-400">
+                Your Allowed Creator Sites (standard display ads always allowed):
+              </div>
+              <div className="flex gap-1.5">
+                <input
+                  type="text"
+                  value={newAllowHost}
+                  onChange={(e) => setNewAllowHost(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handleAddAllowHost();
+                    }
+                  }}
+                  placeholder="e.g. myfavoritecreator.com"
+                  className="flex-1 px-2.5 py-1 rounded-md bg-slate-900 border border-slate-700 text-[11px] text-slate-100"
+                />
+                <button
+                  type="button"
+                  onClick={handleAddAllowHost}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] text-slate-200 cursor-pointer"
+                >
+                  <Plus className="w-3 h-3" />
+                  Add
+                </button>
+              </div>
+              {userAllowlist.length > 0 && (
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  {userAllowlist.map((host) => (
+                    <span
+                      key={host}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-900 border border-slate-700 text-[10px] text-slate-300 font-mono"
+                    >
+                      {host}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setUserAllowlist((prev) => prev.filter((h) => h !== host))
+                        }
+                        className="text-slate-500 hover:text-rose-300 cursor-pointer"
+                      >
+                        <X className="w-2.5 h-2.5" />
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
 
           {/* Auto-Check Mod Updates on Launch */}
           <label className="flex items-start gap-2.5 p-3 rounded-lg bg-slate-950/70 border border-slate-800 cursor-pointer">
@@ -746,12 +899,23 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             )}
           </div>
 
-          {/* Optional CurseForge API Key */}
-          <div className="space-y-2 p-3 rounded-lg bg-slate-950/70 border border-slate-800">
-            <label className="flex items-center gap-1.5 text-slate-200 font-medium">
-              <KeyRound className="w-3.5 h-3.5 text-amber-400" />
-              CurseForge Core API Key (Optional)
-            </label>
+          {/* Optional Power-User CurseForge API Key */}
+          <div className="space-y-2 p-3.5 rounded-xl bg-slate-950/70 border border-slate-800">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <label className="flex items-center gap-1.5 text-slate-200 font-semibold">
+                <KeyRound className="w-3.5 h-3.5 text-amber-400" />
+                CurseForge Integration (Optional Power-User API Key)
+              </label>
+              <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-300">
+                Works without a key
+              </span>
+            </div>
+            <p className="text-[11px] text-slate-400">
+              No API key is required — browsing CurseForge, auto-intercepting downloads, preserving{' '}
+              <code>*OFF</code> states, and checking updates via Browser Queue all work out of the
+              box. Adding a free personal key from <code>console.curseforge.com</code> unlocks
+              instant background MurmurHash2 matching and full creator catalog lookups.
+            </p>
             <div className="flex gap-2">
               <input
                 type="password"
@@ -824,25 +988,102 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </p>
           </div>
 
-          {/* Plumbob Vault App Updates (Gitea Releases) */}
+          {/* Community Mod, Category, Alias & Compatibility Database (GitHub-Hosted) */}
+          <div className="space-y-2.5 p-3.5 rounded-xl bg-slate-950/70 border border-slate-800">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-1.5 text-slate-200 font-semibold">
+                <Database className="w-3.5 h-3.5 text-violet-400" />
+                <span>Community Database (GitHub-Hosted)</span>
+                {communityDbStatus && (
+                  <span className="text-[10px] font-normal px-2 py-0.5 rounded-full bg-slate-800 border border-slate-700 text-slate-300">
+                    {communityDbStatus.source === 'github_cached' ? 'Synced' : 'Bundled'}
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <button
+                  type="button"
+                  disabled={syncingCommunityDb}
+                  onClick={() => void handleSyncCommunityDb()}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-violet-500/15 hover:bg-violet-500/25 disabled:opacity-40 border border-violet-500/35 text-violet-200 text-[11px] font-medium cursor-pointer"
+                >
+                  <RefreshCw className={`w-3 h-3 ${syncingCommunityDb ? 'animate-spin' : ''}`} />
+                  {syncingCommunityDb ? 'Syncing...' : 'Sync Now'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void window.api.openCommunitySubmission({ kind: 'mod' })}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-[11px] cursor-pointer"
+                >
+                  <ExternalLink className="w-3 h-3" />
+                  Submit Entry
+                </button>
+              </div>
+            </div>
+            <p className="text-[11px] text-slate-400">
+              Open community metadata (links, filename patterns, creator aliases, category hints,
+              and compatibility advisories — never redistributing mod files). Works offline using
+              the bundled dataset and syncs quietly via GitHub ETag caching.
+            </p>
+            {communityDbStatus && (
+              <div className="flex items-center gap-2 flex-wrap text-[10px] text-slate-400">
+                <span className="px-2 py-0.5 rounded bg-slate-900 border border-slate-800">
+                  {communityDbStatus.modsCount} mod matches
+                </span>
+                <span className="px-2 py-0.5 rounded bg-slate-900 border border-slate-800">
+                  {communityDbStatus.aliasesCount} creator aliases
+                </span>
+                <span className="px-2 py-0.5 rounded bg-slate-900 border border-slate-800">
+                  {communityDbStatus.categoriesCount} category hints
+                </span>
+                <span className="px-2 py-0.5 rounded bg-slate-900 border border-slate-800">
+                  {communityDbStatus.compatRulesCount} compat rules
+                </span>
+                <span className="px-2 py-0.5 rounded bg-slate-900 border border-slate-800">
+                  {communityDbStatus.allowlistCount} creator sites allowed
+                </span>
+              </div>
+            )}
+            <label className="flex items-center gap-2 text-[11px] text-slate-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={communityDbAutoSync}
+                onChange={(e) => setCommunityDbAutoSync(e.target.checked)}
+                className="accent-violet-500"
+              />
+              <span>Quietly sync Community Database updates from GitHub on startup</span>
+            </label>
+          </div>
+
+          {/* Plumbob Vault App Updates (GitHub Releases) */}
           <div className="space-y-2.5 p-3.5 rounded-xl bg-slate-950/70 border border-slate-800">
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <div className="flex items-center gap-1.5 text-slate-200 font-semibold">
                 <Download className="w-3.5 h-3.5 text-emerald-400" />
-                <span>Plumbob Vault App Updates</span>
+                <span>Plumbob Vault App Updates (GitHub)</span>
                 <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-slate-800 border border-slate-700 text-slate-400">
                   {APP_VERSION_LABEL}
                 </span>
               </div>
-              <button
-                type="button"
-                disabled={checkingAppUpdate}
-                onClick={() => void handleCheckAppUpdates()}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-emerald-500/15 hover:bg-emerald-500/25 disabled:opacity-40 border border-emerald-500/35 text-emerald-200 font-medium cursor-pointer shrink-0"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${checkingAppUpdate ? 'animate-spin' : ''}`} />
-                {checkingAppUpdate ? 'Checking...' : 'Check for App Updates'}
-              </button>
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <button
+                  type="button"
+                  onClick={() => void window.api.openGitHubIssues()}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-[11px] cursor-pointer"
+                >
+                  <Bug className="w-3 h-3 text-sky-400" />
+                  Report Issue
+                </button>
+                <button
+                  type="button"
+                  disabled={checkingAppUpdate}
+                  onClick={() => void handleCheckAppUpdates()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-emerald-500/15 hover:bg-emerald-500/25 disabled:opacity-40 border border-emerald-500/35 text-emerald-200 font-medium cursor-pointer shrink-0"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${checkingAppUpdate ? 'animate-spin' : ''}`} />
+                  {checkingAppUpdate ? 'Checking...' : 'Check for Updates'}
+                </button>
+              </div>
             </div>
 
             {appUpdateResult && (
@@ -898,32 +1139,47 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </span>
             </label>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              <div className="space-y-1">
-                <label className="text-[11px] text-slate-400">Gitea Repository URL</label>
-                <input
-                  value={appUpdateRepoUrl}
-                  onChange={(e) => setAppUpdateRepoUrl(e.target.value)}
-                  placeholder="https://git.trevorstocks.ca/FaroeGames/plumbob-vault"
-                  className="w-full px-2.5 py-1.5 rounded-md bg-slate-900 border border-slate-700 text-slate-100 text-[11px]"
-                />
+            <button
+              type="button"
+              onClick={() => setShowAdvancedUpdater((v) => !v)}
+              className="inline-flex items-center gap-1 text-[11px] text-slate-400 hover:text-slate-200 cursor-pointer"
+            >
+              {showAdvancedUpdater ? (
+                <ChevronDown className="w-3 h-3" />
+              ) : (
+                <ChevronRight className="w-3 h-3" />
+              )}
+              Advanced: Custom release repository URL
+            </button>
+
+            {showAdvancedUpdater && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+                <div className="space-y-1">
+                  <label className="text-[11px] text-slate-400">Release Repository URL</label>
+                  <input
+                    value={appUpdateRepoUrl}
+                    onChange={(e) => setAppUpdateRepoUrl(e.target.value)}
+                    placeholder="https://github.com/ColdThief/plumbob-vault"
+                    className="w-full px-2.5 py-1.5 rounded-md bg-slate-900 border border-slate-700 text-slate-100 text-[11px]"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[11px] text-slate-400">
+                    Access Token (Optional — private forks only)
+                  </label>
+                  <input
+                    type="password"
+                    value={appUpdateToken}
+                    onChange={(e) => setAppUpdateToken(e.target.value)}
+                    placeholder="Leave blank for public GitHub releases"
+                    className="w-full px-2.5 py-1.5 rounded-md bg-slate-900 border border-slate-700 text-slate-100 text-[11px]"
+                  />
+                </div>
               </div>
-              <div className="space-y-1">
-                <label className="text-[11px] text-slate-400">
-                  Gitea Access Token (Optional — private repos only)
-                </label>
-                <input
-                  type="password"
-                  value={appUpdateToken}
-                  onChange={(e) => setAppUpdateToken(e.target.value)}
-                  placeholder="Leave blank if repository is public"
-                  className="w-full px-2.5 py-1.5 rounded-md bg-slate-900 border border-slate-700 text-slate-100 text-[11px]"
-                />
-              </div>
-            </div>
+            )}
             <p className="text-[11px] text-slate-500">
-              Checks Gitea Releases across all builds (Windows Installer, Windows Portable, and
-              macOS) and verifies SHA-256 checksums automatically before installing.
+              Checks GitHub Releases across Windows Installer, Windows Portable, and macOS builds
+              and verifies SHA-256 checksums automatically before installing.
             </p>
           </div>
 

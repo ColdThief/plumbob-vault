@@ -8,6 +8,7 @@ import type {
   MatchReason,
   ModFileRecord,
   OwnershipMode,
+  StagedCompanionFile,
   TrackedModRecord,
   UpdateDiffItem,
   UpdateDiffSummary,
@@ -23,6 +24,8 @@ import {
   stripOffSuffix,
   toPosixRelPath,
 } from '../shared/normalize';
+import { communityDb } from './community-db';
+import { evaluateArchiveCompatibilityWarnings } from './compatibility';
 import type { AppDatabase } from './db';
 import { extractDbpfFingerprint } from './dbpf';
 import { extractModArchive } from './archive';
@@ -37,6 +40,54 @@ interface BackupManifest {
   backedUpFiles: Array<{ originalRelPath: string; backupRelPath: string }>;
   /** New files written to Mods/ during the update */
   writtenRelPaths: string[];
+  /** Optional companion files (.cfg / Tray) backed up before overwrite/merge */
+  backedUpCompanions?: Array<{ targetAbsPath: string; backupRelPath: string }>;
+  /** Optional newly created companion files (.cfg / Tray) to remove on rollback */
+  createdCompanions?: string[];
+}
+
+function tryParseJsonFile(filePath: string): unknown | null {
+  try {
+    const raw = fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, '').trim();
+    if (!raw || (!raw.startsWith('{') && !raw.startsWith('['))) return null;
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
+
+export function mergeJsonConfigSafe(existing: unknown, incoming: unknown): unknown {
+  if (Array.isArray(existing) && Array.isArray(incoming)) {
+    const seen = new Set(existing.map((item) => JSON.stringify(item)));
+    const merged = [...existing];
+    for (const item of incoming) {
+      const key = JSON.stringify(item);
+      if (!seen.has(key)) {
+        seen.add(key);
+        merged.push(item);
+      }
+    }
+    return merged;
+  }
+  if (
+    existing &&
+    incoming &&
+    typeof existing === 'object' &&
+    typeof incoming === 'object' &&
+    !Array.isArray(existing) &&
+    !Array.isArray(incoming)
+  ) {
+    const out: Record<string, unknown> = { ...(existing as Record<string, unknown>) };
+    for (const [k, v] of Object.entries(incoming as Record<string, unknown>)) {
+      if (k in out) {
+        out[k] = mergeJsonConfigSafe(out[k], v);
+      } else {
+        out[k] = v;
+      }
+    }
+    return out;
+  }
+  return incoming;
 }
 
 interface PendingPreview {
@@ -394,6 +445,99 @@ export class UpdateEngine {
       );
     }
 
+    // Build opt-in companion file descriptors (MCCC .cfg, mod configs, bundled Tray files)
+    const allVaultFiles = this.db.listModFiles();
+    const mcccScript = allVaultFiles.find((f) =>
+      /^mc_cmd_center\.ts4script(off)?$/i.test(f.fileName)
+    );
+    const mcccFolderRel = mcccScript?.folderRelPath ?? '';
+    const gameDataDir = settings.gameDataDir || path.dirname(modsDir);
+    const trayDirAbs = path.join(gameDataDir, 'Tray');
+
+    const companionFiles: StagedCompanionFile[] = extracted.companionFiles.map((cf) => {
+      if (cf.kind === 'mccc_config') {
+        const relInMods = toPosixRelPath(
+          mcccFolderRel ? `${mcccFolderRel}/${cf.fileName}` : cf.fileName
+        );
+        const destAbs = path.join(modsDir, relInMods);
+        const exists = fs.existsSync(destAbs);
+        const canMerge =
+          exists &&
+          tryParseJsonFile(cf.stagedAbsPath) !== null &&
+          tryParseJsonFile(destAbs) !== null;
+        return {
+          id: crypto.randomUUID(),
+          fileName: cf.fileName,
+          archiveRelPath: cf.archiveRelPath,
+          stagedAbsPath: cf.stagedAbsPath,
+          sizeBytes: cf.sizeBytes,
+          kind: cf.kind,
+          targetScope: 'mods',
+          suggestedTargetRelPath: relInMods,
+          suggestedTargetLabel: `Mods/${relInMods}`,
+          targetExistsOnDisk: exists,
+          existingTargetAbsPath: exists ? destAbs : null,
+          canSafeJsonMerge: canMerge,
+          note: mcccScript
+            ? exists
+              ? `Existing ${cf.fileName} detected in your MCCC folder — choose Safe Merge or inspect first to preserve your settings.`
+              : `Detected MC Command Center in Mods/${mcccFolderRel || '(root)'}.`
+            : 'MC Command Center not detected yet — copy into your MCCC folder once installed.',
+        };
+      }
+      if (cf.kind === 'tray_file') {
+        const destAbs = path.join(trayDirAbs, cf.fileName);
+        const exists = fs.existsSync(destAbs);
+        return {
+          id: crypto.randomUUID(),
+          fileName: cf.fileName,
+          archiveRelPath: cf.archiveRelPath,
+          stagedAbsPath: cf.stagedAbsPath,
+          sizeBytes: cf.sizeBytes,
+          kind: cf.kind,
+          targetScope: 'tray',
+          suggestedTargetRelPath: cf.fileName,
+          suggestedTargetLabel: `Tray/${cf.fileName}`,
+          targetExistsOnDisk: exists,
+          existingTargetAbsPath: exists ? destAbs : null,
+          note: 'Bundled Household / Lot / Room Tray file.',
+        };
+      }
+      const relInMods = toPosixRelPath(
+        targetRelDir ? `${targetRelDir}/${cf.fileName}` : cf.fileName
+      );
+      const destAbs = path.join(modsDir, relInMods);
+      const exists = fs.existsSync(destAbs);
+      const canMerge =
+        exists &&
+        tryParseJsonFile(cf.stagedAbsPath) !== null &&
+        tryParseJsonFile(destAbs) !== null;
+      return {
+        id: crypto.randomUUID(),
+        fileName: cf.fileName,
+        archiveRelPath: cf.archiveRelPath,
+        stagedAbsPath: cf.stagedAbsPath,
+        sizeBytes: cf.sizeBytes,
+        kind: cf.kind,
+        targetScope: 'mods',
+        suggestedTargetRelPath: relInMods,
+        suggestedTargetLabel: `Mods/${relInMods}`,
+        targetExistsOnDisk: exists,
+        existingTargetAbsPath: exists ? destAbs : null,
+        canSafeJsonMerge: canMerge,
+        note: exists
+          ? 'A config file with this name already exists — skipped by default so your preferences stay safe.'
+          : 'Optional bundled mod configuration file (skipped by default).',
+      };
+    });
+
+    // Check staged mod files against active vault compatibility / rig rules
+    const compatibilityWarnings = evaluateArchiveCompatibilityWarnings(
+      extracted.files.map((f) => f.fileName),
+      allVaultFiles,
+      communityDb.getCompatibilityRules()
+    );
+
     const summary = computeSummary(items);
     const preview: UpdatePreview = {
       previewId,
@@ -409,6 +553,8 @@ export class UpdateEngine {
       flattenedFrom: extracted.flattenedFrom,
       items,
       readmeFiles: extracted.readmeFiles.length > 0 ? extracted.readmeFiles : undefined,
+      companionFiles: companionFiles.length > 0 ? companionFiles : undefined,
+      compatibilityWarnings: compatibilityWarnings.length > 0 ? compatibilityWarnings : undefined,
       inArchiveConflicts: inArchiveConflicts.length > 0 ? inArchiveConflicts : undefined,
       warnings,
       summary,
@@ -486,6 +632,8 @@ export class UpdateEngine {
 
     const backedUpFiles: BackupManifest['backedUpFiles'] = [];
     const writtenRelPaths: string[] = [];
+    const backedUpCompanions: NonNullable<BackupManifest['backedUpCompanions']> = [];
+    const createdCompanions: string[] = [];
     const finalItems: UpdateDiffItem[] = [];
 
     // Old files the user explicitly chose to "Keep" on Remove Old rows must NOT be deleted!
@@ -680,6 +828,56 @@ export class UpdateEngine {
         });
       }
 
+      // 2c. Process optional opt-in companion files (.cfg / Tray) with full rollback backups
+      const companionActions = input.companionActions ?? {};
+      const backupCompanionsRoot = path.join(backupDir, 'companions');
+      const settingsNow = this.db.getSettings();
+      const trayDirRoot = path.join(settingsNow.gameDataDir || path.dirname(modsDir), 'Tray');
+      let companionIdx = 0;
+
+      for (const cf of preview.companionFiles ?? []) {
+        const act = companionActions[cf.id] ?? 'skip';
+        if (act === 'skip' || !fs.existsSync(cf.stagedAbsPath)) continue;
+
+        let destAbs: string;
+        if (cf.targetScope === 'tray') {
+          destAbs = path.join(trayDirRoot, path.basename(cf.suggestedTargetRelPath));
+        } else if (cf.kind === 'mod_config' && dirChanged) {
+          const relInTarget = toPosixRelPath(
+            effectiveTargetDir ? `${effectiveTargetDir}/${cf.fileName}` : cf.fileName
+          );
+          destAbs = path.join(modsDir, relInTarget);
+        } else {
+          destAbs = path.join(modsDir, cf.suggestedTargetRelPath);
+        }
+
+        const existedBefore = fs.existsSync(destAbs);
+        if (existedBefore) {
+          companionIdx += 1;
+          const bRel = `${companionIdx}_${cf.fileName}`;
+          const bAbs = path.join(backupCompanionsRoot, bRel);
+          fs.mkdirSync(path.dirname(bAbs), { recursive: true });
+          fs.copyFileSync(destAbs, bAbs);
+          backedUpCompanions.push({ targetAbsPath: destAbs, backupRelPath: bRel });
+        } else {
+          createdCompanions.push(destAbs);
+        }
+
+        fs.mkdirSync(path.dirname(destAbs), { recursive: true });
+        if (act === 'merge_json' && existedBefore) {
+          const existingJson = tryParseJsonFile(destAbs);
+          const incomingJson = tryParseJsonFile(cf.stagedAbsPath);
+          if (existingJson !== null && incomingJson !== null) {
+            const merged = mergeJsonConfigSafe(existingJson, incomingJson);
+            fs.writeFileSync(destAbs, JSON.stringify(merged, null, 2), 'utf8');
+          } else {
+            fs.copyFileSync(cf.stagedAbsPath, destAbs);
+          }
+        } else {
+          fs.copyFileSync(cf.stagedAbsPath, destAbs);
+        }
+      }
+
       const manifest: BackupManifest = {
         trackedModId: trackedMod.id,
         previousVersion,
@@ -687,6 +885,8 @@ export class UpdateEngine {
         appliedAt: new Date().toISOString(),
         backedUpFiles,
         writtenRelPaths,
+        backedUpCompanions: backedUpCompanions.length > 0 ? backedUpCompanions : undefined,
+        createdCompanions: createdCompanions.length > 0 ? createdCompanions : undefined,
       };
       fs.writeFileSync(path.join(backupDir, 'manifest.json'), JSON.stringify(manifest, null, 2));
     } catch (err) {
@@ -776,6 +976,25 @@ export class UpdateEngine {
         fs.mkdirSync(path.dirname(dst), { recursive: true });
         fs.copyFileSync(src, dst);
         restoredRelPaths.push(b.originalRelPath);
+      }
+    }
+
+    // 2b. Roll back any optional companion files (.cfg / Tray) created or modified
+    for (const createdAbs of manifest.createdCompanions ?? []) {
+      if (fs.existsSync(createdAbs)) {
+        try {
+          fs.unlinkSync(createdAbs);
+        } catch {
+          // ignore
+        }
+      }
+    }
+    const backupCompanionsRoot = path.join(history.backupDir, 'companions');
+    for (const bc of manifest.backedUpCompanions ?? []) {
+      const src = path.join(backupCompanionsRoot, bc.backupRelPath);
+      if (fs.existsSync(src)) {
+        fs.mkdirSync(path.dirname(bc.targetAbsPath), { recursive: true });
+        fs.copyFileSync(src, bc.targetAbsPath);
       }
     }
 

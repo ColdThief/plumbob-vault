@@ -26,10 +26,13 @@ import {
   Plus,
   RefreshCw,
   KeyRound,
+  Square,
+  FastForward,
 } from 'lucide-react';
 import type {
   AdBlockerStatus,
   BrowserCatalogItem,
+  CreatorCatalogCacheRecord,
   CreatorCollectionCompareResult,
   CreatorCompareEntry,
   DownloadEvent,
@@ -43,6 +46,7 @@ import type { ElectronWebviewElement } from '../env';
 export interface BrowserNavRequest {
   url: string;
   nonce: number;
+  restoreCompareAuthor?: string | null;
 }
 
 export interface BrowserPaneHandle {
@@ -77,6 +81,7 @@ interface BrowserPaneProps {
   onAllowPopupOnce: (url: string) => Promise<void>;
   onDismissBlockedPopup: () => Promise<void>;
   onLinkUntrackedCompareItem?: (entry: CreatorCompareEntry, authorName: string) => void;
+  onCompareCacheChanged?: () => void;
 }
 
 const BOOKMARKS = [
@@ -126,6 +131,7 @@ export const BrowserPane = forwardRef<BrowserPaneHandle, BrowserPaneProps>(
       onAllowPopupOnce,
       onDismissBlockedPopup,
       onLinkUntrackedCompareItem,
+      onCompareCacheChanged,
     },
     ref
   ) => {
@@ -144,6 +150,7 @@ export const BrowserPane = forwardRef<BrowserPaneHandle, BrowserPaneProps>(
     const [compareAccumItems, setCompareAccumItems] = useState<BrowserCatalogItem[]>([]);
     const [comparePagesScanned, setComparePagesScanned] = useState(0);
     const [compareNextPageUrl, setCompareNextPageUrl] = useState<string | null>(null);
+    const [compareHasNextButton, setCompareHasNextButton] = useState(false);
     const [comparePatreonPostsUrl, setComparePatreonPostsUrl] = useState<string | null>(null);
     const [comparePatreonCollections, setComparePatreonCollections] = useState<
       PatreonCollectionLink[]
@@ -154,7 +161,28 @@ export const BrowserPane = forwardRef<BrowserPaneHandle, BrowserPaneProps>(
     >('missing');
     const [hoverTargetUrl, setHoverTargetUrl] = useState('');
     const [passkeyTipDismissed, setPasskeyTipDismissed] = useState(false);
-    const pendingAutoMergeRef = useRef(false);
+    const [confirmResetPages, setConfirmResetPages] = useState(false);
+    const [autoMergingStatus, setAutoMergingStatus] = useState<string | null>(null);
+    const [autoScanningAll, setAutoScanningAll] = useState(false);
+    const autoScanAllRef = useRef(false);
+    const isLoadingRef = useRef(false);
+    const spaNextTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const autoMergeTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const tryCompletePendingAutoMergeRef = useRef<(explicitUrl?: string) => void>(() => {});
+    const runCompareCatalogPageRef = useRef<
+      (mergeWithExisting?: boolean, continueAutoScan?: boolean) => Promise<void>
+    >(async () => {});
+    const pendingAutoMergeRef = useRef<{
+      previousUrl: string;
+      targetUrl: string;
+      startedAt: number;
+      continueAll: boolean;
+    } | null>(null);
+    const compareAccumItemsRef = useRef<BrowserCatalogItem[]>([]);
+    const comparePagesScannedRef = useRef<number>(0);
+    const compareAuthorRef = useRef<string | null>(null);
+    const compareOriginUrlRef = useRef<string>('');
+    const comparePatreonColsRef = useRef<PatreonCollectionLink[]>([]);
     const [copiedTarget, setCopiedTarget] = useState(false);
     const [ready, setReady] = useState(false);
     const lastAutoInspectedNonceRef = useRef<number>(-1);
@@ -317,21 +345,108 @@ export const BrowserPane = forwardRef<BrowserPaneHandle, BrowserPaneProps>(
     }
   };
 
+  const restoreCachedCompare = async (cache: CreatorCatalogCacheRecord | null) => {
+    if (!cache || cache.items.length === 0) {
+      setCompareResult(null);
+      setCompareAccumItems([]);
+      compareAccumItemsRef.current = [];
+      setComparePagesScanned(0);
+      comparePagesScannedRef.current = 0;
+      compareAuthorRef.current = null;
+      compareOriginUrlRef.current = '';
+      setCompareNextPageUrl(null);
+      setCompareHasNextButton(false);
+      setComparePatreonPostsUrl(null);
+      setComparePatreonCollections([]);
+      comparePatreonColsRef.current = [];
+      return;
+    }
+    compareAccumItemsRef.current = cache.items;
+    comparePagesScannedRef.current = cache.pagesScanned;
+    compareAuthorRef.current = cache.authorName;
+    compareOriginUrlRef.current = cache.originUrl;
+    comparePatreonColsRef.current = cache.patreonCollections ?? [];
+    setCompareAccumItems(cache.items);
+    setComparePagesScanned(cache.pagesScanned);
+    setCompareNextPageUrl(cache.nextPageUrl ?? null);
+    setCompareHasNextButton(false);
+    setComparePatreonPostsUrl(cache.patreonPostsUrl ?? null);
+    setComparePatreonCollections(cache.patreonCollections ?? []);
+    try {
+      const compared = await window.api.compareCreatorCatalog({
+        authorName: cache.authorName,
+        pageUrl: cache.originUrl,
+        items: cache.items,
+      });
+      setCompareResult(compared);
+      setCompareFilter(
+        compared.missingCount > 0
+          ? 'missing'
+          : compared.installedUntrackedCount > 0
+            ? 'installed_untracked'
+            : 'installed_tracked'
+      );
+    } catch {
+      // ignore transient error
+    }
+  };
+
   // Navigate only when parent explicitly dispatches a new navRequest nonce
   useEffect(() => {
     if (!navRequest.url || navRequest.nonce === lastHandledNonceRef.current) return;
     if (!ready || !webviewRef.current) return;
     lastHandledNonceRef.current = navRequest.nonce;
-    // Clear any stale Compare Page drawer from a previous creator when opening a new external link
-    setCompareResult(null);
-    setCompareAccumItems([]);
-    setComparePagesScanned(0);
-    setCompareNextPageUrl(null);
-    setComparePatreonPostsUrl(null);
-    setComparePatreonCollections([]);
-    pendingAutoMergeRef.current = false;
+    pendingAutoMergeRef.current = null;
+    if (spaNextTimerRef.current) {
+      clearTimeout(spaNextTimerRef.current);
+      spaNextTimerRef.current = null;
+    }
+    if (autoMergeTimeoutRef.current) {
+      clearTimeout(autoMergeTimeoutRef.current);
+      autoMergeTimeoutRef.current = null;
+    }
+    autoScanAllRef.current = false;
+    setAutoScanningAll(false);
+    setAutoMergingStatus(null);
+    setCompareHasNextButton(false);
+    setConfirmResetPages(false);
     setAddressInput(navRequest.url);
     void webviewRef.current.loadURL(navRequest.url).catch(() => {});
+
+    // Safely switch Compare drawer to the target creator's persisted SQLite cache (if any)
+    // without ever deleting the previous creator's saved multi-page comparison!
+    void (async () => {
+      try {
+        let cached: CreatorCatalogCacheRecord | null = null;
+        if (navRequest.restoreCompareAuthor) {
+          cached = await window.api.getCreatorCatalogCache(navRequest.restoreCompareAuthor);
+        }
+        if (!cached) {
+          let targetHost = '';
+          try {
+            targetHost = new URL(navRequest.url).hostname.toLowerCase().replace(/^www\./, '');
+          } catch {
+            targetHost = '';
+          }
+          const isSharedPlatformHost =
+            /^(?:www\.)?(?:patreon\.com|loverslab\.com|wicked\.cc|curseforge\.com|thesimsresource\.com|modthesims\.info|simfileshare\.net|mediafire\.com)$/i.test(
+              targetHost
+            );
+          const allCaches = await window.api.listCreatorCatalogCaches();
+          const targetKey = canonicalSourceUrlKey(navRequest.url);
+          cached =
+            allCaches.find((c) => canonicalSourceUrlKey(c.originUrl) === targetKey) ??
+            (!isSharedPlatformHost && targetHost
+              ? allCaches.find((c) => c.originHost === targetHost)
+              : null) ??
+            null;
+        }
+        await restoreCachedCompare(cached);
+      } catch {
+        await restoreCachedCompare(null);
+      }
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [navRequest, ready]);
 
   // Auto-dismiss quiet "known ad blocked" notices after 5s (keep unknown popups visible until acted on)
@@ -351,9 +466,14 @@ export const BrowserPane = forwardRef<BrowserPaneHandle, BrowserPaneProps>(
     const onDomReady = () => {
       setReady(true);
       syncNavButtons(wv);
+      tryCompletePendingAutoMergeRef.current();
     };
-    const onStartLoading = () => setIsLoading(true);
+    const onStartLoading = () => {
+      isLoadingRef.current = true;
+      setIsLoading(true);
+    };
     const onStopLoading = () => {
+      isLoadingRef.current = false;
       setIsLoading(false);
       try {
         const u = wv.getURL();
@@ -362,6 +482,7 @@ export const BrowserPane = forwardRef<BrowserPaneHandle, BrowserPaneProps>(
         // ignore
       }
       syncNavButtons(wv);
+      tryCompletePendingAutoMergeRef.current();
     };
     const onNavigate = (e: Event) => {
       const evt = e as Event & { url?: string };
@@ -381,6 +502,11 @@ export const BrowserPane = forwardRef<BrowserPaneHandle, BrowserPaneProps>(
         }
       }
     };
+    const onNavigateInPage = (e: Event) => {
+      onNavigate(e);
+      const evt = e as Event & { url?: string };
+      tryCompletePendingAutoMergeRef.current(evt.url);
+    };
 
     const onUpdateTargetUrl = (e: Event) => {
       const evt = e as Event & { url?: string };
@@ -391,15 +517,23 @@ export const BrowserPane = forwardRef<BrowserPaneHandle, BrowserPaneProps>(
     wv.addEventListener('did-start-loading', onStartLoading);
     wv.addEventListener('did-stop-loading', onStopLoading);
     wv.addEventListener('did-navigate', onNavigate);
-    wv.addEventListener('did-navigate-in-page', onNavigate);
+    wv.addEventListener('did-navigate-in-page', onNavigateInPage);
     wv.addEventListener('update-target-url', onUpdateTargetUrl);
 
     return () => {
+      if (spaNextTimerRef.current) {
+        clearTimeout(spaNextTimerRef.current);
+        spaNextTimerRef.current = null;
+      }
+      if (autoMergeTimeoutRef.current) {
+        clearTimeout(autoMergeTimeoutRef.current);
+        autoMergeTimeoutRef.current = null;
+      }
       wv.removeEventListener('dom-ready', onDomReady);
       wv.removeEventListener('did-start-loading', onStartLoading);
       wv.removeEventListener('did-stop-loading', onStopLoading);
       wv.removeEventListener('did-navigate', onNavigate);
-      wv.removeEventListener('did-navigate-in-page', onNavigate);
+      wv.removeEventListener('did-navigate-in-page', onNavigateInPage);
       wv.removeEventListener('update-target-url', onUpdateTargetUrl);
     };
   }, []);
@@ -438,35 +572,62 @@ export const BrowserPane = forwardRef<BrowserPaneHandle, BrowserPaneProps>(
     }
   };
 
-  const runCompareCatalogPage = async (mergeWithExisting = false) => {
+  const runCompareCatalogPage = async (mergeWithExisting = false, continueAutoScan = false) => {
     if (!webviewRef.current || !ready) return;
     setComparingCatalog(true);
+    setConfirmResetPages(false);
     try {
       const wcId = webviewRef.current.getWebContentsId();
       const extracted = await window.api.inspectBrowserCatalog(wcId);
       const authorGuess =
-        (mergeWithExisting && compareResult?.authorName) ||
+        (mergeWithExisting && (compareAuthorRef.current || compareResult?.authorName)) ||
         extracted.author ||
-        (extracted.pageTitle ? extracted.pageTitle.split(/[-|–:]/)[0]?.trim() : '') ||
+        (extracted.pageTitle &&
+        !/^(?:downloads?|mods?|files?|posts?|catalog|collections?|shop|blog|home)$/i.test(
+          extracted.pageTitle.trim()
+        )
+          ? extracted.pageTitle.split(/[-|–:]/)[0]?.trim()
+          : '') ||
         'Creator';
 
-      const combinedItems = mergeWithExisting
-        ? [...compareAccumItems, ...extracted.items]
-        : extracted.items;
+      const prevItems = mergeWithExisting ? compareAccumItemsRef.current : [];
+      const dedupMap = new Map<string, BrowserCatalogItem>();
+      for (const item of [...prevItems, ...extracted.items]) {
+        const key = item.url.split('#')[0].split('?')[0].toLowerCase();
+        if (!dedupMap.has(key)) {
+          dedupMap.set(key, item);
+        }
+      }
+      const combinedItems = [...dedupMap.values()];
+      const addedCount = combinedItems.length - prevItems.length;
+      const nextPagesScanned = mergeWithExisting ? comparePagesScannedRef.current + 1 : 1;
+      const originUrl =
+        mergeWithExisting && compareOriginUrlRef.current
+          ? compareOriginUrlRef.current
+          : extracted.pageUrl;
+      const nextPatreonCols =
+        extracted.patreonCollections && extracted.patreonCollections.length > 0
+          ? extracted.patreonCollections
+          : mergeWithExisting
+            ? comparePatreonColsRef.current
+            : [];
+
+      compareAccumItemsRef.current = combinedItems;
+      comparePagesScannedRef.current = nextPagesScanned;
+      compareAuthorRef.current = authorGuess;
+      compareOriginUrlRef.current = originUrl;
+      comparePatreonColsRef.current = nextPatreonCols;
 
       setCompareAccumItems(combinedItems);
-      setComparePagesScanned((prev) => (mergeWithExisting ? prev + 1 : 1));
+      setComparePagesScanned(nextPagesScanned);
       setCompareNextPageUrl(extracted.nextPageUrl ?? null);
+      setCompareHasNextButton(Boolean(extracted.hasNextPageButton));
       setComparePatreonPostsUrl(extracted.patreonPostsUrl ?? null);
-      if (extracted.patreonCollections && extracted.patreonCollections.length > 0) {
-        setComparePatreonCollections(extracted.patreonCollections);
-      } else if (!mergeWithExisting) {
-        setComparePatreonCollections([]);
-      }
+      setComparePatreonCollections(nextPatreonCols);
 
       const compared = await window.api.compareCreatorCatalog({
         authorName: authorGuess,
-        pageUrl: extracted.pageUrl,
+        pageUrl: originUrl,
         items: combinedItems,
       });
       setCompareResult(compared);
@@ -479,20 +640,181 @@ export const BrowserPane = forwardRef<BrowserPaneHandle, BrowserPaneProps>(
               : 'installed_tracked'
         );
       }
+
+      // Persist immediately in SQLite so multi-page scans are NEVER lost!
+      if (combinedItems.length > 0 || nextPatreonCols.length > 0) {
+        await window.api
+          .saveCreatorCatalogCache({
+            authorName: authorGuess,
+            originUrl,
+            items: combinedItems,
+            pagesScanned: nextPagesScanned,
+            nextPageUrl: extracted.nextPageUrl ?? null,
+            patreonPostsUrl: extracted.patreonPostsUrl ?? null,
+            patreonCollections: nextPatreonCols,
+          })
+          .catch(() => {});
+        onCompareCacheChanged?.();
+      }
+
+      // Polite "Scan All Pages" continuation (~1.7s respectful delay between pages, max 50 pages)
+      const nextUrl = extracted.nextPageUrl ?? null;
+      const hasNextBtn = Boolean(extracted.hasNextPageButton);
+      if (
+        continueAutoScan &&
+        autoScanAllRef.current &&
+        nextUrl &&
+        nextUrl !== extracted.pageUrl &&
+        nextPagesScanned < 50
+      ) {
+        setAutoMergingStatus(`Page ${nextPagesScanned} saved — opening page ${nextPagesScanned + 1}...`);
+        const curPageUrl = extracted.pageUrl;
+        spaNextTimerRef.current = setTimeout(() => {
+          spaNextTimerRef.current = null;
+          if (!autoScanAllRef.current) return;
+          triggerNavigateAndAutoMerge(nextUrl, true, curPageUrl);
+        }, 1700);
+      } else if (
+        continueAutoScan &&
+        autoScanAllRef.current &&
+        !nextUrl &&
+        hasNextBtn &&
+        nextPagesScanned < 50 &&
+        (!mergeWithExisting || addedCount > 0)
+      ) {
+        setAutoMergingStatus(`Page ${nextPagesScanned} saved — opening page ${nextPagesScanned + 1}...`);
+        spaNextTimerRef.current = setTimeout(() => {
+          spaNextTimerRef.current = null;
+          if (!autoScanAllRef.current) return;
+          void triggerClickNextButtonAndMerge(true);
+        }, 1700);
+      } else {
+        pendingAutoMergeRef.current = null;
+        autoScanAllRef.current = false;
+        setAutoScanningAll(false);
+        setAutoMergingStatus(null);
+      }
     } finally {
       setComparingCatalog(false);
     }
   };
 
-  // Auto-merge the next page once navigation finishes after clicking "Next Page & Merge →"
-  useEffect(() => {
-    if (!pendingAutoMergeRef.current || isLoading || !ready) return;
-    pendingAutoMergeRef.current = false;
-    const timer = setTimeout(() => {
-      void runCompareCatalogPage(true);
-    }, 650);
-    return () => clearTimeout(timer);
-  }, [isLoading, ready]);
+  const triggerClickNextButtonAndMerge = async (continueAll: boolean) => {
+    const wv = webviewRef.current;
+    if (!wv || !ready) return;
+    setAutoMergingStatus(
+      continueAll
+        ? `Auto-scanning page ${comparePagesScannedRef.current + 1}...`
+        : 'Opening next page to merge...'
+    );
+    try {
+      const wcId = wv.getWebContentsId();
+      const clicked = await window.api.browserClickNextPage(wcId);
+      if (!clicked) {
+        setCompareHasNextButton(false);
+        autoScanAllRef.current = false;
+        setAutoScanningAll(false);
+        setAutoMergingStatus(null);
+        return;
+      }
+      const startedAt = Date.now();
+      const waitAndExtract = () => {
+        // Cap loading wait at 3.5s so background ad iframes never stall SPA extraction
+        if (isLoadingRef.current && Date.now() - startedAt < 3500) {
+          spaNextTimerRef.current = setTimeout(waitAndExtract, 450);
+          return;
+        }
+        spaNextTimerRef.current = null;
+        setAutoMergingStatus(null);
+        void runCompareCatalogPageRef.current(true, continueAll);
+      };
+      if (spaNextTimerRef.current) clearTimeout(spaNextTimerRef.current);
+      // Let SPA pagination (e.g. CurseForge / Vue / React) fetch & swap the visible item grid
+      spaNextTimerRef.current = setTimeout(waitAndExtract, 1600);
+    } catch {
+      autoScanAllRef.current = false;
+      setAutoScanningAll(false);
+      setAutoMergingStatus(null);
+    }
+  };
+
+  const triggerNavigateAndAutoMerge = (
+    targetUrl: string,
+    continueAll: boolean,
+    explicitPrevUrl?: string
+  ) => {
+    let previousUrl = explicitPrevUrl || addressInput;
+    try {
+      const live = webviewRef.current?.getURL();
+      if (live) previousUrl = live;
+    } catch {
+      // ignore
+    }
+    if (spaNextTimerRef.current) {
+      clearTimeout(spaNextTimerRef.current);
+      spaNextTimerRef.current = null;
+    }
+    if (autoMergeTimeoutRef.current) {
+      clearTimeout(autoMergeTimeoutRef.current);
+      autoMergeTimeoutRef.current = null;
+    }
+    pendingAutoMergeRef.current = {
+      previousUrl: previousUrl.split('#')[0],
+      targetUrl: targetUrl.split('#')[0],
+      startedAt: Date.now(),
+      continueAll,
+    };
+    setAutoMergingStatus(
+      continueAll
+        ? `Auto-scanning page ${comparePagesScannedRef.current + 1}...`
+        : 'Loading next page to merge...'
+    );
+    // Safety guard (20s): never leave the Compare bar stuck if a page fails or times out
+    autoMergeTimeoutRef.current = setTimeout(() => {
+      autoMergeTimeoutRef.current = null;
+      if (!pendingAutoMergeRef.current) return;
+      pendingAutoMergeRef.current = null;
+      autoScanAllRef.current = false;
+      setAutoScanningAll(false);
+      setAutoMergingStatus(null);
+    }, 20_000);
+    navigateTo(targetUrl);
+  };
+
+  // Race-free, ad-resilient Auto-Merge: fires on webview `dom-ready` / `did-navigate-in-page`
+  // / `did-stop-loading` once the URL actually changes, using a ref-managed timer so rotating
+  // third-party ad iframes firing `did-start-loading` can NEVER cancel or stall the merge.
+  const tryCompletePendingAutoMerge = (explicitUrl?: string) => {
+    const pending = pendingAutoMergeRef.current;
+    if (!pending) return;
+    let currentUrl = (explicitUrl || '').split('#')[0];
+    if (!currentUrl) {
+      try {
+        currentUrl = (webviewRef.current?.getURL() || '').split('#')[0];
+      } catch {
+        return;
+      }
+    }
+    if (!currentUrl || currentUrl === pending.previousUrl) {
+      return;
+    }
+    const shouldContinueAll = pending.continueAll;
+    pendingAutoMergeRef.current = null;
+    if (autoMergeTimeoutRef.current) {
+      clearTimeout(autoMergeTimeoutRef.current);
+      autoMergeTimeoutRef.current = null;
+    }
+    if (spaNextTimerRef.current) {
+      clearTimeout(spaNextTimerRef.current);
+    }
+    spaNextTimerRef.current = setTimeout(() => {
+      spaNextTimerRef.current = null;
+      setAutoMergingStatus(null);
+      void runCompareCatalogPageRef.current(true, shouldContinueAll);
+    }, 850);
+  };
+  runCompareCatalogPageRef.current = runCompareCatalogPage;
+  tryCompletePendingAutoMergeRef.current = tryCompletePendingAutoMerge;
 
   const handleToggleIgnoreCompareEntry = async (
     entry: CreatorCompareEntry,
@@ -520,14 +842,21 @@ export const BrowserPane = forwardRef<BrowserPaneHandle, BrowserPaneProps>(
   };
 
   const shieldEnabled = adBlockerStatus?.enabled ?? true;
+  const shieldMode = adBlockerStatus?.mode ?? (shieldEnabled ? 'popups_only' : 'off');
   const blockedCount = adBlockerStatus?.blockedRequests ?? 0;
-  const shieldTooltip = shieldEnabled
-    ? `Ad & Popup Shield ON (${
-        adBlockerStatus?.engineReady
-          ? 'EasyList + Adult Popunder Guard'
-          : 'Built-in Adult Popunder Guard active'
-      } • ${blockedCount} blocked, ${adBlockerStatus?.blockedPopups ?? 0} popups stopped). Click to disable.`
-    : 'Ad & Popup Shield is OFF. Click to re-enable popup and ad blocking.';
+  const creatorAllowCount = adBlockerStatus?.creatorAllowlistCount ?? 0;
+  const shieldLabel =
+    shieldMode === 'full'
+      ? 'Full Shield'
+      : shieldMode === 'popups_only'
+        ? 'Popup Shield'
+        : 'Shield Off';
+  const shieldTooltip =
+    shieldMode === 'full'
+      ? `Full Ad & Tracker Shield ON (${blockedCount} blocked, ${adBlockerStatus?.blockedPopups ?? 0} popups stopped; ${creatorAllowCount} creator sites allowlisted for standard ads). Click to pause or change mode in Settings.`
+      : shieldMode === 'popups_only'
+        ? `Popup & Redirect Shield ON — blocks popunders & hijacks while supporting creator display ads (${blockedCount} blocked, ${adBlockerStatus?.blockedPopups ?? 0} popups stopped). Change mode in Settings.`
+        : 'Ad & Popup Shield is OFF. Click to re-enable popup and redirect protection.';
 
   const recentDownloads = downloads.slice(0, 3);
 
@@ -622,7 +951,7 @@ export const BrowserPane = forwardRef<BrowserPaneHandle, BrowserPaneProps>(
             ) : (
               <ShieldOff className="w-3.5 h-3.5 text-slate-400 shrink-0" />
             )}
-            <span>{shieldEnabled ? 'Shield' : 'Shield Off'}</span>
+            <span>{shieldLabel}</span>
             {shieldEnabled && blockedCount > 0 && (
               <span className="px-1.5 py-0.2 rounded-full bg-emerald-500/25 text-emerald-100 text-[10px] font-semibold tabular-nums">
                 {blockedCount}
@@ -1007,13 +1336,13 @@ export const BrowserPane = forwardRef<BrowserPaneHandle, BrowserPaneProps>(
                 </div>
                 <div className="text-[10px] text-slate-400">
                   {compareResult.totalFound} item{compareResult.totalFound === 1 ? '' : 's'}
-                  {comparePagesScanned > 1 ? ` across ${comparePagesScanned} pages` : ' detected'}
+                  {comparePagesScanned > 1 ? ` across ${comparePagesScanned} pages (saved)` : ' (saved)'}
                 </div>
               </div>
               <div className="flex items-center gap-1 shrink-0">
                 <button
                   type="button"
-                  disabled={comparingCatalog}
+                  disabled={comparingCatalog || autoScanningAll}
                   onClick={() => void runCompareCatalogPage(true)}
                   title="Merge items from the currently visible page into this Compare list (great for Page 2, Load More, or another Patreon collection)"
                   className="inline-flex items-center gap-1 px-2 py-1 rounded bg-violet-500/20 hover:bg-violet-500/30 border border-violet-500/35 text-[10px] text-violet-200 font-medium cursor-pointer"
@@ -1023,22 +1352,37 @@ export const BrowserPane = forwardRef<BrowserPaneHandle, BrowserPaneProps>(
                 </button>
                 <button
                   type="button"
-                  disabled={comparingCatalog}
-                  onClick={() => void runCompareCatalogPage(false)}
-                  title="Re-compare only the currently visible page from scratch"
+                  disabled={comparingCatalog || autoScanningAll}
+                  onClick={() => {
+                    if (comparePagesScanned > 1) {
+                      setConfirmResetPages(true);
+                    } else {
+                      void runCompareCatalogPage(false);
+                    }
+                  }}
+                  title="Start a fresh comparison from only the currently visible page"
                   className="p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-slate-200 cursor-pointer"
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${comparingCatalog ? 'animate-spin' : ''}`} />
                 </button>
                 <button
                   type="button"
+                  title="Close drawer (your saved multi-page scan stays safely stored in SQLite)"
                   onClick={() => {
+                    autoScanAllRef.current = false;
+                    setAutoScanningAll(false);
+                    pendingAutoMergeRef.current = null;
+                    if (spaNextTimerRef.current) {
+                      clearTimeout(spaNextTimerRef.current);
+                      spaNextTimerRef.current = null;
+                    }
+                    if (autoMergeTimeoutRef.current) {
+                      clearTimeout(autoMergeTimeoutRef.current);
+                      autoMergeTimeoutRef.current = null;
+                    }
+                    setAutoMergingStatus(null);
+                    setCompareHasNextButton(false);
                     setCompareResult(null);
-                    setCompareAccumItems([]);
-                    setComparePagesScanned(0);
-                    setCompareNextPageUrl(null);
-                    setComparePatreonPostsUrl(null);
-                    setComparePatreonCollections([]);
                   }}
                   className="p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-slate-200 cursor-pointer"
                 >
@@ -1047,21 +1391,102 @@ export const BrowserPane = forwardRef<BrowserPaneHandle, BrowserPaneProps>(
               </div>
             </div>
 
-            {/* Multi-page Next Page & Merge bar */}
-            {compareNextPageUrl && (
-              <div className="px-3 py-1.5 border-b border-slate-800 bg-violet-500/10 flex items-center justify-between gap-2 text-[11px]">
-                <span className="text-violet-200">More pages available on this catalog</span>
-                <button
-                  type="button"
-                  disabled={comparingCatalog}
-                  onClick={() => {
-                    pendingAutoMergeRef.current = true;
-                    navigateTo(compareNextPageUrl);
-                  }}
-                  className="px-2 py-0.5 rounded bg-violet-500 hover:bg-violet-400 text-slate-950 font-semibold text-[10px] cursor-pointer shrink-0"
-                >
-                  Next Page &amp; Merge →
-                </button>
+            {/* Safe Reset Confirmation Guard for multi-page scans */}
+            {confirmResetPages && (
+              <div className="px-3 py-2 border-b border-amber-500/30 bg-amber-500/10 flex items-center justify-between gap-2 text-[11px]">
+                <span className="text-amber-200">
+                  Reset saved <strong>{comparePagesScanned}-page</strong> scan?
+                </span>
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setConfirmResetPages(false);
+                      void runCompareCatalogPage(false);
+                    }}
+                    className="px-2 py-0.5 rounded bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-[10px] cursor-pointer"
+                  >
+                    Fresh Scan
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmResetPages(false)}
+                    className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 text-[10px] cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Multi-page Next Page & Merge + Polite Scan All Pages bar */}
+            {(compareNextPageUrl || compareHasNextButton || autoMergingStatus || autoScanningAll) && (
+              <div className="px-3 py-1.5 border-b border-slate-800 bg-violet-500/10 flex items-center justify-between gap-2 text-[11px] flex-wrap">
+                <span className="text-violet-200 truncate">
+                  {autoMergingStatus || 'More pages available on this catalog'}
+                </span>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {autoScanningAll ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        autoScanAllRef.current = false;
+                        pendingAutoMergeRef.current = null;
+                        if (spaNextTimerRef.current) {
+                          clearTimeout(spaNextTimerRef.current);
+                          spaNextTimerRef.current = null;
+                        }
+                        if (autoMergeTimeoutRef.current) {
+                          clearTimeout(autoMergeTimeoutRef.current);
+                          autoMergeTimeoutRef.current = null;
+                        }
+                        setAutoScanningAll(false);
+                        setAutoMergingStatus(null);
+                      }}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-rose-500/25 hover:bg-rose-500/40 border border-rose-500/40 text-rose-100 font-semibold text-[10px] cursor-pointer"
+                    >
+                      <Square className="w-2.5 h-2.5 fill-current" />
+                      Stop (Page {comparePagesScanned})
+                    </button>
+                  ) : (
+                    (compareNextPageUrl || compareHasNextButton) && (
+                      <>
+                        <button
+                          type="button"
+                          disabled={comparingCatalog || Boolean(autoMergingStatus)}
+                          onClick={() => {
+                            if (compareNextPageUrl) {
+                              triggerNavigateAndAutoMerge(compareNextPageUrl, false);
+                            } else {
+                              void triggerClickNextButtonAndMerge(false);
+                            }
+                          }}
+                          className="px-2 py-0.5 rounded bg-violet-500 hover:bg-violet-400 disabled:opacity-50 text-slate-950 font-semibold text-[10px] cursor-pointer"
+                        >
+                          Next Page &amp; Merge →
+                        </button>
+                        <button
+                          type="button"
+                          disabled={comparingCatalog || Boolean(autoMergingStatus)}
+                          onClick={() => {
+                            autoScanAllRef.current = true;
+                            setAutoScanningAll(true);
+                            if (compareNextPageUrl) {
+                              triggerNavigateAndAutoMerge(compareNextPageUrl, true);
+                            } else {
+                              void triggerClickNextButtonAndMerge(true);
+                            }
+                          }}
+                          title="Politely step through remaining pages (~1.7s delay per page), saving each page automatically"
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-50 border border-violet-500/35 text-violet-200 font-medium text-[10px] cursor-pointer"
+                        >
+                          <FastForward className="w-2.5 h-2.5" />
+                          Scan All
+                        </button>
+                      </>
+                    )
+                  )}
+                </div>
               </div>
             )}
 
@@ -1074,7 +1499,7 @@ export const BrowserPane = forwardRef<BrowserPaneHandle, BrowserPaneProps>(
                     <button
                       type="button"
                       onClick={() => {
-                        pendingAutoMergeRef.current = false;
+                        pendingAutoMergeRef.current = null;
                         navigateTo(comparePatreonPostsUrl);
                       }}
                       className="px-2 py-0.5 rounded bg-orange-500/25 hover:bg-orange-500/40 border border-orange-400/40 text-orange-100 font-semibold text-[10px] cursor-pointer"
@@ -1099,10 +1524,7 @@ export const BrowserPane = forwardRef<BrowserPaneHandle, BrowserPaneProps>(
                         </span>
                         <button
                           type="button"
-                          onClick={() => {
-                            pendingAutoMergeRef.current = true;
-                            navigateTo(col.url);
-                          }}
+                          onClick={() => triggerNavigateAndAutoMerge(col.url, false)}
                           className="px-1.5 py-0.5 rounded bg-violet-500/25 hover:bg-violet-500/40 text-violet-200 text-[10px] font-medium cursor-pointer shrink-0"
                         >
                           Open &amp; Merge

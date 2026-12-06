@@ -144,6 +144,38 @@ export interface InArchiveConflictGroup {
   sharedResourceCount: number;
 }
 
+export type CompanionFileKind = 'mccc_config' | 'mod_config' | 'tray_file';
+
+export interface StagedCompanionFile {
+  id: string;
+  fileName: string;
+  archiveRelPath: string;
+  stagedAbsPath: string;
+  sizeBytes: number;
+  kind: CompanionFileKind;
+  /** Suggested relative destination label (e.g. "Mods/Deaderpool/mc_dresser.cfg" or "Tray/...") */
+  suggestedTargetLabel: string;
+  /** Destination directory target kind */
+  targetScope: 'mods' | 'tray';
+  /** Relative path within Mods/ (for mods) or Tray/ (for tray) */
+  suggestedTargetRelPath: string;
+  targetExistsOnDisk: boolean;
+  existingTargetAbsPath?: string | null;
+  canSafeJsonMerge?: boolean;
+  note?: string;
+}
+
+export type CompanionFileAction = 'skip' | 'install' | 'merge_json' | 'backup_and_replace';
+
+export interface ArchiveCompatibilityWarning {
+  ruleId: string;
+  severity: 'high' | 'warning';
+  title: string;
+  explanation: string;
+  matchedArchiveFiles: string[];
+  activeTriggerLabel: string;
+}
+
 export interface UpdatePreview {
   previewId: string;
   trackedModId: number | null;
@@ -158,6 +190,8 @@ export interface UpdatePreview {
   flattenedFrom: string | null;
   items: UpdateDiffItem[];
   readmeFiles?: ArchiveReadmeFile[];
+  companionFiles?: StagedCompanionFile[];
+  compatibilityWarnings?: ArchiveCompatibilityWarning[];
   inArchiveConflicts?: InArchiveConflictGroup[];
   warnings: string[];
   summary: UpdateDiffSummary;
@@ -182,6 +216,8 @@ export interface ApplyUpdateInput {
   extraRemoveRelPaths?: string[];
   /** Flatten depth-exceeding .ts4script files (and paired .package files in the same subfolder) up to targetRelDir */
   flattenDeepScripts?: boolean;
+  /** Optional opt-in actions for bundled companion files (.cfg / Tray) */
+  companionActions?: Record<string, CompanionFileAction>;
 }
 
 export interface UpdateHistoryRecord {
@@ -323,15 +359,36 @@ export interface DownloadCacheReport {
   totalBytes: number;
 }
 
+export interface CompatibilityAdvisory {
+  id: string;
+  ruleId: string;
+  severity: 'high' | 'warning';
+  title: string;
+  explanation: string;
+  triggerLabel?: string | null;
+  guidanceNote?: string | null;
+  source: 'builtin' | 'community';
+  files: Array<{
+    fileId: number;
+    relPath: string;
+    fileName: string;
+    isDisabled: boolean;
+    reason: string;
+  }>;
+}
+
 export interface HealthReport {
   depthIssues: DepthIssue[];
   duplicateGroups: DuplicateGroup[];
   conflictGroups: ConflictGroup[];
+  compatibilityAdvisories?: CompatibilityAdvisory[];
   emptyFolders: string[];
   maxScriptDepth: number;
   maxPackageDepth: number;
   scannedAt: string;
 }
+
+export type AdShieldMode = 'popups_only' | 'full' | 'off';
 
 export interface DiscoveredPackRecord {
   code: string;
@@ -350,6 +407,12 @@ export interface AppSettings {
   autoFlattenArchives: boolean;
   sandboxMode: boolean;
   adBlockerEnabled: boolean;
+  /** Creator-friendly Ad & Popup Shield mode (default: 'popups_only') */
+  adShieldMode?: AdShieldMode;
+  /** User-specified domains where standard ads are always allowed */
+  adShieldUserAllowlist?: string[];
+  /** Quietly sync public Community DB metadata from GitHub (ETag cached) */
+  communityDbAutoSync?: boolean;
   appUpdateRepoUrl: string;
   appUpdateToken: string;
   appUpdateAutoCheck: boolean;
@@ -558,10 +621,13 @@ export interface BlockedPopupInfo {
 
 export interface AdBlockerStatus {
   enabled: boolean;
+  mode: AdShieldMode;
   engineReady: boolean;
   rulesSource: 'builtin' | 'easylist_cached' | 'easylist_live';
   blockedRequests: number;
   blockedPopups: number;
+  creatorAllowlistCount: number;
+  userAllowlist: string[];
   lastBlockedPopup: BlockedPopupInfo | null;
 }
 
@@ -724,6 +790,7 @@ export interface ElectronAPI {
   browserGetHistoryIndex: (webContentsId: number) => Promise<number>;
   browserGoBack: (webContentsId: number, minIndex?: number) => Promise<boolean>;
   browserGoForward: (webContentsId: number) => Promise<boolean>;
+  browserClickNextPage: (webContentsId: number) => Promise<boolean>;
   setActiveBrowserMod: (trackedModId: number | null) => Promise<void>;
   inspectBrowserPage: (webContentsId: number) => Promise<BrowserPageMetadata>;
   clearBrowserSession: () => Promise<void>;
@@ -732,6 +799,8 @@ export interface ElectronAPI {
   onBrowserNavCommand: (callback: (direction: 'back' | 'forward') => void) => () => void;
   getAdBlockerStatus: () => Promise<AdBlockerStatus>;
   setAdBlockerEnabled: (enabled: boolean) => Promise<AdBlockerStatus>;
+  setAdShieldMode: (mode: AdShieldMode) => Promise<AdBlockerStatus>;
+  setAdShieldUserAllowlist: (hosts: string[]) => Promise<AdBlockerStatus>;
   allowPopupHostOnce: (url: string) => Promise<void>;
   dismissBlockedPopup: () => Promise<void>;
   onAdBlockerStatus: (callback: (status: AdBlockerStatus) => void) => () => void;
@@ -756,6 +825,9 @@ export interface ElectronAPI {
   dismissConflict: (resourceKey: string, note?: string) => Promise<DismissedConflictRecord>;
   restoreDismissedConflict: (resourceKey: string) => Promise<void>;
   clearDismissedConflicts: () => Promise<number>;
+  listDismissedAdvisories: () => Promise<string[]>;
+  dismissAdvisory: (advisoryId: string) => Promise<string[]>;
+  restoreDismissedAdvisory: (advisoryId: string) => Promise<string[]>;
 
   // Phase 6: Mod Profiles, 50/50 Troubleshooter, and In-App File Mover
   moveFilesToFolder: (
@@ -854,6 +926,34 @@ export interface ElectronAPI {
   // v0.8.1: Persisted per-vault diagnostic reports
   getCachedReports: () => Promise<CachedReportsBundle>;
 
+  // v0.8.2: Persisted per-creator Compare Page catalog cache
+  listCreatorCatalogCaches: () => Promise<CreatorCatalogCacheRecord[]>;
+  getCreatorCatalogCache: (authorKeyOrName: string) => Promise<CreatorCatalogCacheRecord | null>;
+  saveCreatorCatalogCache: (input: {
+    authorName: string;
+    originUrl: string;
+    items: BrowserCatalogItem[];
+    pagesScanned: number;
+    nextPageUrl?: string | null;
+    patreonPostsUrl?: string | null;
+    patreonCollections?: PatreonCollectionLink[];
+  }) => Promise<CreatorCatalogCacheRecord>;
+  deleteCreatorCatalogCache: (authorKeyOrName: string) => Promise<void>;
+
+  // v0.8.2: Community Database (GitHub-hosted metadata + offline fallback)
+  getCommunityDbStatus: () => Promise<CommunityDbStatus>;
+  syncCommunityDb: (force?: boolean) => Promise<CommunityDbStatus>;
+  matchCommunityModsLocal: () => Promise<CommunityModMatchHint[]>;
+  applyCommunityModMatches: (matches: CommunityModMatchHint[]) => Promise<TrackedModRecord[]>;
+  openCommunitySubmission: (payload?: {
+    kind?: 'mod' | 'alias' | 'compat' | 'ad_opt_out';
+    modName?: string;
+    author?: string;
+    sourceUrl?: string;
+    fileStem?: string;
+  }) => Promise<void>;
+  openGitHubIssues: () => Promise<void>;
+
   // Phase 8: Auto-Organize Loose Files by Author (Preview-First)
   planAutoOrganizeByAuthor: (scopeFolderRelPath?: string) => Promise<AutoOrganizePlan>;
   applyAutoOrganizeByAuthor: (input: AutoOrganizeApplyInput) => Promise<AutoOrganizeResult>;
@@ -931,6 +1031,7 @@ export interface BrowserCatalogExtract {
   site: SourceSite;
   items: BrowserCatalogItem[];
   nextPageUrl?: string | null;
+  hasNextPageButton?: boolean;
   patreonPostsUrl?: string | null;
   patreonCollections?: PatreonCollectionLink[];
 }
@@ -1344,4 +1445,49 @@ export interface WindowBoundsState {
   x?: number;
   y?: number;
   isMaximized: boolean;
+}
+
+// ==================== v0.8.2 Types (Compare Cache & Community DB) ====================
+
+export interface CreatorCatalogCacheRecord {
+  authorKey: string;
+  authorName: string;
+  originUrl: string;
+  originHost: string;
+  items: BrowserCatalogItem[];
+  pagesScanned: number;
+  nextPageUrl: string | null;
+  patreonPostsUrl: string | null;
+  patreonCollections: PatreonCollectionLink[];
+  updatedAt: string;
+}
+
+export interface CommunityDbStatus {
+  repoUrl: string;
+  lastSyncedAt: string | null;
+  source: 'bundled' | 'github_cached';
+  modsCount: number;
+  categoriesCount: number;
+  aliasesCount: number;
+  compatRulesCount: number;
+  allowlistCount: number;
+  lastError: string | null;
+}
+
+export interface CommunityModMatchHint {
+  entryId: string;
+  name: string;
+  author: string;
+  sourceSite: SourceSite;
+  sourceUrl: string;
+  notes?: string;
+  dependencies?: ModRequirement[];
+  installRelDir: string;
+  ownershipMode: OwnershipMode;
+  matchedFiles: Array<{
+    fileId: number;
+    relPath: string;
+    fileName: string;
+    isDisabled: boolean;
+  }>;
 }

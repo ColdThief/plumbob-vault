@@ -1,0 +1,106 @@
+{
+  "schemaVersion": 1,
+  "updatedAt": "2026-12-05",
+  "description": "Public metadata index of popular Sims 4 mods (links & filename stems only — never distributes creator files) to help players auto-match mods hosted outside CurseForge.",
+  "mods": [
+    {
+      "id": "mccc",
+      "name": "MC Command Center",
+      "author": "Deaderpool",
+      "sourceSite": "generic",
+      "sourceUrl": "https://deaderpool-mccc.com/downloads.html",
+      "filePatterns": ["^mc_cmd_center\\.(?:ts4script|package)$", "^mc_(?:career|cas|cheats|cleaner|clubs|control|dresser|gedcom|occult|population|pregnancy|tuner|woohoo)\\.(?:ts4script|package)$"],
+      "notes": "Core Sims 4 story progression & management mod."
+    },
+    {
+      "id": "xml_injector",
+      "name": "XML Injector",
+      "author": "Scumbumbo",
+      "sourceSite": "generic",
+      "sourceUrl": "https://scumbumbomods.com/xml-injector",
+      "filePatterns": ["^xmlinjector_script.*\\.ts4script$", "^xmlinjector_test.*\\.package$"],
+      "notes": "Shared script library required by many gameplay mods."
+    },
+    {
+      "id": "lot51_core",
+      "name": "Lot 51 Core Library",
+      "author": "Lot 51",
+      "sourceSite": "generic",
+      "sourceUrl": "https://lot51.cc/core",
+      "filePatterns": ["^lot51_core\\.(?:ts4script|package)$"],
+      "notes": "Shared script library required by Lot 51 and partner mods."
+    },
+    {
+      "id": "ui_cheats_extension",
+      "name": "UI Cheats Extension",
+      "author": "Weerbesu",
+      "sourceSite": "patreon",
+      "sourceUrl": "https://www.patreon.com/posts/ui-cheats-v1-16-26240068",
+      "filePatterns": ["^ui_cheats_extension.*\\.(?:ts4script|package)$"],
+      "notes": "Click-to-cheat UI extension (always check after Sims 4 patches)."
+    },
+    {
+      "id": "more_columns_in_cas",
+      "name": "More Columns in CAS",
+      "author": "Weerbesu",
+      "sourceSite": "patreon",
+      "sourceUrl": "https://www.patreon.com/posts/more-columns-in-27751117",
+      "filePatterns": ["^more_columns_in_cas.*\\.package$"],
+      "notes": "Expands Create-a-Sim catalog columns."
+    },
+    {
+      "id": "better_exceptions",
+      "name": "Better Exceptions",
+      "author": "TwistedMexi",
+      "sourceSite": "generic",
+      "sourceUrl": "https://www.patreon.com/TwistedMexi",
+      "filePatterns": ["^tmex-betterexceptions.*\\.(?:ts4script|package)$"],
+      "notes": "Detailed Sims 4 exception reporter."
+    },
+    {
+      "id": "better_buildbuy",
+      "name": "Better BuildBuy",
+      "author": "TwistedMexi",
+      "sourceSite": "generic",
+      "sourceUrl": "https://twistedmexi.com/Mods/",
+      "filePatterns": ["^tmex-betterbuildbuy.*\\.(?:ts4script|package)$"],
+      "notes": "Organized debug & expanded Build/Buy catalog."
+    },
+    {
+      "id": "tool_mod",
+      "name": "T.O.O.L. Mod",
+      "author": "TwistedMexi",
+      "sourceSite": "generic",
+      "sourceUrl": "https://twistedmexi.com/Mods/",
+      "filePatterns": ["^tmex-tool.*\\.(?:ts4script|package)$"],
+      "notes": "Takes Objects Off Lot placement tool."
+    },
+    {
+      "id": "wickedwhims",
+      "name": "WickedWhims",
+      "author": "TURBODRIVER",
+      "sourceSite": "generic",
+      "sourceUrl": "https://wickedwhimsmod.com/download",
+      "filePatterns": ["^turbodriver_wickedwhims_(?:scripts\\.ts4script|tuning\\.package)$"],
+      "notes": "Always keep paired tuning package and script at depth 1."
+    },
+    {
+      "id": "wonderfulwhims",
+      "name": "WonderfulWhims",
+      "author": "TURBODRIVER",
+      "sourceSite": "generic",
+      "sourceUrl": "https://wonderfulwhims.com/download",
+      "filePatterns": ["^turbodriver_wonderfulwhims_(?:scripts\\.ts4script|tuning\\.package)$"],
+      "notes": "Mutually exclusive with WickedWhims."
+    },
+    {
+      "id": "basemental_drugs",
+      "name": "Basemental Drugs",
+      "author": "Basemental",
+      "sourceSite": "generic",
+      "sourceUrl": "https://basementalcc.com/adult_mods/basemental-drugs/",
+      "filePatterns": ["^basemental\\s*drugs.*\\.(?:ts4script|package)$"],
+      "notes": "Keep Basemental scripts at max subfolder depth 1."
+    }
+  ]
+}

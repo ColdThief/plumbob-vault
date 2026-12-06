@@ -5,6 +5,7 @@ import type {
   AppSettings,
   AppUpdateCheckResult,
   BrowserPageMetadata,
+  CreatorCatalogCacheRecord,
   CreatorCollectionRecord,
   CreatorCompareEntry,
   DependencyCheckReport,
@@ -80,8 +81,10 @@ export default function App() {
   const [cacheReport, setCacheReport] = useState<GameCacheReport | null>(null);
   const [downloadCacheReport, setDownloadCacheReport] = useState<DownloadCacheReport | null>(null);
   const [dismissedConflicts, setDismissedConflicts] = useState<DismissedConflictRecord[]>([]);
+  const [dismissedAdvisories, setDismissedAdvisories] = useState<string[]>([]);
   const [profiles, setProfiles] = useState<ModProfileRecord[]>([]);
   const [creatorCollections, setCreatorCollections] = useState<CreatorCollectionRecord[]>([]);
+  const [creatorCatalogCaches, setCreatorCatalogCaches] = useState<CreatorCatalogCacheRecord[]>([]);
   const [gamePatchStatus, setGamePatchStatus] = useState<GamePatchStatus | null>(null);
   const [patchBannerDismissed, setPatchBannerDismissed] = useState(false);
   const [healthSubTab, setHealthSubTab] = useState<HealthSubTab>('overview');
@@ -202,7 +205,9 @@ export default function App() {
         profList,
         activeSession,
         dismissed,
+        dismissedAdv,
         collections,
+        catalogCaches,
         patchStat,
         cachedReports,
       ] = await Promise.all([
@@ -211,7 +216,9 @@ export default function App() {
         window.api.listProfiles(),
         window.api.getActiveTroubleshootSession(),
         window.api.listDismissedConflicts(),
+        window.api.listDismissedAdvisories().catch(() => [] as string[]),
         window.api.listCreatorCollections(),
+        window.api.listCreatorCatalogCaches().catch(() => [] as CreatorCatalogCacheRecord[]),
         window.api.inspectGamePatchStatus().catch(() => null),
         window.api.getCachedReports().catch(() => null),
       ]);
@@ -220,7 +227,9 @@ export default function App() {
       setProfiles(profList);
       setTroubleshootSession(activeSession);
       setDismissedConflicts(dismissed);
+      setDismissedAdvisories(dismissedAdv);
       setCreatorCollections(collections);
+      setCreatorCatalogCaches(catalogCaches);
       if (patchStat) setGamePatchStatus(patchStat);
       if (cachedReports) {
         if (cachedReports.health) setHealthReport(cachedReports.health);
@@ -954,10 +963,14 @@ export default function App() {
   const handleToggleAdBlocker = async (enabled: boolean) => {
     const status = await window.api.setAdBlockerEnabled(enabled);
     setAdBlockerStatus(status);
-    setSettings((prev) => (prev ? { ...prev, adBlockerEnabled: enabled } : prev));
+    setSettings((prev) =>
+      prev ? { ...prev, adBlockerEnabled: status.enabled, adShieldMode: status.mode } : prev
+    );
     pushToast(
       enabled
-        ? 'Ad & Popup Shield enabled for in-app browser'
+        ? status.mode === 'full'
+          ? 'Full Ad & Tracker Shield enabled for in-app browser'
+          : 'Popup & Redirect Shield enabled (supports creator display ads)'
         : 'Ad & Popup Shield paused — click Shield Off anytime to re-enable',
       'info'
     );
@@ -1434,13 +1447,18 @@ export default function App() {
             trackedMods={scan?.trackedMods ?? []}
             files={scan?.files ?? []}
             collections={creatorCollections}
+            catalogCaches={creatorCatalogCaches}
             hasCurseForgeApiKey={Boolean(settings.curseforgeApiKey.trim())}
             onFilterLibraryByAuthor={(authorKey, authorLabel) => {
               setFilter({ kind: 'author', authorKey, authorLabel });
               navigateToTab('library');
             }}
-            onOpenUrlInBrowser={(url) => {
-              setBrowserNavRequest((prev) => ({ url, nonce: prev.nonce + 1 }));
+            onOpenUrlInBrowser={(url, restoreCompareAuthor) => {
+              setBrowserNavRequest((prev) => ({
+                url,
+                nonce: prev.nonce + 1,
+                restoreCompareAuthor: restoreCompareAuthor ?? null,
+              }));
               navigateToTab('browser', { expectNewBrowserUrl: true });
             }}
             onOpenModInBrowser={(mod) => void handleOpenModInBrowser(mod)}
@@ -1573,6 +1591,26 @@ export default function App() {
             }}
             onTrackNew={() => setTrackModalState({ open: true })}
             onMatchCurseForge={() => setCfMatchOpen(true)}
+            onMatchCommunityDb={async () => {
+              try {
+                const hints = await window.api.matchCommunityModsLocal();
+                if (hints.length === 0) {
+                  pushToast(
+                    'All matching Community DB mods in your folder are already tracked!',
+                    'info'
+                  );
+                  return;
+                }
+                const created = await window.api.applyCommunityModMatches(hints);
+                pushToast(
+                  `Community DB matched & tracked ${created.length} mod${created.length === 1 ? '' : 's'}: ${created.map((m) => m.name).slice(0, 4).join(', ')}${created.length > 4 ? '…' : ''}`,
+                  'success'
+                );
+                await refreshAll();
+              } catch (err) {
+                pushToast(err instanceof Error ? err.message : String(err), 'error');
+              }
+            }}
             onRollback={(historyId) => void handleRollback(historyId)}
             onOpenShareExport={() => {
               setHealthSubTab('fresh_start');
@@ -1661,6 +1699,12 @@ export default function App() {
           onToggleAdBlocker={handleToggleAdBlocker}
           onAllowPopupOnce={(url) => window.api.allowPopupHostOnce(url)}
           onDismissBlockedPopup={() => window.api.dismissBlockedPopup()}
+          onCompareCacheChanged={() => {
+            void window.api
+              .listCreatorCatalogCaches()
+              .then((list) => setCreatorCatalogCaches(list))
+              .catch(() => {});
+          }}
           onLinkUntrackedCompareItem={(entry: CreatorCompareEntry, authorName: string) => {
             const matchedFiles = (scan?.files ?? []).filter((f) =>
               entry.matchedFileIds.includes(f.id)
@@ -1760,6 +1804,17 @@ export default function App() {
             onCleanDownloadCache={() => void handleCleanDownloadCache()}
             initialSubTab={healthSubTab}
             gamePatchStatus={gamePatchStatus}
+            dismissedAdvisories={dismissedAdvisories}
+            onDismissAdvisory={async (id) => {
+              const next = await window.api.dismissAdvisory(id);
+              setDismissedAdvisories(next);
+              pushToast('Dismissed compatibility advisory', 'info');
+            }}
+            onRestoreAdvisory={async (id) => {
+              const next = await window.api.restoreDismissedAdvisory(id);
+              setDismissedAdvisories(next);
+              pushToast('Restored compatibility advisory', 'info');
+            }}
             dependenciesReport={dependenciesReport}
             trayReport={trayReport}
             exceptionScanResult={exceptionScanResult}

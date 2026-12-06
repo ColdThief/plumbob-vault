@@ -10,6 +10,7 @@ import {
   stripOffSuffix,
   toPosixRelPath,
 } from '../shared/normalize';
+import { communityDb } from './community-db';
 import type { AppDatabase } from './db';
 import { classifyModFileCategory } from './dbpf';
 
@@ -167,6 +168,14 @@ export function buildScanResultFromDiscovered(
   allDirs: Set<string>,
   rules: DepthRules
 ): ScanResult {
+  for (const item of discovered) {
+    if (item.fileType === 'package') {
+      const hint = communityDb.getCommunityCategoryHint(item.fileName.replace(/OFF$/i, ''));
+      if (hint) {
+        item.detectedCategory = hint;
+      }
+    }
+  }
   db.upsertScannedFiles(discovered);
 
   const files = db.listModFiles();

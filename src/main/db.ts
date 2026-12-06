@@ -2,9 +2,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import initSqlJs, { type Database, type SqlJsStatic } from 'sql.js';
 import type {
+  AdShieldMode,
   AppSettings,
+  BrowserCatalogItem,
   CachedReportKind,
   CachedReportsBundle,
+  CreatorCatalogCacheRecord,
   CreatorCatalogLink,
   CreatorCollectionRecord,
   DependencyCheckReport,
@@ -18,6 +21,7 @@ import type {
   ModProfileRecord,
   ModRequirement,
   OwnershipMode,
+  PatreonCollectionLink,
   SourceSite,
   TrackedModRecord,
   TrackModInput,
@@ -310,6 +314,28 @@ export class AppDatabase {
         scanned_at TEXT NOT NULL,
         PRIMARY KEY (vault_dir, report_kind)
       );
+
+      CREATE TABLE IF NOT EXISTS creator_catalog_cache (
+        vault_dir TEXT NOT NULL DEFAULT '',
+        author_key TEXT NOT NULL,
+        author_name TEXT NOT NULL,
+        origin_url TEXT NOT NULL DEFAULT '',
+        origin_host TEXT NOT NULL DEFAULT '',
+        items_json TEXT NOT NULL DEFAULT '[]',
+        pages_scanned INTEGER NOT NULL DEFAULT 1,
+        next_page_url TEXT,
+        patreon_posts_url TEXT,
+        patreon_collections_json TEXT NOT NULL DEFAULT '[]',
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (vault_dir, author_key)
+      );
+
+      CREATE TABLE IF NOT EXISTS dismissed_advisories (
+        vault_dir TEXT NOT NULL DEFAULT '',
+        advisory_id TEXT NOT NULL,
+        dismissed_at TEXT NOT NULL,
+        PRIMARY KEY (vault_dir, advisory_id)
+      );
     `);
 
     // Idempotent schema migrations for existing databases
@@ -388,6 +414,24 @@ export class AppDatabase {
     } catch {
       // non-fatal during initial schema creation
     }
+    // Migrate legacy private Gitea default update URL to the public GitHub repository
+    try {
+      const repoRow = this.queryOne<{ value: string }>(
+        "SELECT value FROM settings WHERE key = 'appUpdateRepoUrl'"
+      );
+      if (
+        repoRow?.value &&
+        repoRow.value.trim().toLowerCase().replace(/\/+$/, '') ===
+          'https://git.trevorstocks.ca/faroegames/plumbob-vault'
+      ) {
+        this.db.run("UPDATE settings SET value = ? WHERE key = 'appUpdateRepoUrl'", [
+          'https://github.com/ColdThief/plumbob-vault',
+        ]);
+      }
+    } catch {
+      // non-fatal
+    }
+
     // Upgrade any previously saved generic Patreon / Mod The Sims / SimFileShare / MediaFire / TSR URLs
     this.db.run(
       "UPDATE tracked_mods SET source_site = 'patreon' WHERE source_site = 'generic' AND lower(source_url) LIKE '%patreon.com%'"
@@ -679,6 +723,30 @@ export class AppDatabase {
         // ignore invalid JSON
       }
     }
+    let adShieldUserAllowlist: string[] = [];
+    const rawUserAllow = map.get('adShieldUserAllowlist');
+    if (rawUserAllow) {
+      try {
+        const parsed = JSON.parse(rawUserAllow);
+        if (Array.isArray(parsed)) {
+          adShieldUserAllowlist = parsed
+            .filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+            .map((x) => x.trim().toLowerCase());
+        }
+      } catch {
+        // ignore invalid JSON
+      }
+    }
+    const rawShieldMode = map.get('adShieldMode');
+    const legacyAdBlocker = map.get('adBlockerEnabled');
+    const adShieldMode: AdShieldMode =
+      rawShieldMode === 'popups_only' || rawShieldMode === 'full' || rawShieldMode === 'off'
+        ? rawShieldMode
+        : legacyAdBlocker === 'false'
+          ? 'off'
+          : 'popups_only';
+    const adBlockerEnabled = adShieldMode !== 'off';
+
     return {
       modsDir: map.get('modsDir') || null,
       gameDataDir: map.get('gameDataDir') || null,
@@ -690,9 +758,12 @@ export class AppDatabase {
       curseforgeApiKey: map.get('curseforgeApiKey') || '',
       autoFlattenArchives: map.get('autoFlattenArchives') !== 'false',
       sandboxMode: map.get('sandboxMode') === 'true',
-      adBlockerEnabled: map.get('adBlockerEnabled') !== 'false',
+      adBlockerEnabled,
+      adShieldMode,
+      adShieldUserAllowlist,
+      communityDbAutoSync: map.get('communityDbAutoSync') !== 'false',
       appUpdateRepoUrl:
-        map.get('appUpdateRepoUrl') || 'https://git.trevorstocks.ca/FaroeGames/plumbob-vault',
+        map.get('appUpdateRepoUrl') || 'https://github.com/ColdThief/plumbob-vault',
       appUpdateToken: map.get('appUpdateToken') || '',
       appUpdateAutoCheck: map.get('appUpdateAutoCheck') !== 'false',
       appUpdateSkippedVersion: map.get('appUpdateSkippedVersion') || null,
@@ -739,8 +810,36 @@ export class AppDatabase {
     if (partial.sandboxMode !== undefined) {
       entries.push(['sandboxMode', String(partial.sandboxMode)]);
     }
-    if (partial.adBlockerEnabled !== undefined) {
+    if (partial.adShieldMode !== undefined) {
+      entries.push(['adShieldMode', partial.adShieldMode]);
+      entries.push(['adBlockerEnabled', String(partial.adShieldMode !== 'off')]);
+    } else if (partial.adBlockerEnabled !== undefined) {
       entries.push(['adBlockerEnabled', String(partial.adBlockerEnabled)]);
+      const curMode = this.getSettings().adShieldMode ?? 'popups_only';
+      entries.push([
+        'adShieldMode',
+        partial.adBlockerEnabled ? (curMode === 'off' ? 'popups_only' : curMode) : 'off',
+      ]);
+    }
+    if (partial.adShieldUserAllowlist !== undefined) {
+      const normalized = Array.from(
+        new Set(
+          partial.adShieldUserAllowlist
+            .map((h) =>
+              h
+                .trim()
+                .toLowerCase()
+                .replace(/^https?:\/\//, '')
+                .replace(/\/.*$/, '')
+                .replace(/^www\./, '')
+            )
+            .filter((h) => h.includes('.'))
+        )
+      ).sort();
+      entries.push(['adShieldUserAllowlist', JSON.stringify(normalized)]);
+    }
+    if (partial.communityDbAutoSync !== undefined) {
+      entries.push(['communityDbAutoSync', String(partial.communityDbAutoSync)]);
     }
     if (partial.appUpdateRepoUrl !== undefined) {
       entries.push(['appUpdateRepoUrl', partial.appUpdateRepoUrl.trim()]);
@@ -2394,5 +2493,169 @@ export class AppDatabase {
       ignoredItems,
       updatedAt: String(row.updated_at ?? ''),
     };
+  }
+
+  // -------------------- v0.8.2: Persisted Compare Page Creator Catalog Cache --------------------
+
+  saveCreatorCatalogCache(input: {
+    authorName: string;
+    originUrl: string;
+    items: BrowserCatalogItem[];
+    pagesScanned: number;
+    nextPageUrl?: string | null;
+    patreonPostsUrl?: string | null;
+    patreonCollections?: PatreonCollectionLink[];
+  }): CreatorCatalogCacheRecord {
+    const vault = this.getActiveVaultKey();
+    const authorName = input.authorName.trim() || 'Creator';
+    const authorKey = normalizeAuthorKey(authorName) || 'creator';
+    let originHost = '';
+    try {
+      originHost = new URL(input.originUrl).hostname.toLowerCase().replace(/^www\./, '');
+    } catch {
+      originHost = '';
+    }
+    const dedup = new Map<string, BrowserCatalogItem>();
+    for (const item of input.items) {
+      if (!item?.url || !item?.title) continue;
+      const key = item.url.split('#')[0].split('?')[0].toLowerCase();
+      if (!dedup.has(key)) {
+        dedup.set(key, item);
+      }
+    }
+    const cleanItems = [...dedup.values()];
+    const cleanCollections = (input.patreonCollections ?? []).filter((c) => c?.url && c?.title);
+    const updatedAt = new Date().toISOString();
+
+    this.execute(
+      `
+      INSERT INTO creator_catalog_cache (
+        vault_dir, author_key, author_name, origin_url, origin_host, items_json,
+        pages_scanned, next_page_url, patreon_posts_url, patreon_collections_json, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(vault_dir, author_key) DO UPDATE SET
+        author_name = excluded.author_name,
+        origin_url = excluded.origin_url,
+        origin_host = excluded.origin_host,
+        items_json = excluded.items_json,
+        pages_scanned = excluded.pages_scanned,
+        next_page_url = excluded.next_page_url,
+        patreon_posts_url = excluded.patreon_posts_url,
+        patreon_collections_json = excluded.patreon_collections_json,
+        updated_at = excluded.updated_at
+    `,
+      [
+        vault,
+        authorKey,
+        authorName,
+        input.originUrl.trim(),
+        originHost,
+        JSON.stringify(cleanItems),
+        Math.max(1, Math.round(input.pagesScanned || 1)),
+        input.nextPageUrl ?? null,
+        input.patreonPostsUrl ?? null,
+        JSON.stringify(cleanCollections),
+        updatedAt,
+      ]
+    );
+    this.save();
+    return this.getCreatorCatalogCache(authorKey)!;
+  }
+
+  getCreatorCatalogCache(authorKeyOrName: string): CreatorCatalogCacheRecord | null {
+    const vault = this.getActiveVaultKey();
+    const key = normalizeAuthorKey(authorKeyOrName);
+    if (!key) return null;
+    const row = this.queryOne(
+      'SELECT * FROM creator_catalog_cache WHERE vault_dir = ? AND author_key = ?',
+      [vault, key]
+    );
+    return row ? this.mapCreatorCatalogCache(row) : null;
+  }
+
+  listCreatorCatalogCaches(): CreatorCatalogCacheRecord[] {
+    const vault = this.getActiveVaultKey();
+    const rows = this.queryAll(
+      'SELECT * FROM creator_catalog_cache WHERE vault_dir = ? ORDER BY updated_at DESC',
+      [vault]
+    );
+    return rows.map((r) => this.mapCreatorCatalogCache(r));
+  }
+
+  deleteCreatorCatalogCache(authorKeyOrName: string): void {
+    const vault = this.getActiveVaultKey();
+    const key = normalizeAuthorKey(authorKeyOrName);
+    if (!key) return;
+    this.execute('DELETE FROM creator_catalog_cache WHERE vault_dir = ? AND author_key = ?', [
+      vault,
+      key,
+    ]);
+    this.save();
+  }
+
+  private mapCreatorCatalogCache(row: Record<string, unknown>): CreatorCatalogCacheRecord {
+    let items: BrowserCatalogItem[] = [];
+    try {
+      const parsed = JSON.parse(String(row.items_json ?? '[]'));
+      if (Array.isArray(parsed)) items = parsed as BrowserCatalogItem[];
+    } catch {
+      items = [];
+    }
+    let patreonCollections: PatreonCollectionLink[] = [];
+    try {
+      const parsedCols = JSON.parse(String(row.patreon_collections_json ?? '[]'));
+      if (Array.isArray(parsedCols)) patreonCollections = parsedCols as PatreonCollectionLink[];
+    } catch {
+      patreonCollections = [];
+    }
+    return {
+      authorKey: String(row.author_key),
+      authorName: String(row.author_name),
+      originUrl: String(row.origin_url ?? ''),
+      originHost: String(row.origin_host ?? ''),
+      items,
+      pagesScanned: Number(row.pages_scanned ?? 1),
+      nextPageUrl: row.next_page_url ? String(row.next_page_url) : null,
+      patreonPostsUrl: row.patreon_posts_url ? String(row.patreon_posts_url) : null,
+      patreonCollections,
+      updatedAt: String(row.updated_at ?? ''),
+    };
+  }
+
+  // -------------------- v0.8.2: Dismissed Compatibility Advisories --------------------
+
+  listDismissedAdvisories(): string[] {
+    const vault = this.getActiveVaultKey();
+    const rows = this.queryAll<{ advisory_id: string }>(
+      'SELECT advisory_id FROM dismissed_advisories WHERE vault_dir = ? ORDER BY dismissed_at DESC',
+      [vault]
+    );
+    return rows.map((r) => String(r.advisory_id));
+  }
+
+  dismissAdvisory(advisoryId: string): string[] {
+    const vault = this.getActiveVaultKey();
+    const clean = advisoryId.trim();
+    if (!clean) return this.listDismissedAdvisories();
+    this.execute(
+      `
+      INSERT INTO dismissed_advisories (vault_dir, advisory_id, dismissed_at)
+      VALUES (?, ?, ?)
+      ON CONFLICT(vault_dir, advisory_id) DO UPDATE SET dismissed_at = excluded.dismissed_at
+    `,
+      [vault, clean, new Date().toISOString()]
+    );
+    this.save();
+    return this.listDismissedAdvisories();
+  }
+
+  restoreDismissedAdvisory(advisoryId: string): string[] {
+    const vault = this.getActiveVaultKey();
+    this.execute('DELETE FROM dismissed_advisories WHERE vault_dir = ? AND advisory_id = ?', [
+      vault,
+      advisoryId.trim(),
+    ]);
+    this.save();
+    return this.listDismissedAdvisories();
   }
 }

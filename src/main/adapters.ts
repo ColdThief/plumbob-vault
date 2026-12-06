@@ -815,7 +815,7 @@ export function parseSimFileShareHtml(html: string, url: string): BrowserPageMet
     return (
       !t ||
       /^sim\s*file\s*share\b/.test(t) ||
-      /^filehousing\s+for\s+simmers\b/.test(t) ||
+      /^file\s*h(?:ost|ous)ing\s+for\s+simmers\b/.test(t) ||
       /^download(?:\s+file)?$/.test(t)
     );
   };
@@ -926,7 +926,7 @@ export function parseSimFileShareHtml(html: string, url: string): BrowserPageMet
     ? stripHtml(h1Match[1])
         .replace(/^\s*Sim\s*File\s*Share\s*[-–:|]\s*/i, '')
         .replace(/\s*[-–:|]\s*Sim\s*File\s*Share\s*$/i, '')
-        .replace(/\s*[-–:|]\s*Filehousing\s+for\s+Simmers\s*$/i, '')
+        .replace(/\s*[-–:|]\s*File\s*h(?:ost|ous)ing\s+for\s+Simmers\s*$/i, '')
         .trim()
     : null;
 
@@ -3269,13 +3269,29 @@ export const BROWSER_PAGE_INSPECT_SCRIPT = `(() => {
       t === 'sim file share' ||
       t === 'the sims resource' ||
       t === 'tsr' ||
-      /^filehousing\\s+for\\s+simmers\\b/.test(t)
+      /^file\\s*h(?:ost|ous)ing\\s+for\\s+simmers\\b/.test(t)
     );
   };
 
   const h1El = document.querySelector('h1.ipsType_pageTitle') || document.querySelector('h1');
   const rawH1 = h1El ? (h1El.innerText || '').trim() : null;
-  const h1 = rawH1 && !isPlaceholderHeading(rawH1) ? rawH1 : null;
+  let h1 = rawH1 && !isPlaceholderHeading(rawH1) ? rawH1 : null;
+  if (!h1 && site === 'simfileshare') {
+    const headings = Array.from(document.querySelectorAll('h1, h2, h3, h4'));
+    const fileHeading = headings.find((el) => {
+      const txt = (el.innerText || el.textContent || '').trim();
+      return txt && !isPlaceholderHeading(txt) && /\\.(?:package|ts4script|zip|rar|7z)\\b/i.test(txt);
+    });
+    const nonPlaceholderHeading =
+      fileHeading ||
+      headings.find((el) => {
+        const txt = (el.innerText || el.textContent || '').trim();
+        return txt && txt.length >= 2 && txt.length <= 160 && !isPlaceholderHeading(txt);
+      });
+    if (nonPlaceholderHeading) {
+      h1 = (nonPlaceholderHeading.innerText || nonPlaceholderHeading.textContent || '').trim();
+    }
+  }
   const ogTitle = document.querySelector('meta[property="og:title"]')?.getAttribute('content')?.trim() || null;
   let cfProjectTitle = null;
   if (site === 'curseforge') {
@@ -3315,8 +3331,13 @@ export const BROWSER_PAGE_INSPECT_SCRIPT = `(() => {
     }
   }
   if (site === 'simfileshare' && rawTitle) {
-    rawTitle = rawTitle.replace(/\\s*\\(\\s*\\d+(?:\\.\\d+)?\\s*(?:bytes?|b|kb|mb|gb)\\s*\\)\\s*$/i, '').trim();
-    if (/\\.(package|ts4script|zip|rar|7z)$/i.test(rawTitle)) {
+    rawTitle = rawTitle
+      .replace(/^\\s*File\\s*h(?:ost|ous)ing\\s+for\\s+Simmers\\s*$/i, '')
+      .replace(/\\s*\\(\\s*\\d+(?:\\.\\d+)?\\s*(?:bytes?|b|kb|mb|gb)\\s*\\)\\s*$/i, '')
+      .trim();
+    if (isPlaceholderHeading(rawTitle)) {
+      rawTitle = '';
+    } else if (/\\.(package|ts4script|zip|rar|7z)$/i.test(rawTitle)) {
       rawTitle = rawTitle.replace(/\\.(package|ts4script|zip|rar|7z)$/i, '').replace(/_+/g, ' ').trim();
     }
   }
@@ -3806,6 +3827,138 @@ export const BROWSER_PAGE_INSPECT_SCRIPT = `(() => {
   };
 })()`;
 
+const SPA_FIND_NEXT_BUTTON_FN_SRC = String.raw`const findSpaNextButton = () => {
+  const isDisabledBtn = (btn) => {
+    if (!btn) return true;
+    const cls = String(btn.getAttribute?.('class') || '');
+    return Boolean(
+      btn.disabled ||
+      btn.getAttribute?.('disabled') !== null ||
+      btn.getAttribute?.('aria-disabled') === 'true' ||
+      /(?:^|\s|[-_])(?:disabled|inactive|pointer-events-none)(?:\s|$|[-_])/i.test(cls)
+    );
+  };
+
+  // 1. Explicit Next / Next Page button (aria-label, title, class, DataTables paginate_button, or symbol inside pagination bar)
+  const explicitCandidates = [
+    ...Array.from(document.querySelectorAll(
+      'button[aria-label*="next" i], [role="button"][aria-label*="next" i], button[title*="next" i], button.btn-next, button[class*="next-page" i], button[class*="pagination-next" i], button[data-testid*="next" i], a.paginate_button.next, [class*="paginate" i] a[class*="next" i]'
+    )),
+    ...Array.from(document.querySelectorAll(
+      '[class*="pagination" i] button, nav[aria-label*="pagination" i] button, .pagination button, [class*="pager" i] button, [class*="pagination" i] [role="button"], [class*="paginate" i] a:not([href])'
+    ))
+  ];
+  const seenExplicit = new Set();
+  for (const btn of explicitCandidates) {
+    if (seenExplicit.has(btn) || isDisabledBtn(btn)) continue;
+    seenExplicit.add(btn);
+    if (btn.closest?.('header')) continue;
+    const label = (
+      btn.innerText || btn.textContent || btn.getAttribute?.('aria-label') || btn.getAttribute?.('title') || ''
+    ).trim().toLowerCase();
+    const aria = (btn.getAttribute?.('aria-label') || btn.getAttribute?.('title') || '').trim().toLowerCase();
+    const cls = (btn.getAttribute?.('class') || '').toLowerCase();
+    if (
+      /^(?:next|next\s+page|›|»|>|→)$/.test(label) ||
+      /\bnext(?:\s+page)?\b/.test(aria) ||
+      /\b(?:btn-next|pagination-next|next-page|next-btn)\b/.test(cls) ||
+      (/\bpaginate_button\b/.test(cls) && /\bnext\b/.test(cls))
+    ) {
+      return btn;
+    }
+  }
+
+  // 2. Universal numeric pagination bar detector (Tailwind/Vue/React storefronts like *.my.curseforge.com)
+  const clickableControls = Array.from(
+    document.querySelectorAll('button, [role="button"], a:not([href]), a[href="#"], a[href^="javascript:"]')
+  ).filter((el) => !el.closest?.('header'));
+
+  const containerGroups = new Map();
+  for (const el of clickableControls) {
+    const txt = (el.innerText || el.textContent || '').trim();
+    if (!/^\d{1,3}$/.test(txt)) continue;
+    const num = Number(txt);
+    if (num < 1 || num > 999) continue;
+    const container =
+      el.closest?.('nav, ul, ol, [class*="pagination" i], [class*="pager" i]') ||
+      (el.parentElement?.tagName === 'LI' ? el.parentElement.parentElement : el.parentElement);
+    if (!container) continue;
+    if (!containerGroups.has(container)) containerGroups.set(container, []);
+    containerGroups.get(container).push({ el, num });
+  }
+
+  for (const [container, numEntries] of containerGroups.entries()) {
+    const nums = new Set(numEntries.map((e) => e.num));
+    const hasSequential = [...nums].some((n) => nums.has(n + 1));
+    if (!hasSequential) continue;
+
+    const maxNum = Math.max(...nums);
+    let activeNum = null;
+
+    const explicitActive = numEntries.find((e) => {
+      const cls = e.el.getAttribute?.('class') || '';
+      return (
+        e.el.getAttribute?.('aria-current') === 'page' ||
+        e.el.getAttribute?.('aria-selected') === 'true' ||
+        e.el.getAttribute?.('aria-pressed') === 'true' ||
+        /\b(?:active|current|selected)\b/i.test(cls)
+      );
+    });
+    if (explicitActive) activeNum = explicitActive.num;
+
+    if (activeNum === null) {
+      const disabledNums = numEntries.filter((e) => isDisabledBtn(e.el));
+      if (disabledNums.length === 1) activeNum = disabledNums[0].num;
+    }
+
+    if (activeNum === null) {
+      const urlM = /\/page\/(\d+)\/?(?:[?#]|$)|[?&](?:page|p|pageIndex)=(\d+)/i.exec(window.location.href);
+      if (urlM) {
+        const urlNum = Number(urlM[1] || urlM[2]);
+        if (nums.has(urlNum)) activeNum = urlNum;
+      }
+    }
+
+    if (activeNum === null && numEntries.length >= 3) {
+      const classCounts = new Map();
+      for (const e of numEntries) {
+        const c = (e.el.getAttribute?.('class') || '').trim();
+        classCounts.set(c, (classCounts.get(c) || 0) + 1);
+      }
+      const singles = numEntries.filter((e) => classCounts.get((e.el.getAttribute?.('class') || '').trim()) === 1);
+      const repeated = [...classCounts.values()].some((cnt) => cnt >= 2);
+      if (singles.length === 1 && repeated) activeNum = singles[0].num;
+    }
+
+    if (activeNum !== null) {
+      if (activeNum >= maxNum) continue;
+      const nextNumEntry = numEntries.find((e) => e.num === activeNum + 1 && !isDisabledBtn(e.el));
+      if (nextNumEntry) return nextNumEntry.el;
+    }
+
+    const barButtons = Array.from(
+      container.querySelectorAll('button, [role="button"], a:not([href]), a[href="#"]')
+    );
+    const lastNumEl = numEntries[numEntries.length - 1].el;
+    const lastNumIdx = barButtons.indexOf(lastNumEl);
+    if (lastNumIdx >= 0 && lastNumIdx + 1 < barButtons.length) {
+      const trailing = barButtons.slice(lastNumIdx + 1).find((b) => !isDisabledBtn(b));
+      if (trailing) return trailing;
+    }
+  }
+
+  // 3. "Load More" / "Show More" button on infinite/chunked SPA creator pages
+  for (const el of clickableControls) {
+    if (isDisabledBtn(el) || el.closest?.('nav, footer')) continue;
+    const txt = (el.innerText || el.textContent || '').trim().toLowerCase();
+    if (/^(?:load\s+more|show\s+more|view\s+more|more\s+(?:mods|projects|items|files|posts))$/.test(txt)) {
+      return el;
+    }
+  }
+
+  return null;
+};`;
+
 /**
  * In-App Browser script for Phase 8 Creators Directory "Compare with My Vault":
  * Reads listed mod/post cards and download links on the currently visible creator
@@ -3826,12 +3979,13 @@ export const BROWSER_CATALOG_EXTRACT_SCRIPT = `(() => {
   else if (host.includes('mediafire.com')) site = 'mediafire';
   else if (host.includes('thesimsresource.com')) site = 'tsr';
 
+  const genericSectionTitleRe = /^(?:downloads?|mods?|all\\s+mods?|custom\\s+content|cc|files?|posts?|catalog|collections?|shop|store|blog|home|index|archive|gallery|creations?|stuff|free|latest|new|featured|sim\\s*file\\s*share|file\\s*hosting\\s+for\\s+simmers)$/i;
   const pageTitle = (document.querySelector('h1')?.innerText || document.title || '').trim() || null;
   let author = null;
   if (site === 'patreon') {
     const h = document.querySelector('[data-tag="creator-public-page-name"], header h1, main h1, h1');
     const candidate = h ? (h.innerText || '').trim() : '';
-    if (candidate && !/^collections?$/i.test(candidate)) author = candidate;
+    if (candidate && !genericSectionTitleRe.test(candidate)) author = candidate;
     if (!author) {
       const m = /\\/(?:cw\\/|c\\/)?([^/?#]+)(?:\\/(?:collections|posts|home|shop))?/i.exec(pathname);
       if (m && !['posts', 'collection', 'collections', 'home', 'login'].includes(m[1].toLowerCase())) {
@@ -3841,16 +3995,39 @@ export const BROWSER_CATALOG_EXTRACT_SCRIPT = `(() => {
   } else if (site === 'wickedcc') {
     const h1 = (document.querySelector('h1')?.innerText || '').trim();
     const m = /\\/(?:author|creator|creators)\\/([^/?#]+)/i.exec(pathname);
-    author = h1 || (m ? decodeURIComponent(m[1]).replace(/[-_]+/g, ' ') : null);
+    author = (h1 && !genericSectionTitleRe.test(h1) ? h1 : null) || (m ? decodeURIComponent(m[1]).replace(/[-_]+/g, ' ') : null);
   } else if (site === 'curseforge') {
     const m = /\\/members\\/([^/?#]+)/i.exec(pathname);
+    const subM = /^([^.]+)\\.my\\.curseforge\\.com$/i.exec(host);
     if (m) author = decodeURIComponent(m[1]);
+    else if (subM) author = decodeURIComponent(subM[1]);
   } else if (site === 'tsr') {
     const m = /\\/artists\\/([^/?#]+)/i.exec(pathname);
     if (m) author = decodeURIComponent(m[1]).replace(/[-_]+/g, ' ');
+  } else if (site === 'generic') {
+    const ogSiteName = (
+      document.querySelector('meta[property="og:site_name"]')?.getAttribute('content') ||
+      document.querySelector('meta[name="application-name"]')?.getAttribute('content') ||
+      ''
+    ).trim();
+    if (ogSiteName && !genericSectionTitleRe.test(ogSiteName)) {
+      author = ogSiteName;
+    }
+    if (!author && document.title) {
+      const titleParts = document.title.split(/\\s*[-|–—:]\\s*/).map((s) => s.trim()).filter(Boolean);
+      const nonGenericPart = titleParts.find((p) => !genericSectionTitleRe.test(p) && p.length <= 45);
+      if (nonGenericPart) author = nonGenericPart;
+    }
+    if (!author && host) {
+      const cleanHost = host.replace(/^www\\./i, '');
+      const rootLabel = cleanHost.split('.')[0] || '';
+      if (rootLabel && rootLabel.length >= 2 && !genericSectionTitleRe.test(rootLabel)) {
+        author = rootLabel.charAt(0).toUpperCase() + rootLabel.slice(1);
+      }
+    }
   }
 
-  const navIgnoreRe = /^(?:home|about|shop|membership|collections?|posts?|downloads?|files?|next|prev(?:ious)?|back|sign\\s*in|log\\s*in|register|join|terms|privacy|help|faq|support|comments?|likes?|share|more|view\\s+all|read\\s+more|see\\s+more|download|patrons?|creator\\s+terms\\s+of\\s+use|categories|tags|creators|contact|mods|animations|body|clothing|accessories|objects|translations|other|sort\\s+by.*|\\d+)$/i;
+  const navIgnoreRe = /^(?:home|about|shop|membership|collections?|posts?|downloads?|download\\s+here|files?|next|prev(?:ious)?|back|sign\\s*in|log\\s*in|register|join|terms|privacy|help|faq|support|support\\s+me|comments?|likes?|share|more|view\\s+all|read\\s+more|see\\s+more|download|patrons?|creator\\s+terms\\s+of\\s+use|categories|tags|creators|contact|mods|animations|body|clothing|accessories|objects|translations|other|sort\\s+by.*|click\\s+(?:here\\s+)?to\\s+(?:see|view)\\s+all\\s+xml.*|\\d+)$/i;
   const paginationUrlRe = /(?:\\/page\\/\\d+\\/?$|[?&]page=\\d+)/i;
   const nonItemPathRe = /\\/(?:categories?|tags?|creators?|authors?|about|contact|terms|privacy|faq|support|search|login|register|account|profile|settings|discord|twitter|bluesky|where-to-start|how-to-install)(?:\\/|$)/i;
 
@@ -3883,17 +4060,51 @@ export const BROWSER_CATALOG_EXTRACT_SCRIPT = `(() => {
     });
   };
 
+  const cleanTooltipTitle = (raw) => {
+    let s = String(raw || '').trim();
+    s = s.replace(/^(?:more\\s+information\\s+about|view(?:\\s+the)?\\s+(?:file|post|mod|download|details\\s+for)|read\\s+more\\s+about|go\\s+to|open)\\s+/i, '').trim();
+    if ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'")) || (s.startsWith('“') && s.endsWith('”'))) {
+      s = s.slice(1, -1).trim();
+    }
+    return s;
+  };
+
+  const findRowTitleCell = (tr) => {
+    if (!tr || tr.tagName !== 'TR') return { cell: null, title: '' };
+    const summary = tr.querySelector?.('summary');
+    const summaryText = summary
+      ? (summary.innerText || summary.textContent || '').replace(/^[▸▶►▾▼•\\s]+/, '').trim()
+      : '';
+    if (summaryText && summaryText.length >= 3 && !navIgnoreRe.test(summaryText)) {
+      return { cell: summary.closest?.('td') || tr.querySelector?.('td') || null, title: summaryText };
+    }
+    const tds = Array.from(tr.querySelectorAll?.('td') || []);
+    for (const td of tds) {
+      const tdLine = (td.innerText || td.textContent || '')
+        .split(/\\r?\\n/)
+        .map((s) => s.replace(/^[▸▶►▾▼•\\s]+/, '').trim())
+        .find((s) => s.length >= 3 && !navIgnoreRe.test(s) && !/^\\d{1,4}[./-]\\d{1,2}[./-]\\d{2,4}$/.test(s));
+      if (tdLine) {
+        return { cell: td, title: tdLine };
+      }
+    }
+    return { cell: tds[0] || null, title: '' };
+  };
+
+  const extractRowTitle = (tr) => findRowTitleCell(tr).title;
+
   const extractCardTitle = (a, card) => {
-    const attrTitle = (a.getAttribute('title') || a.getAttribute('aria-label') || '').trim();
-    const imgAlt = (a.querySelector?.('img')?.getAttribute('alt') || card?.querySelector?.('img')?.getAttribute('alt') || '').trim();
-    const heading = card?.querySelector?.('h1, h2, h3, h4, [data-tag="post-title"], [class*="title" i]');
+    const rowTitle = card?.tagName === 'TR' ? extractRowTitle(card) : '';
+    const attrTitle = cleanTooltipTitle(a.getAttribute('title') || a.getAttribute('aria-label') || '');
+    const imgAlt = cleanTooltipTitle(a.querySelector?.('img')?.getAttribute('alt') || card?.querySelector?.('img')?.getAttribute('alt') || '');
+    const heading = card?.querySelector?.('.ipsStreamItem_title a, .ipsStreamItem_title, .ipsDataItem_title a, .ipsDataItem_title, h1, h2, h3, h4, [data-tag="post-title"], [class*="title" i]');
     const headingText = heading ? (heading.textContent || heading.innerText || '').trim() : '';
     const rawInner = (a.innerText || a.textContent || '').trim();
     const firstLine = rawInner.split(/\\r?\\n/).map((s) => s.trim()).filter((s) => s && !navIgnoreRe.test(s))[0] || '';
-    const best = [attrTitle, headingText, firstLine, imgAlt].find(
+    const best = [rowTitle, headingText, firstLine, attrTitle, imgAlt].find(
       (c) => c && c.length >= 3 && !navIgnoreRe.test(c) && !/\\.{3}$|…$/.test(c)
     );
-    return best || headingText || firstLine || imgAlt || attrTitle;
+    return best || rowTitle || headingText || firstLine || attrTitle || imgAlt;
   };
 
   const detectCardLocked = (card) => {
@@ -3943,7 +4154,9 @@ export const BROWSER_CATALOG_EXTRACT_SCRIPT = `(() => {
     curseforge: [
       'a[href*="/sims4/mods/"]',
       'a[href*="/sims4/create-a-sim/"]',
-      'a[href*="/sims4/build-buy/"]'
+      'a[href*="/sims4/build-buy/"]',
+      'a[href*="/sims4/"]',
+      'a[href*="/projects/"]'
     ],
     tsr: [
       'a[href*="/downloads/details/"]'
@@ -3972,6 +4185,7 @@ export const BROWSER_CATALOG_EXTRACT_SCRIPT = `(() => {
     ],
     generic: [
       'article h1 a[href], article h2 a[href], article h3 a[href]',
+      'table tr td a[href]',
       'main a[href*=".zip"], main a[href*=".rar"], main a[href*=".7z"], main a[href*=".package"], main a[href*=".ts4script"]',
       'a[href*="/posts/"], a[href*="/downloads/"], a[href*="/files/file/"], a[href*="/download/"], a[href*="simfileshare.net"], a[href*="patreon.com/posts"], a[href*="curseforge.com/sims4"]'
     ]
@@ -3987,8 +4201,12 @@ export const BROWSER_CATALOG_EXTRACT_SCRIPT = `(() => {
     }
   }
 
+  const seenTableRows = new Set();
   for (const a of allAnchors) {
-    if (a.closest?.('nav, header, footer')) continue;
+    if (a.closest?.('nav, header, footer, thead, tfoot')) continue;
+    const rawLinkText = (a.innerText || a.textContent || '').trim();
+    // Skip inline helper links (e.g. "Click to see all XML used in this Mod") inside table rows/accordions
+    if (/^click\\s+(?:here\\s+)?to\\s+(?:see|view)\\s+all\\s+xml/i.test(rawLinkText)) continue;
     const href = a.getAttribute('href') || a.href || '';
     const abs = resolveUrl(href);
     if (!abs) continue;
@@ -3999,18 +4217,52 @@ export const BROWSER_CATALOG_EXTRACT_SCRIPT = `(() => {
         // Require a real item slug (e.g. /mods/onizu-toys or /onizu-animations), never bare /mods/ or /categories/...
         if (segs.length < 2 && !/\\/(?:download)/i.test(u.pathname)) continue;
         if (nonItemPathRe.test(u.pathname)) continue;
+      } else if (site === 'curseforge') {
+        const segs = u.pathname.split('/').filter(Boolean);
+        if (segs[0]?.toLowerCase() === 'sims4' && segs.length < 3) continue;
+        if (segs[0]?.toLowerCase() === 'projects' && segs.length < 2) continue;
+        if (nonItemPathRe.test(u.pathname)) continue;
       }
     } catch {
       continue;
     }
     const card = a.closest?.('article, li, tr, [data-tag="post-card"], .ipsDataItem, .project-card, [class*="card" i], [class*="grid" i] > div');
+    if (card?.tagName === 'TR') {
+      // One catalog entry per table row (avoids duplicating rows that have both CurseForge & Patreon buttons)
+      if (seenTableRows.has(card)) continue;
+      // If this link is inside the title cell (e.g. a prose dependency/XML link inside a collapsible description)
+      // while the row has a dedicated Download button in a later cell, let the Download button claim the row!
+      const titleCell = findRowTitleCell(card).cell;
+      const linkTd = a.closest?.('td');
+      if (titleCell && linkTd === titleCell) {
+        const hasLaterDownloadBtn = Array.from(card.querySelectorAll?.('a[href]') || []).some((other) => {
+          if (other.closest?.('td') === titleCell) return false;
+          return /\\bdownload\\b/i.test((other.innerText || other.textContent || '').trim());
+        });
+        if (hasLaterDownloadBtn) continue;
+      }
+    }
     const timeEl = card ? card.querySelector?.('time') : null;
-    const dateText = timeEl ? (timeEl.getAttribute('datetime') || timeEl.innerText || '').trim() : null;
+    let dateText = timeEl ? (timeEl.getAttribute('datetime') || timeEl.innerText || '').trim() : null;
+    if (!dateText && card?.tagName === 'TR') {
+      const tds = card.querySelectorAll?.('td') || [];
+      for (const td of tds) {
+        const txt = (td.innerText || td.textContent || '').trim();
+        if (/^(?:\\d{2}[./-]\\d{2}[./-]\\d{4}|\\d{4}[./-]\\d{2}[./-]\\d{2})$/.test(txt)) {
+          dateText = txt;
+          break;
+        }
+      }
+    }
     const title = extractCardTitle(a, card);
     if (title) {
+      const prevLen = items.length;
       addItem(title, abs, dateText, detectCardLocked(card));
+      if (card?.tagName === 'TR' && items.length > prevLen) {
+        seenTableRows.add(card);
+      }
     }
-    if (items.length >= 250) break;
+    if (items.length >= 500) break;
   }
 
   // Universal card fallback for custom creator sites / SPA grids when site-specific selectors find 0 items
@@ -4080,24 +4332,35 @@ export const BROWSER_CATALOG_EXTRACT_SCRIPT = `(() => {
     }
   }
 
-  // Fallback for Tailwind/Next.js pagination (e.g. wicked.cc) where buttons lack .pagination or rel="next"
+  // Fallback for Tailwind/Next.js pagination (e.g. wicked.cc, CurseForge) where buttons lack .pagination or rel="next"
   if (!nextPageUrl) {
     try {
-      const curPageMatch = /\\/page\\/(\\d+)\\/?(?:[?#]|$)|[?&]page=(\\d+)/i.exec(pageUrl);
+      const curPageMatch = /\\/page\\/(\\d+)\\/?(?:[?#]|$)|[?&](?:page|p|pageIndex)=(\\d+)/i.exec(pageUrl);
       const currentPageNum = curPageMatch ? Number(curPageMatch[1] || curPageMatch[2]) : 1;
       const expectedNext = currentPageNum + 1;
-      const pageAnchors = document.querySelectorAll('a[href*="/page/"], a[href*="page="]');
+      const pageAnchors = document.querySelectorAll('a[href*="/page/"], a[href*="page="], a[href*="?p="], a[href*="&p="], a[href*="pageIndex="]');
       for (const el of pageAnchors) {
         const href = el.getAttribute('href') || el.href || '';
         const abs = resolveUrl(href);
         if (!abs || abs === pageUrl) continue;
-        const m = /\\/page\\/(\\d+)\\/?(?:[?#]|$)|[?&]page=(\\d+)/i.exec(abs);
+        const m = /\\/page\\/(\\d+)\\/?(?:[?#]|$)|[?&](?:page|p|pageIndex)=(\\d+)/i.exec(abs);
         const num = m ? Number(m[1] || m[2]) : 0;
         if (num === expectedNext) {
           nextPageUrl = abs;
           break;
         }
       }
+    } catch {
+      // ignore
+    }
+  }
+
+  // SPA / React / Vue button-based pagination detection (CurseForge, *.my.curseforge.com, Next.js, AJAX creator grids)
+  let hasNextPageButton = false;
+  if (!nextPageUrl) {
+    try {
+      ${SPA_FIND_NEXT_BUTTON_FN_SRC}
+      hasNextPageButton = Boolean(findSpaNextButton());
     } catch {
       // ignore
     }
@@ -4110,7 +4373,21 @@ export const BROWSER_CATALOG_EXTRACT_SCRIPT = `(() => {
     site,
     items,
     nextPageUrl,
+    hasNextPageButton,
     patreonPostsUrl,
     patreonCollections: patreonCollections.length > 0 ? patreonCollections : undefined
   };
+})()`;
+
+export const BROWSER_CLICK_NEXT_PAGE_SCRIPT = `(() => {
+  try {
+    ${SPA_FIND_NEXT_BUTTON_FN_SRC}
+    const target = findSpaNextButton();
+    if (!target) return false;
+    target.scrollIntoView?.({ block: 'center', behavior: 'instant' });
+    target.click();
+    return true;
+  } catch {
+    return false;
+  }
 })()`;

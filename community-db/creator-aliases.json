@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "updatedAt": "2026-12-05",
+  "description": "Cross-platform Sims 4 creator handle aliases (CurseForge, Patreon, LoversLab, wicked.cc, personal sites).",
+  "aliases": [
+    { "canonical": "Deaderpool", "variants": ["deaderpool_mccc", "deaderpool", "mccc"] },
+    { "canonical": "TURBODRIVER", "variants": ["turbodriver", "turbo driver", "wickedwhims"] },
+    { "canonical": "LittleMsSam", "variants": ["littlemssam", "lms"] },
+    { "canonical": "Lumpinou", "variants": ["lumpinou", "lumpinoumods"] },
+    { "canonical": "Lot 51", "variants": ["lot51", "lot 51", "lot51_mods"] },
+    { "canonical": "Ravasheen", "variants": ["ravasheen", "rvsn", "ravasheencc"] },
+    { "canonical": "TwistedMexi", "variants": ["twistedmexi", "tmex", "twisted mexi"] },
+    { "canonical": "Basemental", "variants": ["basemental", "basementalcc", "basemental mods"] },
+    { "canonical": "Weerbesu", "variants": ["weerbesu"] },
+    { "canonical": "PandaSama", "variants": ["pandasama", "pandasamacc"] },
+    { "canonical": "adeepindigo", "variants": ["adeepindigo", "a deep indigo"] },
+    { "canonical": "Scumbumbo", "variants": ["scumbumbo", "xmlinjector"] },
+    { "canonical": "SimRealist", "variants": ["simrealist", "sr_"] },
+    { "canonical": "KiaraSims4Mods", "variants": ["kiarasims4mods", "kiarasims4"] },
+    { "canonical": "Kuttoe", "variants": ["kuttoe"] },
+    { "canonical": "Syboulette", "variants": ["syboulette", "syb"] },
+    { "canonical": "Peacemaker", "variants": ["peacemaker", "peacemaker_ic"] }
+  ]
+}

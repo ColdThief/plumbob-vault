@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "updatedAt": "2026-12-05",
+  "description": "Creator-hosted and community Sims 4 sites where standard display ads are allowed by default in Plumbob Vault (malicious popunders and redirect hijacks remain blocked everywhere). Creators can request additions or removals via GitHub Issues.",
+  "domains": [
+    { "host": "curseforge.com", "label": "CurseForge", "reason": "Official mod hosting platform supporting creators" },
+    { "host": "deaderpool-mccc.com", "label": "Deaderpool (MCCC)", "reason": "Creator-hosted official mod site" },
+    { "host": "twistedmexi.com", "label": "TwistedMexi", "reason": "Creator-hosted official mod site" },
+    { "host": "basementalcc.com", "label": "Basemental", "reason": "Creator-hosted official mod site" },
+    { "host": "scarletsrealm.com", "label": "Scarlet's Realm", "reason": "Community-maintained Sims 4 Mod List" },
+    { "host": "ravasheen.com", "label": "Ravasheen", "reason": "Creator-hosted official CC & mod site" },
+    { "host": "lot51.cc", "label": "Lot 51", "reason": "Creator-hosted official mod site" },
+    { "host": "lumpinoumods.com", "label": "Lumpinou", "reason": "Creator-hosted official mod site" },
+    { "host": "scumbumbomods.com", "label": "Scumbumbo Memorial", "reason": "Community-maintained creator archive" },
+    { "host": "wickedwhimsmod.com", "label": "Turbodriver (WickedWhims)", "reason": "Creator-hosted official mod site" },
+    { "host": "wonderfulwhims.com", "label": "Turbodriver (WonderfulWhims)", "reason": "Creator-hosted official mod site" },
+    { "host": "modthesims.info", "label": "Mod The Sims", "reason": "Community Sims mod hosting site" },
+    { "host": "littlemssam.tumblr.com", "label": "LittleMsSam", "reason": "Creator-hosted mod catalog" },
+    { "host": "simrealist.itch.io", "label": "SimRealist", "reason": "Creator-hosted mod catalog" }
+  ]
+}

@@ -43,6 +43,7 @@ export const CONFLICT_RESOURCE_TYPE_NAMES: Record<number, string> = {
   0x7df2169c: 'Snippet Tuning',
   0xb61de6b4: 'Object Tuning',
   0x220557da: 'String Table (STBL)',
+  0x8eaf13de: 'Sim Skeleton Rig (_RIG)',
 };
 
 const FINGERPRINT_SKIP_TYPES = new Set<number>([
@@ -542,6 +543,9 @@ export function analyzeDbpfConflicts(
       hint = hasAllInOne
         ? 'Identical shared resource across an All-in-One package and individual packages — harmless in-game, though you can usually keep either the All-in-One OR the individual files.'
         : 'All files contain byte-for-byte identical data for this resource (common shared base/template resource bundled across a creator pack) — harmless in-game.';
+    } else if (bucket.type === 0x8eaf13de) {
+      hint =
+        'Sim Skeleton Rig (_RIG) conflict: two active mods override the same animation skeleton, which can cause distorted, stretched, or floating body parts, tongues, or hair. Keep only one rig override enabled.';
     } else if (
       bucket.type === 0x034aeecb &&
       (bucket.owners.filter((o) => DEFAULT_REPLACEMENT_PATH_RE.test(o.relPath)).length >= 2 ||

@@ -1,0 +1,41 @@
+name: Community Database Submission
+description: Submit public mod metadata, creator aliases, category hints, or known compatibility advisories (links/names only — never upload mod files)
+title: "[Community DB]: "
+labels: ["community-db"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for helping improve Plumbob Vault's open Community Database!
+        **Important:** Please share **public metadata only** (mod name, creator name, official creator URL, filename pattern). Never attach copyrighted `.package`, `.ts4script`, or archive files.
+  - type: dropdown
+    id: kind
+    attributes:
+      label: Submission Type
+      options:
+        - Mod Match Entry (mods.json)
+        - Creator Alias (creator-aliases.json)
+        - Category Hint (categories.json)
+        - Compatibility / Rig Advisory (compat-rules.json)
+    validations:
+      required: true
+  - type: input
+    id: mod_name
+    attributes:
+      label: Mod Name (or Advisory Title)
+      placeholder: "Example Gameplay Overhaul"
+  - type: input
+    id: author
+    attributes:
+      label: Creator / Author Name(s)
+      placeholder: "ExampleCreator (aliases: creator_cf, creator_patreon)"
+  - type: input
+    id: source_url
+    attributes:
+      label: Official Creator URL
+      placeholder: "https://examplecreator.com/mods/example-mod"
+  - type: textarea
+    id: details
+    attributes:
+      label: Filename Pattern / Details
+      description: Public filename stem (e.g. ExampleCreator_ModName.package), required dependencies, or conflict explanation.

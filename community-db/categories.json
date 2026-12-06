@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "updatedAt": "2026-12-05",
+  "description": "High-confidence community category hints for ambiguous Sims 4 mod packages (never overrides user manual category overrides).",
+  "rules": [
+    { "pattern": "^ui_cheats_extension", "category": "overrides", "label": "UI Cheats Extension" },
+    { "pattern": "^more_columns_in_cas", "category": "overrides", "label": "More Columns in CAS" },
+    { "pattern": "^xmlinjector", "category": "script", "label": "XML Injector Core Library" },
+    { "pattern": "^lot51_core", "category": "script", "label": "Lot 51 Core Library" },
+    { "pattern": "^lumpinou_toolbox", "category": "script", "label": "Lumpinou's Toolbox Library" },
+    { "pattern": "^tmex-betterexceptions", "category": "script", "label": "Better Exceptions" },
+    { "pattern": "^tmex-allcheats", "category": "script", "label": "All Cheats" },
+    { "pattern": "^tmex-betterbuildbuy", "category": "overrides", "label": "Better BuildBuy" },
+    { "pattern": "^tmex-tool", "category": "build_buy", "label": "T.O.O.L. Mod" },
+    { "pattern": "^mc_cmd_center|^mc_dresser|^mc_tuner|^mc_population|^mc_pregnancy|^mc_career|^mc_cas|^mc_cheats|^mc_cleaner|^mc_clubs|^mc_control|^mc_gedcom|^mc_occult|^mc_woohoo", "category": "gameplay", "label": "MC Command Center" }
+  ]
+}

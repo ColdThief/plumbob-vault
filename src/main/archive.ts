@@ -5,7 +5,7 @@ import AdmZip from 'adm-zip';
 import { path7za } from '7zip-bin';
 import { createExtractorFromData } from 'node-unrar-js';
 import { parseModFileName, toPosixRelPath } from '../shared/normalize';
-import type { ArchiveReadmeFile, ModFileType } from '../shared/types';
+import type { ArchiveReadmeFile, CompanionFileKind, ModFileType } from '../shared/types';
 
 export interface StagedModFile {
   stagedAbsPath: string;
@@ -17,17 +17,38 @@ export interface StagedModFile {
   sizeBytes: number;
 }
 
+export interface ExtractedCompanionFile {
+  fileName: string;
+  archiveRelPath: string;
+  stagedAbsPath: string;
+  sizeBytes: number;
+  kind: CompanionFileKind;
+}
+
 export interface ExtractedArchiveResult {
   stagingDir: string;
   flattenedFrom: string | null;
   files: StagedModFile[];
   readmeFiles: ArchiveReadmeFile[];
+  companionFiles: ExtractedCompanionFile[];
   skippedNonModCount: number;
 }
 
 const IGNORED_ENTRIES = new Set(['__MACOSX', '.DS_Store', 'Thumbs.db', 'desktop.ini']);
 const TEXT_README_EXTS = new Set(['.txt', '.md']);
 const DOC_README_EXTS = new Set(['.pdf', '.rtf', '.docx']);
+const MCCC_CONFIG_FILES = new Set(['mc_dresser.cfg', 'mc_settings.cfg', 'mc_tuner.cfg']);
+const COMPANION_CONFIG_EXTS = new Set(['.cfg', '.ini', '.json', '.settings', '.wws']);
+const IGNORED_CONFIG_NAMES = new Set(['resource.cfg', 'manifest.json', 'package.json']);
+const TRAY_FILE_EXTS = new Set([
+  '.trayitem',
+  '.blueprint',
+  '.householdbinary',
+  '.bpi',
+  '.hhi',
+  '.sgi',
+  '.rmi',
+]);
 const URGENT_README_NAME_RE =
   /(?:read[\s_-]?me|please[\s_-]?read|only[\s_-]?one|\bonly\b|important|warning|choose|pick|conflict|instruction|how[\s_-]?to|attention|notice|must[\s_-]?read)/i;
 const MAX_README_TEXT_BYTES = 16 * 1024;
@@ -146,9 +167,10 @@ export async function extractModArchive(
     );
   }
 
-  // Collect all extracted files (and creator ReadMe / instruction files without installing them into Mods/)
+  // Collect all extracted files (plus ReadMe docs & optional companion config/Tray files)
   const allFoundModFiles: Array<{ absPath: string; relPath: string }> = [];
   const readmeFiles: ArchiveReadmeFile[] = [];
+  const companionFiles: ExtractedCompanionFile[] = [];
   let skippedNonModCount = 0;
 
   function walk(dir: string, relDir: string): void {
@@ -165,6 +187,7 @@ export async function extractModArchive(
         } else {
           skippedNonModCount += 1;
           const fileExt = path.extname(entry.name).toLowerCase();
+          const lowerName = entry.name.toLowerCase();
           if (TEXT_README_EXTS.has(fileExt) || DOC_README_EXTS.has(fileExt)) {
             try {
               const stat = fs.statSync(abs);
@@ -194,6 +217,28 @@ export async function extractModArchive(
               }
             } catch {
               // ignore unreadable text attachment
+            }
+          } else if (
+            MCCC_CONFIG_FILES.has(lowerName) ||
+            (COMPANION_CONFIG_EXTS.has(fileExt) && !IGNORED_CONFIG_NAMES.has(lowerName)) ||
+            TRAY_FILE_EXTS.has(fileExt)
+          ) {
+            try {
+              const stat = fs.statSync(abs);
+              const kind: CompanionFileKind = MCCC_CONFIG_FILES.has(lowerName)
+                ? 'mccc_config'
+                : TRAY_FILE_EXTS.has(fileExt)
+                  ? 'tray_file'
+                  : 'mod_config';
+              companionFiles.push({
+                fileName: entry.name,
+                archiveRelPath: toPosixRelPath(rel),
+                stagedAbsPath: abs,
+                sizeBytes: stat.size,
+                kind,
+              });
+            } catch {
+              // ignore unreadable companion file
             }
           }
         }
@@ -259,6 +304,7 @@ export async function extractModArchive(
     flattenedFrom,
     files,
     readmeFiles,
+    companionFiles,
     skippedNonModCount,
   };
 }

@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { FiltersEngine, Request, type ElectronRequestType } from '@ghostery/adblocker';
-import type { AdBlockerStatus, BlockedPopupInfo } from '../shared/types';
+import type { AdBlockerStatus, AdShieldMode, BlockedPopupInfo } from '../shared/types';
 
 const PREBUILT_CACHE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 
@@ -87,7 +87,7 @@ const TRUSTED_MOD_AND_MIRROR_DOMAINS = [
  * Works synchronously from millisecond 0 even before EasyList finishes loading
  * or when offline.
  */
-const KNOWN_AD_AND_POPUNDER_DOMAINS = [
+const POPUNDER_AND_HIJACK_DOMAINS = [
   // ExoClick & adult popunder/banner syndication networks (heavy on LoversLab)
   'exoclick.com',
   'exosrv.com',
@@ -166,7 +166,10 @@ const KNOWN_AD_AND_POPUNDER_DOMAINS = [
   'stripcash.com',
   'awempire.com',
   'xcams.com',
-  // Major mainstream ad & tracker networks
+];
+
+const STANDARD_DISPLAY_AD_DOMAINS = [
+  // Mainstream display ad & tracker networks (allowed in 'popups_only' & on allowlisted creator sites)
   'doubleclick.net',
   'googlesyndication.com',
   'googleadservices.com',
@@ -190,8 +193,13 @@ const KNOWN_AD_AND_POPUNDER_DOMAINS = [
   'quantserve.com',
 ];
 
-const BUILTIN_ABP_FILTERS = [
-  ...KNOWN_AD_AND_POPUNDER_DOMAINS.map((d) => `||${d}^`),
+const KNOWN_AD_AND_POPUNDER_DOMAINS = [
+  ...POPUNDER_AND_HIJACK_DOMAINS,
+  ...STANDARD_DISPLAY_AD_DOMAINS,
+];
+
+const POPUP_ONLY_ABP_FILTERS = [
+  ...POPUNDER_AND_HIJACK_DOMAINS.map((d) => `||${d}^`),
   // Common popunder/ad script path signatures (third-party only)
   '/popunder.$script,third-party',
   '/popunder/$script,third-party',
@@ -201,6 +209,11 @@ const BUILTIN_ABP_FILTERS = [
   '/pop.js$script,third-party',
   '/under.js$script,third-party',
   '/ads/pop$third-party',
+].join('\n');
+
+const BUILTIN_ABP_FILTERS = [
+  POPUP_ONLY_ABP_FILTERS,
+  ...STANDARD_DISPLAY_AD_DOMAINS.map((d) => `||${d}^`),
 ].join('\n');
 
 const AD_PATH_OR_QUERY_PATTERNS = [
@@ -301,7 +314,8 @@ export interface RequestBlockDecision {
 }
 
 export class BrowserAdBlocker {
-  private enabled: boolean;
+  private mode: AdShieldMode;
+  private popupOnlyEngine: FiltersEngine;
   private builtinEngine: FiltersEngine;
   private prebuiltEngine: FiltersEngine | null = null;
   private engineReady = false;
@@ -310,26 +324,95 @@ export class BrowserAdBlocker {
   private blockedPopups = 0;
   private lastBlockedPopup: BlockedPopupInfo | null = null;
   private sessionAllowedHosts = new Set<string>();
+  private creatorAllowlistHosts: string[] = [];
+  private userAllowlistHosts: string[] = [];
   private onChange?: (status: AdBlockerStatus, immediate?: boolean) => void;
 
   constructor(options?: {
     enabled?: boolean;
+    mode?: AdShieldMode;
+    creatorAllowlistHosts?: string[];
+    userAllowlistHosts?: string[];
     onChange?: (status: AdBlockerStatus, immediate?: boolean) => void;
   }) {
-    this.enabled = options?.enabled ?? true;
+    if (options?.mode) {
+      this.mode = options.mode;
+    } else if (options?.enabled === false) {
+      this.mode = 'off';
+    } else if (options?.enabled === true) {
+      this.mode = 'full';
+    } else {
+      this.mode = 'popups_only';
+    }
+    this.creatorAllowlistHosts = (options?.creatorAllowlistHosts ?? [])
+      .map((h) => h.trim().toLowerCase())
+      .filter(Boolean);
+    this.userAllowlistHosts = (options?.userAllowlistHosts ?? [])
+      .map((h) => h.trim().toLowerCase())
+      .filter(Boolean);
     this.onChange = options?.onChange;
+    this.popupOnlyEngine = FiltersEngine.parse(POPUP_ONLY_ABP_FILTERS);
     this.builtinEngine = FiltersEngine.parse(BUILTIN_ABP_FILTERS);
   }
 
+  setMode(mode: AdShieldMode): AdBlockerStatus {
+    this.mode = mode;
+    const status = this.getStatus();
+    this.onChange?.(status, true);
+    return status;
+  }
+
+  getMode(): AdShieldMode {
+    return this.mode;
+  }
+
   setEnabled(enabled: boolean): AdBlockerStatus {
-    this.enabled = enabled;
+    this.mode = enabled ? (this.mode === 'off' ? 'popups_only' : this.mode) : 'off';
     const status = this.getStatus();
     this.onChange?.(status, true);
     return status;
   }
 
   isEnabled(): boolean {
-    return this.enabled;
+    return this.mode !== 'off';
+  }
+
+  setCreatorAllowlistHosts(hosts: string[]): void {
+    this.creatorAllowlistHosts = Array.from(
+      new Set(hosts.map((h) => h.trim().toLowerCase()).filter(Boolean))
+    );
+    this.onChange?.(this.getStatus());
+  }
+
+  setUserAllowlistHosts(hosts: string[]): AdBlockerStatus {
+    this.userAllowlistHosts = Array.from(
+      new Set(
+        hosts
+          .map((h) =>
+            h
+              .trim()
+              .toLowerCase()
+              .replace(/^https?:\/\//, '')
+              .replace(/\/.*$/, '')
+              .replace(/^www\./, '')
+          )
+          .filter((h) => h.includes('.'))
+      )
+    ).sort();
+    const status = this.getStatus();
+    this.onChange?.(status, true);
+    return status;
+  }
+
+  isSourcePageAllowlistedForDisplayAds(sourceUrl?: string): boolean {
+    if (!sourceUrl) return false;
+    const parsed = safeParseUrl(sourceUrl);
+    if (!parsed) return false;
+    const host = parsed.hostname.toLowerCase();
+    return (
+      this.creatorAllowlistHosts.some((d) => hostMatchesDomain(host, d)) ||
+      this.userAllowlistHosts.some((d) => hostMatchesDomain(host, d))
+    );
   }
 
   allowHostForSession(rawUrlOrHost: string): void {
@@ -351,11 +434,14 @@ export class BrowserAdBlocker {
 
   getStatus(): AdBlockerStatus {
     return {
-      enabled: this.enabled,
+      enabled: this.mode !== 'off',
+      mode: this.mode,
       engineReady: this.engineReady,
       rulesSource: this.rulesSource,
       blockedRequests: this.blockedRequests,
       blockedPopups: this.blockedPopups,
+      creatorAllowlistCount: this.creatorAllowlistHosts.length,
+      userAllowlist: [...this.userAllowlistHosts],
       lastBlockedPopup: this.lastBlockedPopup,
     };
   }
@@ -517,7 +603,7 @@ export class BrowserAdBlocker {
       return { action: 'block_ad', host, reason: 'non_http_popup' };
     }
 
-    if (!this.enabled) {
+    if (this.mode === 'off') {
       return { action: 'allow', host, reason: 'shield_disabled' };
     }
 
@@ -557,7 +643,7 @@ export class BrowserAdBlocker {
   shouldBlockNavigation(targetUrl: string, currentUrl?: string): { block: boolean; host: string } {
     const parsed = safeParseUrl(targetUrl);
     const host = parsed?.hostname?.toLowerCase() || 'unknown';
-    if (!this.enabled || !parsed || (parsed.protocol !== 'http:' && parsed.protocol !== 'https:')) {
+    if (this.mode === 'off' || !parsed || (parsed.protocol !== 'http:' && parsed.protocol !== 'https:')) {
       return { block: false, host };
     }
     if (this.sessionAllowedHosts.has(host)) {
@@ -590,7 +676,7 @@ export class BrowserAdBlocker {
     sourceUrl?: string;
     resourceType?: string;
   }): RequestBlockDecision {
-    if (!this.enabled) return { block: false };
+    if (this.mode === 'off') return { block: false };
 
     const { url, sourceUrl } = details;
     if (!/^https?:\/\//i.test(url)) return { block: false };
@@ -633,6 +719,24 @@ export class BrowserAdBlocker {
       sourceUrl: sourceUrl || url,
     });
 
+    // Always block malicious popunder / click-hijack networks regardless of mode or allowlist
+    const popunderMatch = this.popupOnlyEngine.match(req);
+    if (popunderMatch.match) {
+      this.blockedRequests += 1;
+      this.onChange?.(this.getStatus());
+      return {
+        block: true,
+        redirectUrl: popunderMatch.redirect?.dataUrl,
+        reason: 'popunder_filter',
+      };
+    }
+
+    // In creator-friendly 'popups_only' mode (or on allowlisted creator/user websites),
+    // allow standard display ads so mod creators keep earning ad revenue.
+    if (this.mode === 'popups_only' || this.isSourcePageAllowlistedForDisplayAds(sourceUrl)) {
+      return { block: false };
+    }
+
     const builtinMatch = this.builtinEngine.match(req);
     if (builtinMatch.match) {
       this.blockedRequests += 1;
@@ -662,9 +766,11 @@ export class BrowserAdBlocker {
 
   /**
    * Returns CSS rules to hide banner placeholders and third-party ad iframes on a page.
+   * Disabled in 'popups_only' mode and on allowlisted creator/user sites so display ads render cleanly.
    */
   getCosmeticCssForPage(pageUrl: string): string {
-    if (!this.enabled || !/^https?:\/\//i.test(pageUrl)) return '';
+    if (this.mode !== 'full' || !/^https?:\/\//i.test(pageUrl)) return '';
+    if (this.isSourcePageAllowlistedForDisplayAds(pageUrl)) return '';
 
     const parts: string[] = [BUILTIN_COSMETIC_CSS];
 

@@ -15,8 +15,10 @@ import {
   Plus,
   Trash2,
   GitMerge,
+  GitCompare,
 } from 'lucide-react';
 import type {
+  CreatorCatalogCacheRecord,
   CreatorCatalogLink,
   CreatorCollectionRecord,
   CurseForgeAuthorSearchResult,
@@ -30,9 +32,10 @@ interface CreatorsViewProps {
   trackedMods: TrackedModRecord[];
   files: ModFileRecord[];
   collections: CreatorCollectionRecord[];
+  catalogCaches?: CreatorCatalogCacheRecord[];
   hasCurseForgeApiKey: boolean;
   onFilterLibraryByAuthor: (authorKey: string, authorLabel: string) => void;
-  onOpenUrlInBrowser: (url: string) => void;
+  onOpenUrlInBrowser: (url: string, restoreCompareAuthor?: string | null) => void;
   onOpenModInBrowser: (mod: TrackedModRecord) => void;
   onSaveCollection: (input: {
     authorName: string;
@@ -69,6 +72,7 @@ export const CreatorsView: React.FC<CreatorsViewProps> = ({
   trackedMods,
   files,
   collections,
+  catalogCaches = [],
   hasCurseForgeApiKey,
   onFilterLibraryByAuthor,
   onOpenUrlInBrowser,
@@ -77,6 +81,13 @@ export const CreatorsView: React.FC<CreatorsViewProps> = ({
   onRenameOrMergeAuthor,
   onCheckMod,
 }) => {
+  const cacheByAuthorKey = useMemo(() => {
+    const map = new Map<string, CreatorCatalogCacheRecord>();
+    for (const c of catalogCaches) {
+      map.set(c.authorKey, c);
+    }
+    return map;
+  }, [catalogCaches]);
   const [search, setSearch] = useState('');
   const [platformFilter, setPlatformFilter] = useState<'all' | SourceSite>('all');
   const [expandedKey, setExpandedKey] = useState<string | null>(null);
@@ -330,6 +341,7 @@ export const CreatorsView: React.FC<CreatorsViewProps> = ({
             const isEditing = editingKey === c.authorKey;
             const isMerging = mergingKey === c.authorKey;
             const savedLinks = c.collection?.catalogUrls ?? [];
+            const cachedCompare = cacheByAuthorKey.get(c.authorKey) ?? null;
             const cfResult = cfResultsByKey[c.authorKey];
             const cfFilter = cfFilterByKey[c.authorKey] ?? 'all';
             const cfQuery = (cfSearchByKey[c.authorKey] ?? '').trim().toLowerCase();
@@ -390,14 +402,31 @@ export const CreatorsView: React.FC<CreatorsViewProps> = ({
                           <button
                             key={link.url}
                             type="button"
-                            onClick={() => onOpenUrlInBrowser(link.url)}
-                            title={`Open ${link.url} in In-App Browser`}
+                            onClick={() => onOpenUrlInBrowser(link.url, c.authorName)}
+                            title={`Open ${link.url} in In-App Browser (restores any saved Compare scan for ${c.authorName})`}
                             className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[10px] font-medium hover:brightness-125 cursor-pointer ${PLATFORM_LABELS[link.platform].cls}`}
                           >
                             <Globe className="w-2.5 h-2.5" />
                             {link.label || PLATFORM_LABELS[link.platform].label} ↗
                           </button>
                         ))}
+                        {cachedCompare && cachedCompare.items.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onOpenUrlInBrowser(
+                                cachedCompare.originUrl || savedLinks[0]?.url || '',
+                                cachedCompare.authorName
+                              )
+                            }
+                            title={`Re-open saved ${cachedCompare.pagesScanned}-page Compare scan (${cachedCompare.items.length} items, updated ${new Date(cachedCompare.updatedAt).toLocaleString()})`}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-violet-500/40 bg-violet-500/15 hover:bg-violet-500/25 text-violet-200 text-[10px] font-semibold cursor-pointer"
+                          >
+                            <GitCompare className="w-2.5 h-2.5" />
+                            Saved Compare ({cachedCompare.items.length} items /{' '}
+                            {cachedCompare.pagesScanned}p)
+                          </button>
+                        )}
                       </div>
                     </div>
                   </div>

@@ -1,0 +1,57 @@
+{
+  "schemaVersion": 1,
+  "updatedAt": "2026-12-05",
+  "description": "Context-aware Sims 4 mod compatibility and Sim Skeleton Rig (_RIG) conflict advisories.",
+  "rules": [
+    {
+      "id": "ww_rig_tongue_conflict",
+      "severity": "high",
+      "title": "WickedWhims Sim Skeleton Rig / Tongue Conflict",
+      "triggerLabel": "WickedWhims (active)",
+      "explanation": "WickedWhims includes an extended Sim animation skeleton (_RIG). Conflicting or outdated Sim rig overrides (pre-June 2022 rigs, animated hair/tongue/wing rigs, or specific camera/tuning files) can cause distorted, stretched, stuck, or floating body parts and tongues. Normal animation packs are NOT rigs and do not need to be removed.",
+      "guidanceNote": "Disable (*OFF) or remove the conflicting rig/override file below, then clear localthumbcache.package.",
+      "requiredActiveFilePatterns": [
+        "turbodriver_wickedwhims_tuning\\.package$",
+        "turbodriver_wickedwhims_scripts\\.ts4script$",
+        "wickedwhims.*\\.ts4script$"
+      ],
+      "conflictingFileNames": [
+        "Snootysims - Snooty Camera Mod.package",
+        "ICONIC - Rig Override (Adult).package",
+        "FloralDressTurbo_Tuning.package",
+        "pervy_copter.ts4script",
+        "Azmodan22_UpdatedRig.package",
+        "Denton47_Rigs.package",
+        "NANDONG_yfHeadDefault.package",
+        "NANDONG_ymHeadDefault.package",
+        "NANDONG_yfHead Default Replacement without EA Eyelash.package",
+        "NANDONG_ymHead Default Replacement without EA Eyelash.package",
+        "NANDONG_OverrideSliderHeadJawMouthForTongueCompability.package",
+        "TongueDefaultFurryRerigLV.package",
+        "redheadsims-ts4-auTongueN001_CustomRigv1.package",
+        "redheadsims-ts4-auTongueN001_v1.package",
+        "redheadsims-ts4-auTongueN001_CustomRigv2.package",
+        "redheadsims-ts4-auTongueN001_v2.package"
+      ],
+      "conflictingFilePatterns": [
+        "(?:denton47|nandong|autobanned|azmodan22).*(?:rig|headdefault|tongue)",
+        "redheadsims.*tongue.*(?:rig|v1|v2)"
+      ],
+      "flagDbpfRigConflictsWithTrigger": true
+    },
+    {
+      "id": "ww_and_wonderfulwhims_together",
+      "severity": "high",
+      "title": "WickedWhims & WonderfulWhims Both Enabled",
+      "triggerLabel": "WickedWhims + WonderfulWhims",
+      "explanation": "WickedWhims and WonderfulWhims share core systems and are strictly mutually exclusive. Running both at the same time causes broken gameplay, duplicate menus, and script exceptions.",
+      "guidanceNote": "Keep only one enabled and disable (*OFF) or remove the other.",
+      "requiredActiveFilePatterns": [
+        "wickedwhims.*\\.(?:ts4script|package)$"
+      ],
+      "conflictingFilePatterns": [
+        "wonderfulwhims.*\\.(?:ts4script|package)$"
+      ]
+    }
+  ]
+}

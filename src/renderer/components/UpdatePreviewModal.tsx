@@ -23,6 +23,7 @@ import {
 import type {
   ApplyUpdateInput,
   BrowserPageMetadata,
+  CompanionFileAction,
   DiscoveredPackRecord,
   ModFileRecord,
   OwnershipMode,
@@ -78,7 +79,7 @@ const MATCH_REASON_LABELS: Record<string, string> = {
 };
 
 const PLACEHOLDER_PAGE_TITLE_RE =
-  /^(?:downloading(?:\.\.\.|…)?|your download will begin.*|thanks?\s*(?:you\s+)?for\s+downloading.*|javascript\s+is\s+disabled.*|loading(?:\.\.\.|…)?|please wait(?:\.\.\.|…)?|download|files?|the\s+sims\s+resource|tsr)$/i;
+  /^(?:downloading(?:\.\.\.|…)?|your download will begin.*|thanks?\s*(?:you\s+)?for\s+downloading.*|javascript\s+is\s+disabled.*|loading(?:\.\.\.|…)?|please wait(?:\.\.\.|…)?|download|files?|the\s+sims\s+resource|tsr|sim\s*file\s*share|file\s*h(?:ost|ous)ing\s+for\s+simmers.*|mediafire)$/i;
 
 function isPlaceholderPageTitle(title: string | null | undefined): boolean {
   const s = (title || '').trim();
@@ -416,6 +417,10 @@ export const UpdatePreviewModal: React.FC<UpdatePreviewModalProps> = ({
   const [showFolderFiles, setShowFolderFiles] = useState(false);
   const [folderFilesSearch, setFolderFilesSearch] = useState('');
   const [extraRemoveSet, setExtraRemoveSet] = useState<Set<string>>(() => new Set());
+  const [companionActions, setCompanionActions] = useState<Record<string, CompanionFileAction>>(
+    () => ({})
+  );
+  const [companionsExpanded, setCompanionsExpanded] = useState(true);
   const [flattenDeepScripts, setFlattenDeepScripts] = useState(false);
   const [applying, setApplying] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -976,6 +981,8 @@ export const UpdatePreviewModal: React.FC<UpdatePreviewModalProps> = ({
         excludedIds: Array.from(excludedIds),
         extraRemoveRelPaths: validExtraRemovals,
         flattenDeepScripts,
+        companionActions:
+          Object.keys(companionActions).length > 0 ? companionActions : undefined,
       });
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -1446,6 +1453,30 @@ export const UpdatePreviewModal: React.FC<UpdatePreviewModalProps> = ({
             )}
           </div>
 
+          {/* Compatibility & Sim Rig Conflict Warning against Active Vault Mods */}
+          {(preview.compatibilityWarnings ?? []).length > 0 && (
+            <div className="space-y-2">
+              {(preview.compatibilityWarnings ?? []).map((w) => (
+                <div
+                  key={w.ruleId}
+                  className="rounded-xl border border-rose-500/45 bg-rose-950/35 px-3.5 py-2.5 text-xs space-y-1"
+                >
+                  <div className="flex items-center gap-2 font-semibold text-rose-200 flex-wrap">
+                    <ShieldAlert className="w-4 h-4 text-rose-400 shrink-0" />
+                    <span>{w.title}</span>
+                    <span className="text-[10px] px-1.5 py-0.2 rounded bg-rose-500/20 border border-rose-500/40 text-rose-200 font-normal">
+                      Conflicts with {w.activeTriggerLabel}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-rose-100/85 leading-relaxed">{w.explanation}</p>
+                  <div className="text-[11px] text-rose-300 font-mono">
+                    Flagged file(s) in archive: {w.matchedArchiveFiles.join(', ')}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
           {/* Creator ReadMe / Instruction Files Included in Archive */}
           {(preview.readmeFiles ?? []).length > 0 && (
             <div className="rounded-xl border border-slate-800 bg-slate-950/75 overflow-hidden">
@@ -1534,6 +1565,142 @@ export const UpdatePreviewModal: React.FC<UpdatePreviewModalProps> = ({
                   );
                 })}
               </div>
+            </div>
+          )}
+
+          {/* Optional Bundled Companion Files (.cfg / MCCC / Tray) — Safe Opt-In */}
+          {(preview.companionFiles ?? []).length > 0 && (
+            <div className="rounded-xl border border-amber-500/30 bg-slate-950/75 overflow-hidden">
+              <div className="px-3.5 py-2 border-b border-slate-800/80 flex items-center justify-between gap-2 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => setCompanionsExpanded((v) => !v)}
+                  className="flex items-center gap-1.5 font-semibold text-amber-200 cursor-pointer"
+                >
+                  {companionsExpanded ? (
+                    <ChevronDown className="w-3.5 h-3.5 text-amber-400" />
+                  ) : (
+                    <ChevronRight className="w-3.5 h-3.5 text-amber-400" />
+                  )}
+                  <span>
+                    Optional Bundled Config / Companion Files ({(preview.companionFiles ?? []).length})
+                  </span>
+                </button>
+                <span className="text-[10px] text-slate-400">
+                  Skipped by default — opt in only if needed (backed up before writing)
+                </span>
+              </div>
+              {companionsExpanded && (
+                <div className="divide-y divide-slate-800/70">
+                  {(preview.companionFiles ?? []).map((cf) => {
+                    const action = companionActions[cf.id] ?? 'skip';
+                    const setAct = (next: CompanionFileAction) =>
+                      setCompanionActions((prev) => ({ ...prev, [cf.id]: next }));
+                    return (
+                      <div
+                        key={cf.id}
+                        className="px-3.5 py-2.5 flex items-start justify-between gap-3 flex-wrap text-xs"
+                      >
+                        <div className="min-w-0 flex-1 space-y-0.5">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span
+                              className={`text-[10px] px-1.5 py-0.2 rounded font-semibold uppercase ${
+                                cf.kind === 'mccc_config'
+                                  ? 'bg-violet-500/20 text-violet-200 border border-violet-500/35'
+                                  : cf.kind === 'tray_file'
+                                    ? 'bg-emerald-500/20 text-emerald-200 border border-emerald-500/35'
+                                    : 'bg-sky-500/20 text-sky-200 border border-sky-500/35'
+                              }`}
+                            >
+                              {cf.kind === 'mccc_config'
+                                ? 'MCCC Config'
+                                : cf.kind === 'tray_file'
+                                  ? 'Tray File'
+                                  : 'Config'}
+                            </span>
+                            <span className="font-mono text-[11px] text-slate-100 truncate">
+                              {cf.archiveRelPath}
+                            </span>
+                            <span className="text-[10px] text-slate-500">
+                              → <code>{cf.suggestedTargetLabel}</code>
+                            </span>
+                          </div>
+                          {cf.note && (
+                            <div
+                              className={`text-[11px] ${
+                                cf.targetExistsOnDisk ? 'text-amber-300/90' : 'text-slate-400'
+                              }`}
+                            >
+                              {cf.note}
+                            </div>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-1.5 flex-wrap shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => void window.api.openStagedFile(cf.stagedAbsPath)}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[10px] text-slate-300 cursor-pointer"
+                          >
+                            <ExternalLink className="w-2.5 h-2.5" />
+                            Inspect
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setAct('skip')}
+                            className={`px-2 py-1 rounded text-[10px] font-medium border cursor-pointer ${
+                              action === 'skip'
+                                ? 'bg-slate-700 border-slate-500 text-white'
+                                : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200'
+                            }`}
+                          >
+                            Skip
+                          </button>
+                          {cf.targetExistsOnDisk ? (
+                            <>
+                              {cf.canSafeJsonMerge && (
+                                <button
+                                  type="button"
+                                  onClick={() => setAct('merge_json')}
+                                  className={`px-2 py-1 rounded text-[10px] font-medium border cursor-pointer ${
+                                    action === 'merge_json'
+                                      ? 'bg-emerald-500/25 border-emerald-400/60 text-emerald-100'
+                                      : 'bg-slate-900 border-slate-800 text-emerald-300 hover:bg-emerald-500/15'
+                                  }`}
+                                >
+                                  Safe JSON Merge
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => setAct('backup_and_replace')}
+                                className={`px-2 py-1 rounded text-[10px] font-medium border cursor-pointer ${
+                                  action === 'backup_and_replace'
+                                    ? 'bg-amber-500/25 border-amber-400/60 text-amber-100'
+                                    : 'bg-slate-900 border-slate-800 text-amber-300 hover:bg-amber-500/15'
+                                }`}
+                              >
+                                Backup &amp; Replace
+                              </button>
+                            </>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setAct('install')}
+                              className={`px-2 py-1 rounded text-[10px] font-medium border cursor-pointer ${
+                                action === 'install'
+                                  ? 'bg-emerald-500/25 border-emerald-400/60 text-emerald-100'
+                                  : 'bg-slate-900 border-slate-800 text-emerald-300 hover:bg-emerald-500/15'
+                              }`}
+                            >
+                              {cf.targetScope === 'tray' ? 'Install to Tray/' : 'Copy Config'}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           )}
 
