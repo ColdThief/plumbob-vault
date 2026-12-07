@@ -56,21 +56,85 @@ function main() {
   const checksumLines = files.map((name) => `${sha256File(path.join(artifactsDir, name))}  ${name}`);
   fs.writeFileSync(path.join(artifactsDir, 'SHA256SUMS.txt'), `${checksumLines.join('\n')}\n`, 'utf8');
 
+  const describeArtifact = (name) => {
+    const lower = name.toLowerCase();
+    if (lower.endsWith('.exe') && lower.includes('setup')) {
+      return {
+        order: 1,
+        platform: 'Windows (64-bit) — Installer',
+        notes: 'Recommended for most Windows users (Desktop & Start Menu shortcuts)',
+      };
+    }
+    if (lower.endsWith('.exe') && lower.includes('portable')) {
+      return {
+        order: 2,
+        platform: 'Windows (64-bit) — Portable',
+        notes: 'No installation required — run directly from any folder',
+      };
+    }
+    if (lower.endsWith('.dmg') && lower.includes('arm64')) {
+      return {
+        order: 3,
+        platform: 'macOS — Apple Silicon (M1 / M2 / M3 / M4)',
+        notes: 'Open `.dmg` and drag **Plumbob Vault** into Applications',
+      };
+    }
+    if (lower.endsWith('.dmg') && (lower.includes('x64') || lower.includes('intel'))) {
+      return {
+        order: 4,
+        platform: 'macOS — Intel Mac',
+        notes: 'Open `.dmg` and drag **Plumbob Vault** into Applications',
+      };
+    }
+    if (lower.endsWith('.zip') && lower.includes('arm64')) {
+      return {
+        order: 5,
+        platform: 'macOS — Apple Silicon (ZIP)',
+        notes: 'macOS app bundle archive (not for Windows)',
+      };
+    }
+    if (lower.endsWith('.zip') && lower.includes('x64')) {
+      return {
+        order: 6,
+        platform: 'macOS — Intel Mac (ZIP)',
+        notes: 'macOS app bundle archive (not for Windows)',
+      };
+    }
+    return {
+      order: 9,
+      platform: 'Other',
+      notes: 'Release package',
+    };
+  };
+
+  const downloadBase = `https://github.com/${repoSlug}/releases/download/${encodeURIComponent(tagName)}`;
+  const downloadBullets = files
+    .map((name) => ({ name, ...describeArtifact(name) }))
+    .sort((a, b) => a.order - b.order || a.name.localeCompare(b.name))
+    .map(
+      (item) =>
+        `- **${item.platform}:** [\`${item.name}\`](${downloadBase}/${encodeURIComponent(item.name)}) — ${item.notes}`
+    );
+
   const changelogPath = path.join(root, 'CHANGELOG.md');
   const changelogText = fs.existsSync(changelogPath) ? fs.readFileSync(changelogPath, 'utf8') : '';
   const extractedNotes = extractChangelogSection(changelogText, version);
 
   const installNotes = [
-    '---',
-    '### Downloads & Verification',
-    '- **Windows (x64):** Download `Plumbob-Vault-Setup-*.exe` (installer) or `Plumbob-Vault-Portable-*.exe` (portable, no install).',
-    '- **macOS:** Download `*-arm64.dmg` (Apple Silicon M1/M2/M3/M4) or `*-x64.dmg` (Intel). Because releases are not Apple-notarized yet, if macOS Gatekeeper warns on first launch, right-click **Plumbob Vault.app → Open** (or run `xattr -cr "/Applications/Plumbob Vault.app"`).',
-    '- Verify downloads anytime against `SHA256SUMS.txt`.',
+    '### Which file should I download?',
+    ...downloadBullets,
+    '- **Checksums:** `SHA256SUMS.txt` (verified automatically by the built-in App Update Checker).',
+    '',
+    '### First-Launch Security Notices (Unsigned Open-Source Builds)',
+    '- **Windows:** SmartScreen may say *"Windows protected your PC"* — click **More info → Run anyway**.',
+    '- **macOS:** Gatekeeper may warn that the app is unverified — right-click **Plumbob Vault.app → Open** (or run `xattr -cr "/Applications/Plumbob Vault.app"`).',
   ].join('\n');
 
   const releaseBody = [
     extractedNotes ||
       `Automated Plumbob Vault ${tagName} build.\n\nSee [CHANGELOG.md](https://github.com/${repoSlug}/blob/main/CHANGELOG.md) for full release notes.`,
+    '',
+    '---',
     '',
     installNotes,
   ].join('\n');

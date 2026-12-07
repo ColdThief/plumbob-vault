@@ -12,7 +12,6 @@ import {
   parseSha256Sums,
   pickRecommendedAsset,
 } from '../src/main/app-updater';
-// @ts-expect-error plain ESM release helper script without .d.ts
 import { extractChangelogSection } from '../scripts/publish-gitea-release.mjs';
 import type { AppReleaseAsset } from '../src/shared/types';
 import { AppDatabase } from '../src/main/db';
@@ -108,6 +107,25 @@ describe('Gitea App Update Checker & Release Publisher', () => {
     );
     expect(pickRecommendedAsset(SAMPLE_ASSETS, 'dev', 'win32', 'x64')?.name).toBe(
       'Plumbob-Vault-Setup-0.8.0.exe'
+    );
+
+    const labeledAssets: AppReleaseAsset[] = [
+      { id: 11, name: 'Plumbob-Vault-0.8.3-Windows-x64-Setup.exe', size: 1, downloadUrl: 'https://example.test/win-setup' },
+      { id: 12, name: 'Plumbob-Vault-0.8.3-Windows-x64-Portable.exe', size: 1, downloadUrl: 'https://example.test/win-portable' },
+      { id: 13, name: 'Plumbob-Vault-0.8.3-macOS-arm64.dmg', size: 1, downloadUrl: 'https://example.test/mac-arm64' },
+      { id: 14, name: 'Plumbob-Vault-0.8.3-macOS-x64.dmg', size: 1, downloadUrl: 'https://example.test/mac-x64' },
+    ];
+    expect(pickRecommendedAsset(labeledAssets, 'win-installer', 'win32', 'x64')?.name).toBe(
+      'Plumbob-Vault-0.8.3-Windows-x64-Setup.exe'
+    );
+    expect(pickRecommendedAsset(labeledAssets, 'win-portable', 'win32', 'x64')?.name).toBe(
+      'Plumbob-Vault-0.8.3-Windows-x64-Portable.exe'
+    );
+    expect(pickRecommendedAsset(labeledAssets, 'mac-arm64', 'darwin', 'arm64')?.name).toBe(
+      'Plumbob-Vault-0.8.3-macOS-arm64.dmg'
+    );
+    expect(pickRecommendedAsset(labeledAssets, 'mac-x64', 'darwin', 'x64')?.name).toBe(
+      'Plumbob-Vault-0.8.3-macOS-x64.dmg'
     );
   });
 
