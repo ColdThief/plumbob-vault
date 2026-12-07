@@ -5,12 +5,22 @@ import type { DetectPacksResult, DiscoveredPackRecord } from '../shared/types';
 
 const PACK_DIR_RE = /^(EP|GP|SP)\d{2,3}$/i;
 
+const PACK_XML_ENTITIES: Record<string, string> = {
+  '&amp;': '&',
+  '&apos;': "'",
+  '&#39;': "'",
+  '&quot;': '"',
+  '&#8482;': '',
+  '&trade;': '',
+};
+
 function cleanInstallerPackTitle(raw: string): string | null {
   const decoded = raw
-    .replace(/&amp;/gi, '&')
-    .replace(/&apos;|&#39;/gi, "'")
-    .replace(/&quot;/gi, '"')
-    .replace(/&#8482;|&trade;|™|®/gi, '')
+    .replace(
+      /&(?:amp|apos|#39|quot|#8482|trade);/gi,
+      (entity) => PACK_XML_ENTITIES[entity.toLowerCase()] ?? entity
+    )
+    .replace(/[™®]/g, '')
     .replace(/\s+/g, ' ')
     .trim();
   const stripped = decoded

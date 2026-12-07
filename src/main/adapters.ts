@@ -208,6 +208,65 @@ function isTrayOnlyCfFile(file: {
 const NON_MOD_REQ_HOST_RE =
   /(?:discord\.gg|discord\.com|twitter\.com|x\.com|instagram\.com|youtube\.com|youtu\.be|ko-fi\.com|paypal\.me|buymeacoffee\.com|paypal\.com)/i;
 
+function stripHtmlTagBlock(html: string, tag: string): string {
+  const openNeedle = `<${tag}`;
+  const closeNeedle = `</${tag}`;
+  const lower = html.toLowerCase();
+  let out = '';
+  let cursor = 0;
+  while (cursor < html.length) {
+    const start = lower.indexOf(openNeedle, cursor);
+    if (start === -1) {
+      out += html.slice(cursor);
+      break;
+    }
+    const nextCh = lower[start + openNeedle.length];
+    if (nextCh && !/[\s>/]/.test(nextCh)) {
+      out += html.slice(cursor, start + openNeedle.length);
+      cursor = start + openNeedle.length;
+      continue;
+    }
+    out += `${html.slice(cursor, start)} `;
+    const openEnd = lower.indexOf('>', start + openNeedle.length);
+    if (openEnd === -1) break;
+    let searchFrom = openEnd + 1;
+    let closeEnd = -1;
+    while (searchFrom < lower.length) {
+      const closeStart = lower.indexOf(closeNeedle, searchFrom);
+      if (closeStart === -1) break;
+      const afterClose = lower[closeStart + closeNeedle.length];
+      if (!afterClose || /[\s>/]/.test(afterClose)) {
+        closeEnd = lower.indexOf('>', closeStart + closeNeedle.length);
+        break;
+      }
+      searchFrom = closeStart + closeNeedle.length;
+    }
+    if (closeEnd === -1) break;
+    cursor = closeEnd + 1;
+  }
+  return out;
+}
+
+function hasCloudflareChallengeHtml(html: string, lowerHtml?: string): boolean {
+  const lower = lowerHtml ?? html.toLowerCase();
+  if (lower.includes('cf-browser-verification') || lower.includes('just a moment...')) {
+    return true;
+  }
+  for (const m of html.matchAll(/(?:https?:)?\/\/[^\s"'<>)]+/gi)) {
+    const raw = m[0].startsWith('//') ? `https:${m[0]}` : m[0];
+    try {
+      const parsed = new URL(raw);
+      const host = parsed.hostname.toLowerCase();
+      if (host === 'challenges.cloudflare.com') {
+        return true;
+      }
+    } catch {
+      // ignore malformed URL fragments inside inline text
+    }
+  }
+  return false;
+}
+
 /**
  * Extract mod requirements/dependencies declared in mod description HTML, e.g.:
  *   "Requirements: <a href="...">Lot51 core library</a>, <a href="...">AWE Pornography Career</a>, and <a href="...">WickedWhims</a>"
@@ -218,10 +277,10 @@ export function extractRequirementsFromHtml(html: string): ModRequirement[] {
 
   // Strip <script>, <style>, and <noscript> blocks FIRST so JSON-LD / JS strings
   // (like "\u00a0WickedWhims\n \n\n/r/...") can never leak into extracted requirements!
-  const cleanHtml = html
-    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
-    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
-    .replace(/<noscript[\s\S]*?<\/noscript>/gi, ' ');
+  const cleanHtml = stripHtmlTagBlock(
+    stripHtmlTagBlock(stripHtmlTagBlock(html, 'script'), 'style'),
+    'noscript'
+  );
 
   const pushReq = (rawName: string, rawUrl?: string | null) => {
     const baseClean = sanitizeModDependencyName(stripHtml(rawName));
@@ -301,9 +360,7 @@ export function extractRequirementsFromHtml(html: string): ModRequirement[] {
 export function parseLoversLabHtml(html: string, url: string): BrowserPageMetadata {
   const lower = html.toLowerCase();
   const isAuthOrChallengePage =
-    lower.includes('cf-browser-verification') ||
-    lower.includes('just a moment...') ||
-    lower.includes('challenges.cloudflare.com') ||
+    hasCloudflareChallengeHtml(html, lower) ||
     lower.includes('enable javascript and cookies to continue') ||
     lower.includes('sign in to continue') ||
     lower.includes('you must be logged in');
@@ -536,9 +593,7 @@ async function fetchLoversLabDownloadFiles(
 export function parseWickedCcHtml(html: string, url: string): BrowserPageMetadata {
   const lower = html.toLowerCase();
   const isAuthOrChallengePage =
-    lower.includes('cf-browser-verification') ||
-    lower.includes('just a moment...') ||
-    lower.includes('challenges.cloudflare.com') ||
+    hasCloudflareChallengeHtml(html, lower) ||
     (lower.includes('18+') && lower.includes('enter') && !lower.includes('download')) ||
     lower.includes('age verification');
 
@@ -702,10 +757,7 @@ export function parseWickedCcHtml(html: string, url: string): BrowserPageMetadat
  */
 export function parseModTheSimsHtml(html: string, url: string): BrowserPageMetadata {
   const lower = html.toLowerCase();
-  const isAuthOrChallengePage =
-    lower.includes('cf-browser-verification') ||
-    lower.includes('just a moment...') ||
-    lower.includes('challenges.cloudflare.com');
+  const isAuthOrChallengePage = hasCloudflareChallengeHtml(html, lower);
 
   const titleMatch =
     /<h1[^>]*>([\s\S]*?)<\/h1>/i.exec(html) ??
@@ -801,10 +853,7 @@ export function parseModTheSimsHtml(html: string, url: string): BrowserPageMetad
  */
 export function parseSimFileShareHtml(html: string, url: string): BrowserPageMetadata {
   const lower = html.toLowerCase();
-  const isAuthOrChallengePage =
-    lower.includes('cf-browser-verification') ||
-    lower.includes('just a moment...') ||
-    lower.includes('challenges.cloudflare.com');
+  const isAuthOrChallengePage = hasCloudflareChallengeHtml(html, lower);
 
   const textWithLines = stripHtmlPreserveLines(html);
   const isFolderPage = /\/folder\/\d+/i.test(url);
@@ -1142,7 +1191,7 @@ export function extractMediaFireTarget(url: string): MediaFireTarget | null {
   try {
     const parsed = new URL(url);
     const host = parsed.hostname.toLowerCase();
-    if (!host.includes('mediafire.com')) return null;
+    if (host !== 'mediafire.com' && !host.endsWith('.mediafire.com')) return null;
 
     const parts = parsed.pathname.split('/').filter(Boolean);
     if (parts.length >= 2) {
@@ -2152,10 +2201,7 @@ export function syncBrowserPageMetadataByUrl(
  */
 export function parsePatreonHtml(html: string, url: string): BrowserPageMetadata {
   const lower = html.toLowerCase();
-  const isAuthOrChallengePage =
-    lower.includes('cf-browser-verification') ||
-    lower.includes('just a moment...') ||
-    lower.includes('challenges.cloudflare.com');
+  const isAuthOrChallengePage = hasCloudflareChallengeHtml(html, lower);
 
   const titleMatch =
     /<meta[^>]+property="og:title"[^>]+content="([^"]+)"/i.exec(html) ??
@@ -2362,14 +2408,11 @@ export function parsePatreonHtml(html: string, url: string): BrowserPageMetadata
  */
 export function parseTsrHtml(html: string, url: string): BrowserPageMetadata {
   const lower = html.toLowerCase();
-  const isAuthOrChallengePage =
-    lower.includes('cf-browser-verification') ||
-    lower.includes('just a moment...') ||
-    lower.includes('challenges.cloudflare.com');
+  const isAuthOrChallengePage = hasCloudflareChallengeHtml(html, lower);
 
   // Strip <noscript> blocks first so TSR's top-of-body "<noscript><h1>JavaScript is disabled...</h1></noscript>"
   // is never mistaken for the item's title!
-  const htmlNoNoscript = html.replace(/<noscript\b[^>]*>[\s\S]*?<\/noscript>/gi, ' ');
+  const htmlNoNoscript = stripHtmlTagBlock(html, 'noscript');
 
   const isBadTsrHeading = (s: string): boolean =>
     !s ||
@@ -2531,10 +2574,7 @@ export function parseGenericHtml(
   httpResponseDate?: string | null
 ): BrowserPageMetadata {
   const lower = html.toLowerCase();
-  const isAuthOrChallengePage =
-    lower.includes('cf-browser-verification') ||
-    lower.includes('just a moment...') ||
-    lower.includes('challenges.cloudflare.com');
+  const isAuthOrChallengePage = hasCloudflareChallengeHtml(html, lower);
 
   const titleMatch =
     /<meta[^>]+property="og:title"[^>]+content="([^"]+)"/i.exec(html) ??
@@ -3183,10 +3223,7 @@ export function decodeHtmlEntities(raw: string): string {
 
 function stripHtmlPreserveLines(raw: string): string {
   return decodeHtmlEntities(
-    raw
-      .replace(/<!--[\s\S]*?-->/g, ' ')
-      .replace(/<style[\s\S]*?<\/style>/gi, ' ')
-      .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    stripHtmlTagBlock(stripHtmlTagBlock(raw.replace(/<!--[\s\S]*?-->/g, ' '), 'style'), 'script')
       .replace(/<(?:br\s*\/?|\/(?:p|div|li|tr|h[1-6]|section|article))>/gi, '\n')
       .replace(/<[^>]+>/g, ' ')
   )
@@ -3200,10 +3237,7 @@ function stripHtmlPreserveLines(raw: string): string {
 
 function stripHtml(raw: string): string {
   return decodeHtmlEntities(
-    raw
-      .replace(/<!--[\s\S]*?-->/g, ' ')
-      .replace(/<style[\s\S]*?<\/style>/gi, ' ')
-      .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    stripHtmlTagBlock(stripHtmlTagBlock(raw.replace(/<!--[\s\S]*?-->/g, ' '), 'style'), 'script')
       .replace(/<[^>]+>/g, ' ')
   )
     .normalize('NFKC')

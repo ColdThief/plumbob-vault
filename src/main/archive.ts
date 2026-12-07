@@ -85,19 +85,29 @@ function loadUnrarWasm(): ArrayBuffer {
   return unrarWasmCache;
 }
 
-function assertSafeExtractPath(rootDir: string, entryRelPath: string): string {
-  const resolvedRoot = path.resolve(rootDir);
-  const resolvedTarget = path.resolve(resolvedRoot, entryRelPath);
+export function assertSafeExtractPath(rootDir: string, entryRelPath: string): string {
+  if (!entryRelPath || entryRelPath.includes('\0')) {
+    throw new Error(`Blocked unsafe archive path: ${entryRelPath}`);
+  }
+  const normalizedEntry = entryRelPath.replace(/\\/g, '/');
   if (
-    resolvedTarget !== resolvedRoot &&
-    !resolvedTarget.startsWith(resolvedRoot + path.sep)
+    normalizedEntry.startsWith('/') ||
+    /^[a-zA-Z]:/.test(normalizedEntry) ||
+    path.isAbsolute(entryRelPath) ||
+    normalizedEntry.split('/').some((seg) => seg === '..')
   ) {
+    throw new Error(`Blocked unsafe archive path traversal: ${entryRelPath}`);
+  }
+  const resolvedRoot = path.resolve(rootDir);
+  const resolvedTarget = path.resolve(resolvedRoot, normalizedEntry);
+  if (!resolvedTarget.startsWith(resolvedRoot + path.sep)) {
     throw new Error(`Blocked unsafe archive path traversal: ${entryRelPath}`);
   }
   return resolvedTarget;
 }
 
 async function extractRarArchive(archivePath: string, outDir: string): Promise<void> {
+  const resolvedRoot = path.resolve(outDir);
   const data = fs.readFileSync(archivePath);
   const arrayBuffer = data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength);
   const extractor = await createExtractorFromData({
@@ -107,7 +117,11 @@ async function extractRarArchive(archivePath: string, outDir: string): Promise<v
   const extracted = extractor.extract();
   for (const file of extracted.files) {
     if (file.fileHeader.flags.directory) continue;
-    const targetPath = assertSafeExtractPath(outDir, file.fileHeader.name);
+    const safeName = assertSafeExtractPath(resolvedRoot, file.fileHeader.name);
+    const targetPath = path.resolve(resolvedRoot, path.relative(resolvedRoot, safeName));
+    if (!targetPath.startsWith(resolvedRoot + path.sep)) {
+      throw new Error(`Blocked unsafe archive path traversal: ${file.fileHeader.name}`);
+    }
     fs.mkdirSync(path.dirname(targetPath), { recursive: true });
     if (file.extraction) {
       fs.writeFileSync(targetPath, Buffer.from(file.extraction));
@@ -116,12 +130,17 @@ async function extractRarArchive(archivePath: string, outDir: string): Promise<v
 }
 
 function extractZipArchive(archivePath: string, outDir: string): void {
+  const resolvedRoot = path.resolve(outDir);
   const zip = new AdmZip(archivePath);
   for (const entry of zip.getEntries()) {
     if (entry.isDirectory) continue;
     const entryName = entry.entryName.replace(/\\/g, '/');
     if (entryName.split('/').some((part) => IGNORED_ENTRIES.has(part))) continue;
-    const targetPath = assertSafeExtractPath(outDir, entryName);
+    const safePath = assertSafeExtractPath(resolvedRoot, entryName);
+    const targetPath = path.resolve(resolvedRoot, path.relative(resolvedRoot, safePath));
+    if (!targetPath.startsWith(resolvedRoot + path.sep)) {
+      throw new Error(`Blocked unsafe archive path traversal: ${entryName}`);
+    }
     fs.mkdirSync(path.dirname(targetPath), { recursive: true });
     fs.writeFileSync(targetPath, entry.getData());
   }

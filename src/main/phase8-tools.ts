@@ -291,13 +291,56 @@ export function runPatchDayDisableScripts(
 
 // ==================== 2. LastException / LastUIException Crash Analyzer ====================
 
+const BASIC_XML_ENTITIES: Record<string, string> = {
+  '&lt;': '<',
+  '&gt;': '>',
+  '&amp;': '&',
+  '&quot;': '"',
+  '&#39;': "'",
+  '&apos;': "'",
+};
+
 function decodeBasicXmlEntities(text: string): string {
-  return text
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&amp;/g, '&')
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;|&apos;/g, "'");
+  return text.replace(/&(?:lt|gt|amp|quot|#39|apos);/g, (entity) => BASIC_XML_ENTITIES[entity] ?? entity);
+}
+
+function stripHtmlTagBlock(html: string, tag: string): string {
+  const openNeedle = `<${tag}`;
+  const closeNeedle = `</${tag}`;
+  const lower = html.toLowerCase();
+  let out = '';
+  let cursor = 0;
+  while (cursor < html.length) {
+    const start = lower.indexOf(openNeedle, cursor);
+    if (start === -1) {
+      out += html.slice(cursor);
+      break;
+    }
+    const nextCh = lower[start + openNeedle.length];
+    if (nextCh && !/[\s>/]/.test(nextCh)) {
+      out += html.slice(cursor, start + openNeedle.length);
+      cursor = start + openNeedle.length;
+      continue;
+    }
+    out += `${html.slice(cursor, start)} `;
+    const openEnd = lower.indexOf('>', start + openNeedle.length);
+    if (openEnd === -1) break;
+    let searchFrom = openEnd + 1;
+    let closeEnd = -1;
+    while (searchFrom < lower.length) {
+      const closeStart = lower.indexOf(closeNeedle, searchFrom);
+      if (closeStart === -1) break;
+      const afterClose = lower[closeStart + closeNeedle.length];
+      if (!afterClose || /[\s>/]/.test(afterClose)) {
+        closeEnd = lower.indexOf('>', closeStart + closeNeedle.length);
+        break;
+      }
+      searchFrom = closeStart + closeNeedle.length;
+    }
+    if (closeEnd === -1) break;
+    cursor = closeEnd + 1;
+  }
+  return out;
 }
 
 function isEaCorePythonPath(framePath: string): boolean {
@@ -455,10 +498,7 @@ export function scanExceptionLogs(
     const isHtml = cand.name.toLowerCase().endsWith('.html');
     const cleanText = isHtml
       ? decodeBasicXmlEntities(
-          raw
-            .replace(/<script[\s\S]*?<\/script>/gi, ' ')
-            .replace(/<style[\s\S]*?<\/style>/gi, ' ')
-            .replace(/<[^>]+>/g, '\n')
+          stripHtmlTagBlock(stripHtmlTagBlock(raw, 'script'), 'style').replace(/<[^>]+>/g, '\n')
         )
       : decodeBasicXmlEntities(raw);
 

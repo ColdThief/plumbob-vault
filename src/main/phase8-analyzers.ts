@@ -999,7 +999,8 @@ export function formatPortableModListMarkdown(list: PortableModList): string {
     '| Mod | Author | Platform | Source Link |',
     '| --- | --- | --- | --- |',
   ];
-  const esc = (s: string) => s.replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
+  const esc = (s: string) =>
+    s.replace(/\\/g, '\\\\').replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
   for (const m of list.mods) {
     const link = m.sourceUrl ? `[Open Page](${m.sourceUrl})` : '—';
     lines.push(
