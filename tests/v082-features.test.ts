@@ -468,15 +468,15 @@ describe('v0.8.2 — Sim Rig (_RIG) Conflicts, Bundled Companion Configs/Tray, L
   });
 
   it('supports GitHub Releases App Updater natively and auto-migrates legacy Gitea default URL', async () => {
-    expect(DEFAULT_APP_UPDATE_REPO_URL).toBe('https://github.com/ColdThief/plumbob-vault');
-    const parsedGh = parseGiteaRepoUrl('https://github.com/ColdThief/plumbob-vault');
+    expect(DEFAULT_APP_UPDATE_REPO_URL).toBe('https://github.com/plumbob-vault/plumbob-vault');
+    const parsedGh = parseGiteaRepoUrl('https://github.com/plumbob-vault/plumbob-vault');
     expect(parsedGh?.apiReleasesUrl).toBe(
-      'https://api.github.com/repos/ColdThief/plumbob-vault/releases?per_page=15'
+      'https://api.github.com/repos/plumbob-vault/plumbob-vault/releases?per_page=15'
     );
 
     const mockFetch: typeof fetch = (async (input: Parameters<typeof fetch>[0]) => {
       const url = String(input);
-      if (url.includes('api.github.com/repos/ColdThief/plumbob-vault/releases')) {
+      if (url.includes('api.github.com/repos/plumbob-vault/plumbob-vault/releases')) {
         return new Response(
           JSON.stringify([
             {
@@ -484,7 +484,7 @@ describe('v0.8.2 — Sim Rig (_RIG) Conflicts, Bundled Companion Configs/Tray, L
               tag_name: 'v0.9.0',
               name: 'Plumbob Vault v0.9.0',
               body: '## Added\n- Great feature',
-              html_url: 'https://github.com/ColdThief/plumbob-vault/releases/tag/v0.9.0',
+              html_url: 'https://github.com/plumbob-vault/plumbob-vault/releases/tag/v0.9.0',
               published_at: '2026-12-10T00:00:00Z',
               draft: false,
               prerelease: false,
@@ -494,7 +494,7 @@ describe('v0.8.2 — Sim Rig (_RIG) Conflicts, Bundled Companion Configs/Tray, L
                   name: 'Plumbob-Vault-Setup-0.9.0.exe',
                   size: 85_000_000,
                   browser_download_url:
-                    'https://github.com/ColdThief/plumbob-vault/releases/download/v0.9.0/Plumbob-Vault-Setup-0.9.0.exe',
+                    'https://github.com/plumbob-vault/plumbob-vault/releases/download/v0.9.0/Plumbob-Vault-Setup-0.9.0.exe',
                 },
               ],
             },
@@ -517,11 +517,16 @@ describe('v0.8.2 — Sim Rig (_RIG) Conflicts, Bundled Companion Configs/Tray, L
     expect(update.latestVersion).toBe('0.9.0');
     expect(update.recommendedAsset?.name).toBe('Plumbob-Vault-Setup-0.9.0.exe');
 
-    // Legacy Gitea default migrates to GitHub automatically on DB open
+    // Legacy Gitea and personal GitHub defaults migrate to the plumbob-vault org automatically on DB open
     db.updateSettings({ appUpdateRepoUrl: 'https://git.trevorstocks.ca/FaroeGames/plumbob-vault' });
     db.close();
     db = await AppDatabase.open(path.join(tmpRoot, 'vault.sqlite'));
-    expect(db.getSettings().appUpdateRepoUrl).toBe('https://github.com/ColdThief/plumbob-vault');
+    expect(db.getSettings().appUpdateRepoUrl).toBe('https://github.com/plumbob-vault/plumbob-vault');
+
+    db.updateSettings({ appUpdateRepoUrl: 'https://github.com/ColdThief/plumbob-vault' });
+    db.close();
+    db = await AppDatabase.open(path.join(tmpRoot, 'vault.sqlite'));
+    expect(db.getSettings().appUpdateRepoUrl).toBe('https://github.com/plumbob-vault/plumbob-vault');
   });
 
   it('enforces creator-friendly 3-mode Ad & Popup Shield and syncs/matches the GitHub Community Database', async () => {
@@ -615,7 +620,7 @@ describe('v0.8.2 — Sim Rig (_RIG) Conflicts, Bundled Companion Configs/Tray, L
       sourceUrl: 'https://example.com/cool-mod',
       fileStem: 'C:\\Users\\SecretUser\\Documents\\Mods\\CreatorX_CoolMod.packageOFF',
     });
-    expect(submitUrl).toContain('github.com/ColdThief/plumbob-vault/issues/new');
+    expect(submitUrl).toContain('github.com/plumbob-vault/plumbob-vault/issues/new');
     expect(submitUrl).toContain('06-community-db-submission.yml');
     expect(submitUrl).not.toContain('SecretUser');
     expect(submitUrl).toContain('CreatorX_CoolMod.package');

@@ -9,7 +9,7 @@ import type {
 } from '../shared/types';
 import { APP_VERSION } from '../shared/version';
 
-export const DEFAULT_APP_UPDATE_REPO_URL = 'https://github.com/ColdThief/plumbob-vault';
+export const DEFAULT_APP_UPDATE_REPO_URL = 'https://github.com/plumbob-vault/plumbob-vault';
 
 export interface ParsedGiteaRepo {
   origin: string;

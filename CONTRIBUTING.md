@@ -3,7 +3,7 @@
 Thanks for considering contributing to **Plumbob Vault**! Contributions of all sizes are welcome — from bug reports and Community Database entries to code pull requests.
 
 ## Ways to Contribute
-- **Report bugs or site-parsing issues:** Use our [GitHub Issue templates](https://github.com/ColdThief/plumbob-vault/issues/new/choose).
+- **Report bugs or site-parsing issues:** Use our [GitHub Issue templates](https://github.com/plumbob-vault/plumbob-vault/issues/new/choose).
 - **Suggest Community Database entries:** Submit public metadata (mod name, creator, official URL, filename stem) for `community-db/` — **never upload copyrighted `.package`, `.ts4script`, or archive files**.
 - **Creator Ad-Shield Allowlist requests:** Mod and CC creators can request adding, updating, or removing their official domain using the **Creator Website / Ad-Shield Opt-Out Request** issue template.
 - **Submit code or documentation PRs:** Bug fixes, parser improvements, macOS/Windows polish, and accessibility improvements are always appreciated.

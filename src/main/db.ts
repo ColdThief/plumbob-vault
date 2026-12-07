@@ -414,18 +414,18 @@ export class AppDatabase {
     } catch {
       // non-fatal during initial schema creation
     }
-    // Migrate legacy private Gitea default update URL to the public GitHub repository
+    // Migrate legacy default update URLs (private Gitea & personal GitHub) to the plumbob-vault org repository
     try {
       const repoRow = this.queryOne<{ value: string }>(
         "SELECT value FROM settings WHERE key = 'appUpdateRepoUrl'"
       );
+      const normalizedRepo = repoRow?.value?.trim().toLowerCase().replace(/\/+$/, '') ?? '';
       if (
-        repoRow?.value &&
-        repoRow.value.trim().toLowerCase().replace(/\/+$/, '') ===
-          'https://git.trevorstocks.ca/faroegames/plumbob-vault'
+        normalizedRepo === 'https://git.trevorstocks.ca/faroegames/plumbob-vault' ||
+        normalizedRepo === 'https://github.com/coldthief/plumbob-vault'
       ) {
         this.db.run("UPDATE settings SET value = ? WHERE key = 'appUpdateRepoUrl'", [
-          'https://github.com/ColdThief/plumbob-vault',
+          'https://github.com/plumbob-vault/plumbob-vault',
         ]);
       }
     } catch {
@@ -763,7 +763,7 @@ export class AppDatabase {
       adShieldUserAllowlist,
       communityDbAutoSync: map.get('communityDbAutoSync') !== 'false',
       appUpdateRepoUrl:
-        map.get('appUpdateRepoUrl') || 'https://github.com/ColdThief/plumbob-vault',
+        map.get('appUpdateRepoUrl') || 'https://github.com/plumbob-vault/plumbob-vault',
       appUpdateToken: map.get('appUpdateToken') || '',
       appUpdateAutoCheck: map.get('appUpdateAutoCheck') !== 'false',
       appUpdateSkippedVersion: map.get('appUpdateSkippedVersion') || null,

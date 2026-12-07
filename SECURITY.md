@@ -15,7 +15,7 @@ Plumbob Vault is currently in active pre-1.0 development. Only the **latest rele
 
 Instead, please submit a private report using **GitHub Private Vulnerability Reporting**:
 
-👉 **[Report a vulnerability privately](https://github.com/ColdThief/plumbob-vault/security/advisories/new)**
+👉 **[Report a vulnerability privately](https://github.com/plumbob-vault/plumbob-vault/security/advisories/new)**
 
 *(You can also reach this page anytime via the repository's **Security** tab → **Advisories** → **Report a vulnerability**.)*
 

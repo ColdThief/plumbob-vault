@@ -17,7 +17,7 @@ import bundledAliases from '../../community-db/creator-aliases.json';
 import bundledCategories from '../../community-db/categories.json';
 import bundledMods from '../../community-db/mods.json';
 
-export const PUBLIC_GITHUB_REPO_URL = 'https://github.com/ColdThief/plumbob-vault';
+export const PUBLIC_GITHUB_REPO_URL = 'https://github.com/plumbob-vault/plumbob-vault';
 export const PUBLIC_GITHUB_ISSUES_URL = `${PUBLIC_GITHUB_REPO_URL}/issues/new/choose`;
 
 export interface CommunityAllowlistEntry {

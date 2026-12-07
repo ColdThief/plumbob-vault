@@ -23,7 +23,7 @@ function main() {
   ).trim();
   const tagName = rawTag.startsWith('v') ? rawTag : `v${rawTag}`;
   const version = tagName.replace(/^v/i, '');
-  const repoSlug = (process.env.GITHUB_REPOSITORY || 'ColdThief/plumbob-vault').trim();
+  const repoSlug = (process.env.GITHUB_REPOSITORY || 'plumbob-vault/plumbob-vault').trim();
 
   const artifactsDir = path.join(root, 'release-artifacts');
   if (!fs.existsSync(artifactsDir)) {

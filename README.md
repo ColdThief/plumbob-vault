@@ -6,9 +6,9 @@
     Preserves your disabled <code>.packageOFF</code> / <code>.ts4scriptOFF</code> files across updates, respects mod creators, and turns Patch Day into a calm 5-minute checklist.
   </p>
   <p>
-    <a href="https://github.com/ColdThief/plumbob-vault/releases/latest"><strong>Download Latest Release</strong></a> ·
+    <a href="https://github.com/plumbob-vault/plumbob-vault/releases/latest"><strong>Download Latest Release</strong></a> ·
     <a href="./CHANGELOG.md">Changelog</a> ·
-    <a href="https://github.com/ColdThief/plumbob-vault/issues/new/choose">Report Bug / Request Feature</a> ·
+    <a href="https://github.com/plumbob-vault/plumbob-vault/issues/new/choose">Report Bug / Request Feature</a> ·
     <a href="./community-db/">Community Database</a>
   </p>
 </div>
@@ -84,13 +84,13 @@ Plumbob Vault includes an open, versioned **Community Database** in [`community-
 - **`compat-rules.json`** — Context-aware known incompatibility & Sim rig advisories.
 - **`creator-allowlist.json`** — Creator-hosted and community Sims 4 sites where standard display ads are allowed by default even in Full Ad Shield mode.
 
-Mod creators and players can submit additions anytime via [GitHub Issues](https://github.com/ColdThief/plumbob-vault/issues/new/choose) (using the **Creator Ad-Shield Allowlist Request** or **Community Database Submission** templates).
+Mod creators and players can submit additions anytime via [GitHub Issues](https://github.com/plumbob-vault/plumbob-vault/issues/new/choose) (using the **Creator Ad-Shield Allowlist Request** or **Community Database Submission** templates).
 
 ---
 
 ## Download & Installation
 
-Download the latest build from **[GitHub Releases](https://github.com/ColdThief/plumbob-vault/releases/latest)**:
+Download the latest build from **[GitHub Releases](https://github.com/plumbob-vault/plumbob-vault/releases/latest)**:
 
 - **Windows Installer:** `Plumbob-Vault-Setup-<version>.exe` (custom install directory, Start Menu & Desktop shortcuts)
 - **Windows Portable:** `Plumbob-Vault-Portable-<version>.exe` (standalone single executable)
